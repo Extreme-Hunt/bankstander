@@ -16,7 +16,7 @@ testutil = []
 bzip2 = "0.6"
 flate2 = "1"
 serde_json = "1"
-ureq = "2"
+ureq = "3"
 crc32fast = "1"
 
 [dev-dependencies]
