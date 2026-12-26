@@ -43,12 +43,34 @@ fn agent() -> &'static ureq::Agent {
 /// The client's settings. Only tests pass `https_only = false`, to talk to a local server;
 /// the app never follows or requests a plain-http URL.
 fn build_agent(https_only: bool) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    ureq::Agent::config_builder()
         .https_only(https_only)
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(30))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(USER_AGENT)
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).unversioned_rustls_crypto_provider(ring()).build())
         .build()
+        .new_agent()
+}
+
+/// rustls's *ring* backend, as ureq 2 used. rustls deprecates it for lacking post-quantum
+/// key exchange and points at aws-lc-rs, a C library built with CMake for every target
+/// (the Android NDK one too); for public downloads (the item list, icons, cache files)
+/// classical TLS is enough.
+#[allow(deprecated)]
+fn ring() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// A response with its body still to read.
+type Response = ureq::http::Response<ureq::Body>;
+
+/// "503 Service Unavailable": an HTTP status code with its standard reason, if it has one.
+fn status_text(code: u16) -> String {
+    match ureq::http::StatusCode::from_u16(code).ok().and_then(|s| s.canonical_reason()) {
+        Some(reason) => format!("{code} {reason}"),
+        None => code.to_string(),
+    }
 }
 
 /// Why the item list could not be had.
@@ -277,10 +299,12 @@ pub fn fetch_all() -> Result<Vec<Item>, ItemsError> {
     let page = |offset: usize| {
         let resp = agent()
             .get(API_URL)
-            .timeout(PAGE_DEADLINE)
             .query("action", "bucket")
             .query("format", "json")
-            .query("query", &page_query(offset))
+            .query("query", page_query(offset))
+            .config()
+            .timeout_global(Some(PAGE_DEADLINE))
+            .build()
             .call()
             .map_err(request_error)?;
         page_body(resp)
@@ -289,7 +313,7 @@ pub fn fetch_all() -> Result<Vec<Item>, ItemsError> {
 }
 
 /// A wiki page's text, refused over [`MAX_PAGE_BYTES`] (see [`body_capped`]).
-fn page_body(resp: ureq::Response) -> Result<String, ItemsError> {
+fn page_body(resp: Response) -> Result<String, ItemsError> {
     let bytes = body_capped(resp, MAX_PAGE_BYTES).map_err(|e| match e {
         BodyError::Read(e) => ItemsError::Network(format!("read failed: {e}")),
         BodyError::TooBig(e) => ItemsError::Format(e),
@@ -316,14 +340,15 @@ fn limit(cap: u64) -> String {
 
 /// The body of `resp`, if it is no more than `cap` bytes: refused at once when its
 /// Content-Length says more, else read up to one byte past the cap.
-fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, BodyError> {
-    if let Some(n) = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
+fn body_capped(resp: Response, cap: u64) -> Result<Vec<u8>, BodyError> {
+    let declared = resp.headers().get("Content-Length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    if let Some(n) = declared {
         if n > cap {
             return Err(BodyError::TooBig(format!("the download is {n} bytes, over the {} limit", limit(cap))));
         }
     }
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), cap + 1), &mut buf)
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_body().into_reader(), cap + 1), &mut buf)
         .map_err(|e| BodyError::Read(e.to_string()))?;
     if buf.len() as u64 > cap {
         return Err(BodyError::TooBig(format!("the download is larger than {}", limit(cap))));
@@ -335,7 +360,7 @@ fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, BodyError> {
 /// say) is the wiki answering, so a format error; any other failure is the network's.
 fn request_error(e: ureq::Error) -> ItemsError {
     match e {
-        ureq::Error::Status(code, resp) => ItemsError::Format(format!("the wiki answered HTTP {code} {}", resp.status_text())),
+        ureq::Error::StatusCode(code) => ItemsError::Format(format!("the wiki answered HTTP {}", status_text(code))),
         e => ItemsError::Network(format!("request failed: {e}")),
     }
 }
@@ -430,14 +455,14 @@ pub fn fetch_icon(id: i32) -> Result<Vec<u8>, IconError> {
 
 /// [`fetch_icon`] from `url` with `agent`, the whole request within `deadline`.
 fn fetch_icon_at(agent: &ureq::Agent, url: &str, deadline: Duration) -> Result<Vec<u8>, IconError> {
-    icon_body(agent.get(url).timeout(deadline).call())
+    icon_body(agent.get(url).config().timeout_global(Some(deadline)).build().call())
 }
 
 /// The PNG of an icon response; a 404 is [`IconError::NotFound`].
-fn icon_body(r: Result<ureq::Response, ureq::Error>) -> Result<Vec<u8>, IconError> {
+fn icon_body(r: Result<Response, ureq::Error>) -> Result<Vec<u8>, IconError> {
     let resp = match r {
         Ok(resp) => resp,
-        Err(ureq::Error::Status(404, _)) => return Err(IconError::NotFound),
+        Err(ureq::Error::StatusCode(404)) => return Err(IconError::NotFound),
         Err(e) => return Err(IconError::Failed(format!("icon request failed: {e}"))),
     };
     body_capped(resp, MAX_ICON_BYTES).map_err(|e| match e {
@@ -531,22 +556,27 @@ mod tests {
         assert_eq!(icon_url(5295), "https://static.runelite.net/cache/item/icon/5295.png");
     }
 
+    /// A 200 response with `body`.
+    fn ok(body: &str) -> Response {
+        ureq::http::Response::builder().status(200).body(ureq::Body::builder().data(body)).unwrap()
+    }
+
     #[test]
     fn icon_404_is_not_found_other_errors_failed() {
-        let status = |code| ureq::Error::Status(code, ureq::Response::new(code, "x", "").unwrap());
+        let status = ureq::Error::StatusCode;
         assert_eq!(icon_body(Err(status(404))), Err(IconError::NotFound));
         assert!(matches!(icon_body(Err(status(500))), Err(IconError::Failed(_))));
         assert!(matches!(icon_body(Err(status(403))), Err(IconError::Failed(_))));
-        assert_eq!(icon_body(Ok(ureq::Response::new(200, "OK", "png").unwrap())), Ok(b"png".to_vec()));
+        assert_eq!(icon_body(Ok(ok("png"))), Ok(b"png".to_vec()));
     }
 
     #[test]
     fn icon_body_over_the_cap_is_refused() {
         let big = "x".repeat(MAX_ICON_BYTES as usize + 1);
-        let r = icon_body(Ok(ureq::Response::new(200, "OK", &big).unwrap()));
+        let r = icon_body(Ok(ok(&big)));
         assert!(matches!(&r, Err(IconError::Failed(e)) if e.contains("larger")), "{r:?}");
         let fits = "x".repeat(MAX_ICON_BYTES as usize);
-        assert_eq!(icon_body(Ok(ureq::Response::new(200, "OK", &fits).unwrap())).unwrap().len(), fits.len());
+        assert_eq!(icon_body(Ok(ok(&fits))).unwrap().len(), fits.len());
     }
 
     /// Requests name the app, its version and the project, and nothing personal.
@@ -769,13 +799,14 @@ mod tests {
     /// once one byte past it is read.
     #[test]
     fn a_page_over_the_cap_is_refused() {
-        let declared: ureq::Response = "HTTP/1.1 200 OK\r\nContent-Length: 9437184\r\n\r\n".parse().unwrap();
+        let declared =
+            ureq::http::Response::builder().status(200).header("Content-Length", "9437184").body(ureq::Body::builder().data("")).unwrap();
         let e = page_body(declared).unwrap_err();
         assert!(matches!(&e, ItemsError::Format(m) if m.contains("9437184 bytes") && m.contains("8 MiB")), "{e:?}");
         let big = "x".repeat(MAX_PAGE_BYTES as usize + 1);
-        let e = page_body(ureq::Response::new(200, "OK", &big).unwrap()).unwrap_err();
+        let e = page_body(ok(&big)).unwrap_err();
         assert!(matches!(&e, ItemsError::Format(m) if m.contains("larger than 8 MiB")), "{e:?}");
-        assert_eq!(page_body(ureq::Response::new(200, "OK", "{}").unwrap()).unwrap(), "{}");
+        assert_eq!(page_body(ok("{}")).unwrap(), "{}");
     }
 
     /// A failed request stays a network error (Settings shows it as offline); a body that
@@ -797,10 +828,9 @@ mod tests {
     /// that names the status.
     #[test]
     fn an_http_error_status_is_not_offline() {
-        let resp = ureq::Response::new(503, "Service Unavailable", "").unwrap();
-        let e = request_error(ureq::Error::Status(503, resp));
+        let e = request_error(ureq::Error::StatusCode(503));
         assert!(matches!(&e, ItemsError::Format(_)), "{e:?}");
-        assert!(!e.to_string().contains("offline") && e.to_string().contains("503"), "{e}");
+        assert!(!e.to_string().contains("offline") && e.to_string().contains("503 Service Unavailable"), "{e}");
     }
 
     /// The precomputed search finds what a plain sort of every match finds.

@@ -16,7 +16,10 @@ testutil = []
 bzip2 = "0.6"
 flate2 = "1"
 serde_json = "1"
-ureq = "2"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+# ureq's TLS with the ring backend (its default, aws-lc-rs, is a CMake/C build that the
+# Android cross-build would need too); passed to the agent explicitly.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 crc32fast = "1"
 
 [dev-dependencies]

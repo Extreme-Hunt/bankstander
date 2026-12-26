@@ -28,13 +28,32 @@ impl Default for OpenRs2 {
 /// The client's settings. Only tests pass `https_only = false`, to talk to a local
 /// server; the app never requests a plain-http URL.
 fn agent(https_only: bool) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    ureq::Agent::config_builder()
         .https_only(https_only)
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(30))
-        .timeout(DEADLINE)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_global(Some(DEADLINE))
         .user_agent(USER_AGENT)
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).unversioned_rustls_crypto_provider(ring()).build())
         .build()
+        .new_agent()
+}
+
+/// rustls's *ring* backend, as ureq 2 used. rustls deprecates it for lacking post-quantum
+/// key exchange and points at aws-lc-rs, a C library built with CMake for every target
+/// (the Android NDK one too); for public downloads (the item list, icons, cache files)
+/// classical TLS is enough.
+#[allow(deprecated)]
+fn ring() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// A response with its body still to read.
+type Response = ureq::http::Response<ureq::Body>;
+
+/// The value of header `name` in `resp`, if it is text.
+fn header<'a>(resp: &'a Response, name: &str) -> Option<&'a str> {
+    resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
 /// What a download is, for its cap: a body over it is refused, not cut short.
@@ -95,13 +114,13 @@ impl OpenRs2 {
 
     /// GETs `url` (conditionally, with `since`'s validators): the response, once its
     /// status is a success or a 304.
-    fn call(&self, url: &str, since: &Validators) -> Result<ureq::Response, Js5Error> {
+    fn call(&self, url: &str, since: &Validators) -> Result<Response, Js5Error> {
         let mut req = self.agent.get(url);
         if let Some(etag) = &since.etag {
-            req = req.set("If-None-Match", etag);
+            req = req.header("If-None-Match", etag);
         }
         if let Some(date) = &since.last_modified {
-            req = req.set("If-Modified-Since", date);
+            req = req.header("If-Modified-Since", date);
         }
         req.call().map_err(|e| Js5Error::Http(format!("{url}: {e}")))
     }
@@ -135,7 +154,7 @@ impl OpenRs2 {
             return Ok(CachesJson::NotModified);
         }
         let validators =
-            Validators { etag: header_value(resp.header("ETag")), last_modified: header_value(resp.header("Last-Modified")) };
+            Validators { etag: header_value(header(&resp, "ETag")), last_modified: header_value(header(&resp, "Last-Modified")) };
         let bytes = body_capped(resp, Body::CachesJson.cap()).map_err(|e| e.error(url))?;
         Ok(CachesJson::Changed { json: list_text(url, bytes)?, validators })
     }
@@ -214,13 +233,13 @@ impl Capped {
 
 /// The body of `resp`, if it is no more than `cap` bytes: refused at once when its
 /// Content-Length says more, else read up to one byte past the cap.
-fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, Capped> {
-    if let Some(n) = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
+fn body_capped(resp: Response, cap: u64) -> Result<Vec<u8>, Capped> {
+    if let Some(n) = header(&resp, "Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
         if n > cap {
             return Err(Capped::TooBig(format!("the download is {n} bytes, over the {} limit", limit(cap))));
         }
     }
-    read_capped(resp.into_reader(), cap)
+    read_capped(resp.into_body().into_reader(), cap)
 }
 
 /// All of `r`, if it is no more than `cap` bytes; a longer body is an error, not cut
@@ -374,7 +393,7 @@ mod tests {
     fn a_chunked_body_over_the_cap_is_refused() {
         let (url, _rx) = serve("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n01234567890\r\n0\r\n\r\n");
         let resp = local().call(&url, &Validators::default()).unwrap();
-        assert!(resp.header("Content-Length").is_none());
+        assert!(header(&resp, "Content-Length").is_none());
         let e = body_capped(resp, 10).unwrap_err();
         assert!(matches!(&e, Capped::TooBig(m) if m.contains("larger than 10 bytes")), "{e:?}");
         let (url, _rx) = serve("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n");
