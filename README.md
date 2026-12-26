@@ -856,12 +856,21 @@ this finishes: <job>" and the window closes when it is done.
 
 ### Known limits
 
+- Root is required on the phone: the game keeps these files in its private folder
+  (`/data/user/<profile>/com.jagex.oldscape.android/files/`), which only the game itself
+  or root can read and write. Checked on 2026-12-26 with game 243.3 on Android 17, the
+  other ways in are closed: the game turns backups off (no `ALLOW_BACKUP`, so
+  `adb backup` gets nothing, and Android 12+ leaves app data out of it anyway), it is not
+  a debug build (no `run-as`), Shizuku and the ADB shell run as a user that can't open
+  other apps' private folders, and no file picker shows internal storage. Rebuilding the
+  game in debug mode or running it inside a container app would work, but both change
+  Jagex's client or how it runs, which risks the accounts. The PC client needs no root.
 - No screen reader on the phone: accesskit's Android adapter needs Java classes
   cargo-apk can't package, so TalkBack sees only the native text fields and the add
   dialog. The accessible names in the UI serve the desktop screen readers (Narrator,
   NVDA; Orca on Linux and VoiceOver on macOS through AccessKit too, untried).
-- Linux and macOS: built and checked on Windows only (see "Desktop"); the macOS game
-  folder and process name are unconfirmed.
+- Linux and macOS: built, linted and tested in CI only, never run on a real Linux
+  desktop or Mac (see "Desktop"); the macOS game folder and process name are unconfirmed.
 - The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
 - No cloud backup: the backups folder is plain files, so for an off-device copy point a
