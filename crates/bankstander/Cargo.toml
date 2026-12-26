@@ -37,7 +37,7 @@ skrifa = "0.42"
 osrs-sync = { path = "../osrs-sync", features = ["testing"] }
 osrs-fonts = { path = "../osrs-fonts", features = ["testing"] }
 # Headless UI tests and wgpu-rendered screenshots (desktop only).
-egui_kittest = { version = "0.35", features = ["wgpu"] }
+egui_kittest = { version = "0.38", features = ["wgpu"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.18"
