@@ -1,0 +1,32 @@
+# Dependabot: weekly pull requests for the Rust crates (Cargo.lock) and the pinned GitHub
+# Actions (their SHAs in .github/workflows/). Minor and patch updates come grouped, one pull
+# request per ecosystem; a major update gets its own. CI checks each (cargo deny included).
+# After merging a crate update, regenerate THIRD-PARTY-NOTICES.txt (see README, "Third-party
+# notes"): a Dependabot pull request can't. Not covered: the Rust toolchain
+# (rust-toolchain.toml), cargo-apk, cargo-deny and the packaging tools pinned in the
+# workflows and scripts; bump those by hand.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      crates:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "Crates"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "Actions"
