@@ -194,13 +194,30 @@ fn check_for_updates_says_newest_or_out() {
     assert!(h.query_by_label(&out).is_some(), "{out}");
     assert!(button(&h, "Download").is_some(), "Download");
     assert!(h.query_by_label(crate::update::check::RELEASE_PAGE).is_some(), "the page's address, to copy");
-    // GitHub refusing, and an answer without a version.
-    for (answer, says) in [(Err(429), "Couldn't check: GitHub refused for now; trying again in an hour"), (Ok(b"<html>".to_vec()), "Couldn't check: GitHub's answer had no version")] {
+    // GitHub refusing, and an answer without a version: the known version stays.
+    for (answer, says) in [(Err(429), "Last check failed: GitHub refused for now; trying again in an hour"), (Ok(b"<html>".to_vec()), "Last check failed: GitHub's answer had no version")] {
         web.answer(LATEST_URL, answer);
         press_label(&mut h, "Check for updates");
         wait_check(&mut h);
         assert!(h.query_by_label(says).is_some(), "{says}");
+        assert!(h.query_by_label(&out).is_some(), "{out}");
     }
+}
+
+#[test]
+fn a_failed_check_keeps_the_download_of_a_known_newer_version() {
+    let web = web_with(major(1));
+    let mut h = app_on("update-newer-failed", DESKTOP, web.clone());
+    wait_banner(&mut h, major(1));
+    press_button(&mut h, HIDE);
+    show_screen(&mut h, Screen::Settings);
+    web.answer(LATEST_URL, Err(503));
+    press_label(&mut h, "Check for updates");
+    wait_check(&mut h);
+    let out = format!("{} is out (you have {})", major(1), Version::this());
+    assert!(h.query_by_label(&out).is_some(), "{out}");
+    assert!(button(&h, "Download").is_some(), "Download");
+    assert!(h.query_by_label("Last check failed: GitHub's answer had no version").is_some(), "and why it failed");
 }
 
 #[test]

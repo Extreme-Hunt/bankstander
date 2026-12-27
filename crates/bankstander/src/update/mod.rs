@@ -42,9 +42,10 @@ pub(crate) enum Status {
     Checking,
     /// This build is the newest, as found by the check at that time.
     Newest(Version, SystemTime),
-    /// A newer version is out.
-    Newer(Version),
-    /// The last check failed.
+    /// A newer version is out; with why the last check failed, if it did since that was
+    /// found.
+    Newer(Version, Option<CheckError>),
+    /// The last check failed, and no newer version is known.
     Failed(CheckError),
 }
 
@@ -158,14 +159,16 @@ impl Updates {
         if self.rx.is_some() {
             return Status::Checking;
         }
+        let this = Version::this();
+        if let Some(v) = self.state.latest.filter(|&v| v > this) {
+            return Status::Newer(v, self.last_error.clone());
+        }
         if let Some(e) = &self.last_error {
             return Status::Failed(e.clone());
         }
-        let this = Version::this();
-        match (self.state.latest, self.state.checked) {
-            (Some(v), _) if v > this => Status::Newer(v),
-            (_, Some(at)) => Status::Newest(this, at),
-            _ => Status::NotYet,
+        match self.state.checked {
+            Some(at) => Status::Newest(this, at),
+            None => Status::NotYet,
         }
     }
 
@@ -282,7 +285,7 @@ mod tests {
         assert_eq!(u.tick(&quiet(), true, now()), None, "started");
         assert_eq!(u.status(), Status::Checking);
         assert_eq!(settle(&mut u, true, now()), Some(check::AFTER_SUCCESS));
-        assert_eq!(u.status(), Status::Newer(major(1)));
+        assert_eq!(u.status(), Status::Newer(major(1), None));
         assert_eq!(u.banner(true), Some(major(1)));
         for _ in 0..3 {
             assert_eq!(settle(&mut u, true, now() + Duration::from_secs(3600)), Some(Duration::from_secs(23 * 3600)));
@@ -290,7 +293,7 @@ mod tests {
         assert_eq!(calls(&web), 1);
         // The next run on the same folder knows: no request within the day.
         let mut again = Updates::new(dir.clone(), web.clone());
-        assert_eq!(again.status(), Status::Newer(major(1)));
+        assert_eq!(again.status(), Status::Newer(major(1), None));
         assert_eq!(settle(&mut again, true, now() + Duration::from_secs(3600)), Some(Duration::from_secs(23 * 3600)));
         assert_eq!(calls(&web), 1);
         // A day later it asks again; nothing newer than this build is the newest.
@@ -319,7 +322,7 @@ mod tests {
         let later = now() + check::AFTER_FAILURE;
         assert_eq!(settle(&mut u, true, later), Some(check::AFTER_SUCCESS));
         assert_eq!(calls(&web), 2);
-        assert_eq!(u.status(), Status::Newer(major(1)));
+        assert_eq!(u.status(), Status::Newer(major(1), None));
         // GitHub refusing waits an hour.
         let refused_dir = folder("refused");
         let mut refused = Updates::new(refused_dir.clone(), web.clone());
@@ -327,6 +330,25 @@ mod tests {
         assert_eq!(settle(&mut refused, true, now()), Some(check::AFTER_REFUSED));
         assert_eq!(refused.status(), Status::Failed(CheckError::Refused(429)));
         assert!(!refused_dir.exists(), "a failure isn't kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_known_newer_version_outlives_a_failed_check() {
+        let dir = folder("newer-then-failed");
+        let web = Arc::new(FakeWeb::default());
+        web.answer(check::LATEST_URL, Ok(latest(major(1))));
+        let mut u = Updates::new(dir.clone(), web.clone());
+        settle(&mut u, true, now());
+        web.answer(check::LATEST_URL, Err(503));
+        u.check_now(&quiet());
+        settle(&mut u, true, now());
+        assert_eq!(u.status(), Status::Newer(major(1), Some(CheckError::Answer("GitHub answered HTTP 503".into()))));
+        // The next check that works drops the failure.
+        web.answer(check::LATEST_URL, Ok(latest(major(1))));
+        u.check_now(&quiet());
+        settle(&mut u, true, now());
+        assert_eq!(u.status(), Status::Newer(major(1), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -341,7 +363,7 @@ mod tests {
         assert_eq!(u.banner(false), None, "the setting off");
         u.close_banner();
         assert_eq!(u.banner(true), None);
-        assert_eq!(u.status(), Status::Newer(major(1)), "Settings still says so");
+        assert_eq!(u.status(), Status::Newer(major(1), None), "Settings still says so");
         let mut again = Updates::new(dir.clone(), web.clone());
         assert_eq!(again.banner(true), None, "closed for good");
         // A newer one shows.
@@ -362,7 +384,7 @@ mod tests {
         assert_eq!(u.status(), Status::Checking);
         assert_eq!(settle(&mut u, false, now()), None, "nothing scheduled with the setting off");
         assert_eq!(calls(&web), 1, "one request");
-        assert_eq!(u.status(), Status::Newer(major(1)));
+        assert_eq!(u.status(), Status::Newer(major(1), None));
         assert_eq!(u.banner(false), None);
         // Asked for again within the day: it asks.
         u.check_now(&quiet());

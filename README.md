@@ -566,9 +566,10 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   out. The **Version** row says what the last check found ("Not checked yet", "0.1.5 is the
   newest (checked 27 Dec 14:02)", "0.1.7 is out (you have 0.1.5)" with **Download**, or
   "Couldn't check: offline", "…: GitHub refused for now; trying again in an hour",
-  "…: GitHub's answer had no version"), with **Check for updates**, which asks at once
-  whatever the setting (with the setting off, the answer shows here only, never as the
-  banner). A failed check is quiet (no message) and tried again 5 minutes later, an hour
+  "…: GitHub's answer had no version"; once a newer version is known, the row keeps saying
+  it is out, with **Download**, and a failed check adds "Last check failed: …" under it),
+  with **Check for updates**, which asks at once whatever the setting (with the setting off,
+  the answer shows here only, never as the banner). A failed check is quiet (no message) and tried again 5 minutes later, an hour
   later when GitHub refused (a rate limit). The release page's address is under it, as
   text to copy, for when the browser can't be opened (a message says why). Nothing is
   installed from here yet: Download is how to update.

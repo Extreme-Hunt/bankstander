@@ -536,7 +536,10 @@ fn updates_section(ui: &mut egui::Ui, items: &ItemsInfo, out: &mut Outcome) {
             if resource_row(ui, name_w, "Version", busy, &update_status(&u.status), ("Check for updates", "Check for updates", !checking)) {
                 out.check_updates = true;
             }
-            if let Status::Newer(_) = u.status {
+            if let Status::Newer(_, failed) = &u.status {
+                if let Some(e) = failed {
+                    under_row(ui, name_w, RichText::new(format!("Last check failed: {}", e.reason())).small().color(theme::MUTED));
+                }
                 let (text, tap) = if u.can_update { ("Update", BannerTap::Update) } else { ("Download", BannerTap::Download) };
                 if under_row_button(ui, name_w, text) {
                     out.update = Some(tap);
@@ -554,7 +557,7 @@ fn update_status(s: &Status) -> String {
         Status::NotYet => "Not checked yet".into(),
         Status::Checking => "Checking for a new version…".into(),
         Status::Newest(v, at) => format!("{v} is the newest (checked {})", chrono::DateTime::<chrono::Local>::from(*at).format("%-d %b %H:%M")),
-        Status::Newer(v) => format!("{v} is out (you have {})", Version::this()),
+        Status::Newer(v, _) => format!("{v} is out (you have {})", Version::this()),
         Status::Failed(e) => format!("Couldn't check: {}", e.reason()),
     }
 }
