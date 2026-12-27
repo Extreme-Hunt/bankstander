@@ -104,7 +104,7 @@ fn strs(v: &[String]) -> Vec<&str> {
 /// Clicks the checkbox labelled `label` (not a status line of the same text).
 fn press_role(h: &mut AppHarness, role: Role, label: &str) {
     let n = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
-    let at = points(h, n.rect()).center();
+    let at = n.rect().center();
     click(h, at, PointerButton::Primary);
     h.run_steps(2);
 }
@@ -280,7 +280,7 @@ fn copy_confirm_names_game_files_changed_since_the_last_copy() {
     assert!(shown(&h, &format!("{LONG} 6789 · Personal: entryswaps.dat {CHANGED_IN_GAME}")));
     assert_eq!(h.query_all_by_label_contains(CHANGED_IN_GAME).count(), 1, "only that file");
     // Said first.
-    let top = |h: &AppHarness, text: &str| points(h, h.query_all_by_label_contains(text).next().unwrap().rect()).top();
+    let top = |h: &AppHarness, text: &str| h.query_all_by_label_contains(text).next().unwrap().rect().top();
     assert!(top(&h, CHANGED_IN_GAME) < top(&h, "The game's current files are backed up first."));
     assert!(h.query_by_role_and_label(Role::Button, "Copy").is_some(), "it can still be copied");
     press_last(&mut h, "Cancel");
@@ -656,10 +656,10 @@ fn delete_enabled(h: &AppHarness) -> bool {
     !h.get_by_role_and_label(Role::Button, "Delete for good").accesskit_node().is_disabled()
 }
 
-/// Clicks the last button labelled `label` (a dialog's, over the screen's).
+/// Clicks the button labelled `label` drawn on top (a dialog's, over the screen's).
 pub(super) fn press_last(h: &mut AppHarness, label: &str) {
-    let n = h.query_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no {label:?} button"));
-    let at = points(h, n.rect()).center();
+    let n = on_top(h.query_all_by_role_and_label(Role::Button, label)).unwrap_or_else(|| panic!("no {label:?} button"));
+    let at = n.rect().center();
     click(h, at, PointerButton::Primary);
     h.run_steps(2);
 }
@@ -873,7 +873,7 @@ fn cards_fit_all_sizes() {
         h.run_steps(3);
         let rect = |h: &AppHarness, label: &str| {
             let n = h.query_all_by_role_and_label(Role::Button, label).next().unwrap_or_else(|| panic!("{size:?}: no {label:?}"));
-            points(h, n.rect())
+            n.rect()
         };
         for label in four_labels() {
             let (card, more) = (rect(&h, &format!("Open {label}")), rect(&h, &format!("More for {label}")));
@@ -928,7 +928,7 @@ fn no_root_note_wraps_at_360() {
     h.run_steps(3);
     for label in [NO_ROOT_NOTE, "Check again"] {
         let n = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}"));
-        let r = points(&h, n.rect());
+        let r = n.rect();
         assert!(r.left() >= 0.0 && r.right() <= 360.0, "{label:?} fits 360: {r:?}");
     }
 }
@@ -1360,10 +1360,10 @@ fn backups_dialog_words_a_long_list_once() {
     let buttons = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).count();
     assert!((1..100).contains(&buttons), "{buttons} rows laid out");
     // Every row has the same stride, and its file line is clear of the next row's button.
-    let tops: Vec<f32> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).map(|n| points(&h, n.rect()).top()).collect();
+    let tops: Vec<f32> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).map(|n| n.rect().top()).collect();
     let stride = tops[1] - tops[0];
     assert!(tops.windows(2).all(|w| (w[1] - w[0] - stride).abs() < 0.5), "{tops:?}");
-    let file = points(&h, h.query_all_by_label_contains("entryswaps.dat (1 B)").next().unwrap().rect());
+    let file = h.query_all_by_label_contains("entryswaps.dat (1 B)").next().unwrap().rect();
     assert!(file.bottom() <= tops[1] - 4.0 + 0.5 && file.top() > tops[0], "{file:?} {tops:?}");
     assert!(shown(&h, "Close"));
 }
@@ -1380,7 +1380,7 @@ fn backups_named_in_utc_show_local_time() {
     show_backups(&mut h, "Test Main · Personal");
     let utc = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc();
     let local = crate::controller::when_stamp(utc, chrono::Utc::now(), &chrono::Local, false);
-    let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}…")).rect());
+    let row = |h: &AppHarness, t: &str| h.get_by_role_and_label(Role::Button, &format!("Restore from {t}…")).rect();
     assert!(row(&h, &local).top() < row(&h, &crate::test_support::backup_time("2026-12-07_18-52-04Z/entryswaps.dat")).top(), "newest first");
 }
 
@@ -1399,7 +1399,7 @@ fn backups_dialog_lists_and_confirms() {
     assert!(shown(&h, "Backups of Test Main · Personal"));
     assert!(shown(&h, &format!("{}/", norm(&l.backup_dir_for(&main)))), "where they are");
     // Newest first, one row per time, each with its files and sizes.
-    let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}…")).rect());
+    let row = |h: &AppHarness, t: &str| h.get_by_role_and_label(Role::Button, &format!("Restore from {t}…")).rect();
     assert!(row(&h, &crate::test_support::backup_time("2026-12-07_18-52-04Z/entryswaps.dat")).top() < row(&h, &crate::test_support::backup_time("2026-12-06_10-00-00Z/entryswaps.dat")).top());
     // (A file the game has now, byte for byte, says so after it: `backups_rows_show_origin_and_same_as_now`.)
     let listed = |h: &AppHarness, f: String| h.query_all_by_label_contains(&f).next().is_some();
@@ -1893,7 +1893,7 @@ fn delete_dialog_lists_all_three() {
     ask_delete(&mut h, "Test Main · Personal");
     assert!(shown(&h, "Delete Test Main · Personal permanently"));
     // Each folder by its full path, in order, with what is in it.
-    let path = |h: &AppHarness, p: String| points(h, h.query_all_by_label(&p).next().unwrap_or_else(|| panic!("no {p}")).rect()).top();
+    let path = |h: &AppHarness, p: String| h.query_all_by_label(&p).next().unwrap_or_else(|| panic!("no {p}")).rect().top();
     let (game, copy, backups) = (
         path(&h, norm(&main.base(&l).unwrap())),
         path(&h, norm(&l.current_copies(&main))),
@@ -2013,7 +2013,7 @@ fn removed_account_can_be_deleted() {
     remove(&mut h, "Test Alt · Work");
     unfold_removed(&mut h, 2);
     // Delete… on a row of its own below Bring back, left-aligned, a gap between.
-    let rect = |h: &AppHarness, label: &str| points(h, h.get_by_role_and_label(Role::Button, label).rect());
+    let rect = |h: &AppHarness, label: &str| h.get_by_role_and_label(Role::Button, label).rect();
     let (back, del) = (rect(&h, "Bring back Test Main · Personal"), rect(&h, "Delete Test Main · Personal"));
     assert!(del.top() >= back.bottom() + 4.0, "{del:?} {back:?}");
     assert_eq!(del.left(), back.left());
@@ -2955,7 +2955,7 @@ fn open_settings_shows_game_folder() {
     show(&mut h, Screen::Settings);
     let at_top = header(&h);
     h.hover_at(egui::pos2(500.0, 300.0));
-    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default() });
+    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
     h.run_steps(20);
     assert!(header(&h) < 0.0, "scrolled away: {}", header(&h));
     show(&mut h, Screen::Accounts);
@@ -2967,7 +2967,7 @@ fn open_settings_shows_game_folder() {
     assert!(h.query_by_label("Copy log").is_some(), "the waiting Results are open");
     // Asked once: a later scroll stays.
     h.hover_at(egui::pos2(500.0, 300.0));
-    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default() });
+    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
     h.run_steps(20);
     assert!(header(&h) < 0.0, "stays scrolled: {}", header(&h));
 }

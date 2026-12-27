@@ -3,7 +3,7 @@
 //! shared item painting (icon, or the name's first letters when there is no icon)
 //! and the cached item search the add dialogs use.
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, RichText, Sense, Ui, Vec2, WidgetInfo, WidgetType};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, RichText, Sense, Ui, Vec2, WidgetInfo, Role};
 use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 
@@ -50,7 +50,7 @@ impl Items<'_> {
     pub fn paint(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect, id: i32) {
         match self.icons.texture(ctx, self.db, id) {
             Some(tex) => {
-                let r = sprite_rect(rect, tex.size_vec2(), ctx.pixels_per_point());
+                let r = sprite_rect(rect, tex.resolution_vec2(), ctx.pixels_per_point());
                 painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             // The id is in the item's tooltip.
@@ -206,7 +206,7 @@ fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
     let h = widgets::row_min();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let name = items.label(id);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(ICON_INSET);
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();

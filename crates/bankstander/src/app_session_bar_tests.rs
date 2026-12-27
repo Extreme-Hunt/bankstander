@@ -85,10 +85,10 @@ fn account_chip_opens_an_account_menu() {
     assert_eq!(app(&h).screen, Screen::Bank, "the screen stays");
     assert!(account_menu_open(&h), "the menu is open");
     assert!(h.query_by_label("Choose Option").is_none());
-    let chip = points(&h, h.get_by_role_and_label(Role::Button, "Test Main · Personal").rect());
+    let chip = h.get_by_role_and_label(Role::Button, "Test Main · Personal").rect();
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "Test Main · Personal").count(), 1, "the open account is no button in it");
-    let open = points(&h, h.get_by_role_and_label(Role::Label, "Test Main · Personal").rect());
-    let others: Vec<Rect> = ["Test Alt · Work"].iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    let open = h.get_by_role_and_label(Role::Label, "Test Main · Personal").rect();
+    let others: Vec<Rect> = ["Test Alt · Work"].iter().map(|l| h.get_by_role_and_label(Role::Button, l).rect()).collect();
     assert!(h.query_by_role_and_label(Role::Button, "All accounts").is_none(), "no All accounts entry");
     assert!(open.top() >= chip.bottom() - 1.0, "under the chip: {open:?} {chip:?}");
     assert!(open.top() < others[0].top(), "the open one first");
@@ -360,7 +360,7 @@ fn job_strip_on_every_screen() {
 
 /// The rect of the button named `label` (points).
 fn button_rect(h: &AppHarness, label: &str) -> Rect {
-    points(h, h.get_by_role_and_label(Role::Button, label).rect())
+    h.get_by_role_and_label(Role::Button, label).rect()
 }
 
 /// The strip sits directly above the action bar, or above the navigation on a screen
@@ -372,13 +372,13 @@ fn job_strip_sits_above_the_action_bar() {
     let _held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     h.state_mut().as_mut().unwrap().screen = Screen::Bank;
     h.run_steps(2);
-    let strip = points(&h, h.get_by_label("Holding…").rect());
+    let strip = h.get_by_label("Holding…").rect();
     let add = button_rect(&h, "+ Add items\u{2026}");
     assert!(strip.bottom() <= add.top(), "on Bank the strip {strip:?} is above the action bar's {add:?}");
     assert!(add.top() - strip.bottom() < 3.0 * crate::ui::theme::SPACE_S, "directly above: {strip:?} {add:?}");
     h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
     h.run_steps(2);
-    let strip = points(&h, h.get_by_label("Holding…").rect());
+    let strip = h.get_by_label("Holding…").rect();
     let nav = button_rect(&h, "Accounts");
     assert!(strip.bottom() <= nav.top(), "on Accounts the strip {strip:?} is above the navigation {nav:?}");
     assert!(nav.top() - strip.bottom() < 3.0 * crate::ui::theme::SPACE_S, "directly above: {strip:?} {nav:?}");
@@ -524,7 +524,7 @@ fn change_sheet_buttons_fit_360() {
     press_button(&mut h, "• 1 change");
     h.run_steps(2);
     let line = sheet_line(&h, "Swaps: 1 change").expect("the line");
-    let rect = |h: &AppHarness, l: &str| points(h, h.query_all_by_role_and_label(Role::Button, l).last().expect(l).rect());
+    let rect = |h: &AppHarness, l: &str| h.query_all_by_role_and_label(Role::Button, l).last().expect(l).rect();
     let rects: Vec<(&str, Rect)> = ["Cancel", "Discard", "Save", line.as_str()].into_iter().map(|l| (l, rect(&h, l))).collect();
     for (l, r) in &rects {
         assert!(r.left() >= 0.0 && r.right() <= 360.0, "{l} inside the screen: {r:?}");
@@ -635,7 +635,7 @@ fn edit_prefs_unsaved(h: &mut AppHarness) {
 /// Unticks preferences2.dat in the restore dialog, as a tap does.
 fn untick_prefs(h: &mut AppHarness) {
     let n = h.query_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("preferences2.dat ("))).expect("its tick");
-    let at = points(h, n.rect()).center();
+    let at = n.rect().center();
     click(h, at, egui::PointerButton::Primary);
     h.run_steps(2);
 }
@@ -1175,7 +1175,7 @@ fn closing_one_toast_leaves_the_others() {
     assert_eq!(close_buttons(&h), 3);
     // The buttons are in the toasts' drawing order: the newest (third) first.
     let second = h.query_all_by_role_and_label(Role::Button, CLOSE).nth(1).unwrap();
-    let at = points(&h, second.rect()).center();
+    let at = second.rect().center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(close_buttons(&h), 2);
@@ -1191,7 +1191,7 @@ fn close_button_is_finger_sized_and_keyboard_reachable() {
     let mut h = harness("bar-toast-close-touch", vec2(412.0, 915.0));
     wait_idle(&mut h);
     push_toast(&mut h, Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
-    let r = points(&h, h.get_by_role_and_label(Role::Button, CLOSE).rect());
+    let r = h.get_by_role_and_label(Role::Button, CLOSE).rect();
     assert!(r.width() >= crate::ui::theme::TOUCH - 0.5 && r.height() >= crate::ui::theme::TOUCH - 0.5, "slot {r:?}");
     h.get_by_role_and_label(Role::Button, CLOSE).focus();
     h.run_steps(2);
@@ -1839,7 +1839,7 @@ fn open_another_after_hand_revert_asks_nothing() {
 
 /// The session bar's Undo buttons shown (a toast's is named after its text).
 fn undo_buttons(h: &AppHarness) -> Vec<Rect> {
-    let mut v: Vec<Rect> = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| points(h, n.rect())).collect();
+    let mut v: Vec<Rect> = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| n.rect()).collect();
     v.sort_by(|a, b| a.top().total_cmp(&b.top()));
     v
 }
@@ -1847,7 +1847,9 @@ fn undo_buttons(h: &AppHarness) -> Vec<Rect> {
 /// Taps the Undo of the toast reading `text` (named "Undo {text}").
 fn press_toast_undo(h: &mut AppHarness, text: &str) {
     press_button(h, &format!("Undo {text}"));
-    h.run_steps(1);
+    // A toast it raises shows from its second frame (the first is egui's invisible sizing
+    // pass, not in the accessibility tree).
+    h.run_steps(2);
 }
 
 /// The swap line `name` with one more option: an edit with no snack.
@@ -2212,7 +2214,7 @@ fn account_chip_reports_the_bars_enabled_state() {
     use crate::ui::session_bar::{bar, Bar};
     let chip = |name: &str| crate::ui::session_bar::ChipLabel::one_line(name.into());
     let chip_disabled = |enabled: bool| {
-        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(move |ui| {
             ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: &chip("Test Main"), open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false, back: true }));
         });
         h.run();
@@ -2389,9 +2391,9 @@ fn back_to_the_live_game_opens_the_account() {
     press_button(&mut h, COPY_CHIP);
     h.run_steps(2);
     // The menu, headed by the copy: back to the live game first, then the others.
-    let back = points(&h, h.get_by_role_and_label(Role::Button, "Back to the live game").rect());
-    let open = points(&h, h.get_by_role_and_label(Role::Label, COPY_CHIP).rect());
-    let other = points(&h, h.get_by_role_and_label(Role::Button, "Test Alt · Work").rect());
+    let back = h.get_by_role_and_label(Role::Button, "Back to the live game").rect();
+    let open = h.get_by_role_and_label(Role::Label, COPY_CHIP).rect();
+    let other = h.get_by_role_and_label(Role::Button, "Test Alt · Work").rect();
     assert!(open.top() < back.top() && back.top() < other.top(), "the heading, then first: {open:?} {back:?} {other:?}");
     press_button(&mut h, "Back to the live game");
     wait_idle(&mut h);

@@ -144,7 +144,7 @@ fn chips_use_the_game_face() {
     for (case, rs) in both() {
         let h = themed(&rs, |ui| {
             widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false);
+            widgets::option_row(ui, egui::Id::unique("row"), "Pickpocket", ChipKind::Normal, false);
         });
         assert_pixel(&h, "Talk-to", "game", "rs_plain12", &rs, case);
         assert_pixel(&h, "Pickpocket", "game", "rs_plain12", &rs, case);
@@ -420,7 +420,7 @@ fn hovered_control_edges_are_brighter_than_idle() {
         assert!(contrast(theme::LABEL, theme::BG) > contrast(theme::EDGE_CONTROL, theme::BG));
         let h = themed(&rs, |ui| {
             widgets::chip(ui, "Pickpocket", ChipKind::Hidden, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Hidden, false);
+            widgets::option_row(ui, egui::Id::unique("row"), "Pickpocket", ChipKind::Hidden, false);
         });
         let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == theme::INSET).map(|r| r.stroke.color).collect();
         assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: hidden row edge {edges:?}");
@@ -434,7 +434,7 @@ fn controls_use_edge_control() {
     let controls: [(&str, Add); 6] = [
         ("button", |ui| { widgets::button(ui, "Refresh"); }),
         ("chip", |ui| { widgets::chip(ui, "Talk-to", ChipKind::Normal, false); }),
-        ("option row", |ui| { widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false); }),
+        ("option row", |ui| { widgets::option_row(ui, egui::Id::unique("row"), "Pickpocket", ChipKind::Normal, false); }),
         ("segmented", |ui| { widgets::segmented(ui, &mut 0, &[(0, "One"), (1, "Two")]); }),
         ("desktop field", |ui| { crate::text_input::field_in(ui, false, "f", &mut String::new(), "Name", 200.0); }),
         ("phone field", |ui| { crate::text_input::field_in(ui, true, "g", &mut String::new(), "Name", 200.0); }),

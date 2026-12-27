@@ -90,7 +90,7 @@ pub const CHIP_MIN_W: f32 = 80.0;
 
 /// Where the session bar keeps what it last measured of itself ([`note_session_bar`]).
 fn session_bar_id() -> egui::Id {
-    egui::Id::new("top-bar-session-measured")
+    egui::Id::unique("top-bar-session-measured")
 }
 
 /// The session bar measured itself: `fixed` wide without its account chip (Undo, the
@@ -223,7 +223,7 @@ struct MonitorSeen {
 }
 
 fn monitor_seen_id() -> egui::Id {
-    egui::Id::new("layout-monitor-width")
+    egui::Id::unique("layout-monitor-width")
 }
 
 /// Notes the monitor's width in points at 100 %; call at the start of every pass.
@@ -377,7 +377,7 @@ mod tests {
         let ctx = egui::Context::default();
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), ..Default::default() };
         let mut got = None;
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::test_support::run_ui(&ctx, input, |ui| {
             let outer = ui.available_rect_before_wrap();
             let inner = readable(ui, READABLE_W, |ui| ui.available_rect_before_wrap());
             let narrow = readable(ui, 2000.0, |ui| ui.available_width());
@@ -467,7 +467,7 @@ mod tests {
         let offered = |size: Vec2| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size / ctx.zoom_factor())), ..Default::default() };
             let mut got = Vec::new();
-            let _ = ctx.run_ui(input, |ui| got = offered_scales(ui.ctx()));
+            let _ = crate::test_support::run_ui(&ctx, input, |ui| got = offered_scales(ui.ctx()));
             got
         };
         assert_eq!(offered(vec2(412.0, 915.0)), [100, 110, 125]);
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(offered(vec2(800.0, 360.0)), [100, 110]);
         assert_eq!(offered(vec2(600.0, 960.0)), [100, 110, 125, 150]);
         ctx.set_zoom_factor(1.25);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = crate::test_support::run_ui(&ctx, egui::RawInput::default(), |_| {});
         assert_eq!(offered(vec2(915.0, 412.0)), [100, 110, 125], "at 125 % too");
     }
 
@@ -490,7 +490,7 @@ mod tests {
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = w.map(|w| vec2(w / z, 1080.0 / z));
         let mut changed = false;
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::test_support::run_ui(ctx, input, |ui| {
             let ctx = ui.ctx().clone();
             note_monitor(&ctx);
             if ctx.current_pass_index() == 0 {
@@ -535,7 +535,7 @@ mod tests {
         let ctx = egui::Context::default();
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), ..Default::default() };
         let mut got = None;
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::test_support::run_ui(&ctx, input, |ui| {
             let outer = ui.available_rect_before_wrap();
             let inner = left_column(ui, READABLE_W, |ui| ui.available_rect_before_wrap());
             let narrow = left_column(ui, 2000.0, |ui| ui.available_width());

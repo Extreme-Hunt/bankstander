@@ -78,10 +78,21 @@ fn harness(tag: &str, size: egui::Vec2) -> AppHarness {
     with_app(Harness::builder().with_size(size), tag)
 }
 
-/// A node's rect in points (AccessKit bounds are in physical pixels).
-fn points(h: &AppHarness, r: Rect) -> Rect {
-    let ppp = h.ctx.pixels_per_point();
-    Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2())
+/// Of `nodes`, the one drawn on top: the last in a popup or a modal (AccessKit nests those
+/// under what opened them, among the widgets they cover), else the last.
+fn on_top<'t>(nodes: impl Iterator<Item = egui_kittest::Node<'t>>) -> Option<egui_kittest::Node<'t>> {
+    let raised = |n: &egui_kittest::Node<'t>| {
+        std::iter::successors(n.parent(), |p| p.parent()).any(|p| matches!(p.accesskit_node().role(), egui::Role::Menu | egui::Role::Dialog))
+    };
+    let (mut top, mut last) = (None, None);
+    for n in nodes {
+        if raised(&n) {
+            top = Some(n);
+        } else {
+            last = Some(n);
+        }
+    }
+    top.or(last)
 }
 
 /// Moves to `pos` and clicks `button` there.
@@ -106,7 +117,7 @@ fn dirty(h: &AppHarness) -> Vec<FileKind> {
 
 fn to_swaps(h: &mut AppHarness) {
     h.run_steps(1);
-    let tab = points(h, h.get_by_label("Swaps").rect());
+    let tab = h.get_by_label("Swaps").rect();
     click(h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).screen, Screen::Swaps);
@@ -116,7 +127,7 @@ fn to_swaps(h: &mut AppHarness) {
 fn line_rects(h: &AppHarness, i: usize) -> (Rect, Vec<Rect>) {
     let f = swaps(h);
     let l = &f.lines[i];
-    let name = points(h, h.get_all_by_label(&l.name).next().unwrap().rect());
+    let name = h.get_all_by_label(&l.name).next().unwrap().rect();
     let chips = l
         .options
         .iter()
@@ -125,7 +136,7 @@ fn line_rects(h: &AppHarness, i: usize) -> (Rect, Vec<Rect>) {
             let shown = o.strip_prefix('-').unwrap_or(o);
             let kind = crate::ui::swaps::chip_kind(&l.options, k);
             h.get_all_by_label(&crate::ui::widgets::chip_name(shown, kind))
-                .map(|n| points(h, n.rect()))
+                .map(|n| n.rect())
                 .filter(|r| r.top() >= name.bottom() - 1.0)
                 .min_by(|a, b| a.top().total_cmp(&b.top()))
                 .unwrap()
@@ -619,7 +630,7 @@ fn font_choice_switches_every_text_and_is_saved() {
     assert_eq!(lead(&h, "body"), "rs_plain12");
     let toggled = |h: &AppHarness, l: &str| h.get_by_label(l).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
     assert!(toggled(&h, "Font RuneScape"), "the default");
-    let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
+    let at = h.get_by_label("Font Noto Sans").rect().center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(&h).display.settings.font, theme::FontChoice::NotoSans);
@@ -628,7 +639,7 @@ fn font_choice_switches_every_text_and_is_saved() {
     }
     assert!(toggled(&h, "Font Noto Sans"));
     assert!(app(&h).saved_display_text().contains("font=noto_sans\n"), "saved");
-    let at = points(&h, h.get_by_label("Font RuneScape").rect()).center();
+    let at = h.get_by_label("Font RuneScape").rect().center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(lead(&h, "label"), "rs_bold12", "back without a restart");
@@ -656,7 +667,7 @@ fn font_note_is_honest_at_125() {
     let mut h = font_settings("font-note-125", 1.25, 100);
     assert!(h.query_by_label(note).is_some(), "the note");
     assert!(h.query_by_label_contains("crisp at").is_none(), "no step offered");
-    let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
+    let at = h.get_by_label("Font Noto Sans").rect().center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(note).is_none(), "not when Noto Sans is chosen");
@@ -908,7 +919,7 @@ fn failed_font_rebuild_keeps_the_old_fonts_quietly() {
 /// would take the click); its rect in points.
 fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
     let mut screen = h.ctx.content_rect();
-    let panel = |id: &str| egui::PanelState::load(&h.ctx, egui::Id::new(id)).map(|p| p.outer_rect);
+    let panel = |id: &str| crate::ui::widgets::panel_id_for_test(&h.ctx, id).and_then(|p| egui::PanelState::load(&h.ctx, p)).map(|p| p.outer_rect);
     // Only the panels drawn now (a panel's state outlives it): the top bar, and on Compact
     // the navigation.
     let compact = app(h).room_for_test().size.compact();
@@ -923,11 +934,11 @@ fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
         // A row of a long list that is not in view isn't laid out at all: scroll down to it.
         let Some(node) = h.query_all_by_label(label).next() else {
             h.hover_at(screen.center());
-            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), phase: TouchPhase::Move, modifiers: Default::default() });
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
             h.run_steps(3);
             continue;
         };
-        let r = points(h, node.rect());
+        let r = node.rect();
         // On screen and settled (wheel scrolling glides).
         if screen.contains_rect(r) && last == Some(r) {
             return r;
@@ -939,7 +950,7 @@ fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
         }
         let dy = (screen.center().y - r.center().y).clamp(-400.0, 400.0);
         h.hover_at(screen.center());
-        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: TouchPhase::Move, modifiers: Default::default() });
+        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
         h.run_steps(3);
     }
     panic!("{label:?} can't be scrolled into view");
@@ -949,7 +960,7 @@ fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
 /// session bar or a dialog) and runs a frame.
 fn press_button(h: &mut AppHarness, label: &str) {
     let n = h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).next().unwrap_or_else(|| panic!("no {label:?} button"));
-    let at = points(h, n.rect()).center();
+    let at = n.rect().center();
     click(h, at, PointerButton::Primary);
     h.run_steps(1);
 }
@@ -960,7 +971,7 @@ fn open_changes(h: &mut AppHarness) {
         .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("• ")))
         .next()
         .expect("the change count");
-    let at = points(h, n.rect()).center();
+    let at = n.rect().center();
     click(h, at, PointerButton::Primary);
     h.run_steps(2);
 }
@@ -995,7 +1006,7 @@ fn keep_backups_waits_for_apply() {
     let field = |h: &mut AppHarness| {
         // The number field is the last text field above Apply (one scroll, so the rects agree).
         let apply = bring_into_view(h, "Apply").top();
-        let f = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| points(h, n.rect())).filter(|r| r.top() < apply).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        let f = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).filter(|r| r.top() < apply).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
         f.center()
     };
     let at = field(&mut h);
@@ -1025,13 +1036,13 @@ fn keep_backups_waits_for_apply() {
 fn item_labels_head_their_settings() {
     let mut h = harness("item-labels", vec2(1000.0, 720.0));
     to_settings(&mut h);
-    let top = |h: &AppHarness, l: &str| points(h, h.get_by_label(l).rect()).top();
+    let top = |h: &AppHarness, l: &str| h.get_by_label(l).rect().top();
     let head = top(&h, "Item labels");
     assert!(top(&h, "Interface size") < head);
     for l in ["Herb seeds", "Tree seedlings and saplings", "Label length"] {
         assert!(head < top(&h, l), "{l} under the heading");
     }
-    assert!(top(&h, "Label length") < h.query_all_by_label_contains("hold before dragging").map(|n| points(&h, n.rect()).top()).fold(f32::INFINITY, f32::min));
+    assert!(top(&h, "Label length") < h.query_all_by_label_contains("hold before dragging").map(|n| n.rect().top()).fold(f32::INFINITY, f32::min));
 }
 
 const STATUS_2778: &str = "Game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
@@ -1178,7 +1189,7 @@ fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
 
 /// A node's rect in points, by its accessible label.
 fn rect_of(h: &AppHarness, label: &str) -> Rect {
-    points(h, h.get_by_label(label).rect())
+    h.get_by_label(label).rect()
 }
 
 /// Settings with saved menus (cache 2777) and a newer cache (2778) offered, `w` points
@@ -1259,7 +1270,7 @@ fn settings_resource_rows_show_what_runs_beside_the_spinner() {
     assert!(busy.left() >= column + 10.0, "the text {busy:?} after the spinner, not under it (column {column})");
     assert!(h.get_by_label("Refresh fonts").accesskit_node().is_disabled());
     let row = rect_of(&h, "Fonts");
-    let line = h.query_all_by_label("Downloading the RuneScape fonts…").map(|n| points(&h, n.rect())).find(|r| r.top() < row.bottom() + 0.5 && r.bottom() > row.top() - 0.5);
+    let line = h.query_all_by_label("Downloading the RuneScape fonts…").map(|n| n.rect()).find(|r| r.top() < row.bottom() + 0.5 && r.bottom() > row.top() - 0.5);
     let line = line.unwrap_or_else(|| panic!("the fonts' run in the Fonts row {row:?}"));
     assert!(line.left() >= column + 10.0, "beside its spinner: {line:?}");
     drop((tx, fonts));
@@ -1442,7 +1453,7 @@ pub(super) fn texts(h: &AppHarness) -> Vec<String> {
 /// Clicks the button `label` if one is shown (and runs frames): whether there was one.
 fn press_if_shown(h: &mut AppHarness, label: &str) -> bool {
     let Some(n) = h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).next() else { return false };
-    let at = points(h, n.rect()).center();
+    let at = n.rect().center();
     click(h, at, PointerButton::Primary);
     h.run_steps(3);
     true
@@ -1585,7 +1596,7 @@ fn settings_licences_shows_the_notices() {
     // Where they were measured to be: one under the other, the item gap apart.
     let gap = h.ctx.global_style().spacing.item_spacing.y;
     let stacked = |h: &AppHarness| {
-        let mut rects: Vec<egui::Rect> = h.query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| set.contains(l.as_str()))).map(|n| points(h, n.rect())).collect();
+        let mut rects: Vec<egui::Rect> = h.query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| set.contains(l.as_str()))).map(|n| n.rect()).collect();
         rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
         // A paragraph may be read out by more than one node: one rect each.
         rects.dedup();
@@ -1595,11 +1606,11 @@ fn settings_licences_shows_the_notices() {
     };
     stacked(&h);
     // Scrolled to the end: the last paragraph, the crates' lists on the way.
-    let at = points(&h, h.get_by_label(notice).rect()).center();
+    let at = h.get_by_label(notice).rect().center();
     let mut crates = false;
     for _ in 0..400 {
         h.hover_at(at);
-        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
         h.run_steps(2);
         crates |= h.query_by_label_contains("- eframe (").is_some();
         if last(&h) {
@@ -1656,7 +1667,7 @@ fn edit_is_inline_pencil() {
     assert!(h.query_all_by_role_and_label(role, "Edit").next().is_none(), "no bare Edit");
     let edit = h
         .query_all_by_role_and_label(role, &format!("Edit {line_name}"))
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .filter(|r| r.top() >= name.top() - crate::ui::widgets::min_touch())
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap();
@@ -1903,7 +1914,7 @@ fn keys_shown(keys: &str) -> String {
 /// Hovers the widget labelled `label` until its tooltip has had time to show; whether a
 /// label containing `text` is then on screen.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
-    let at = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect()).center();
+    let at = h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect().center();
     h.hover_at(at);
     h.run_steps(8);
     // A tooltip's title is a label, its text its value (the widget hovered is a button

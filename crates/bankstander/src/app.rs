@@ -143,7 +143,7 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
 /// - The text sizes follow the screen's scale (`fonts_ppp`), not the zoom, which scales
 ///   them as they are.
 ///
-/// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
+/// Relies on egui-winit's convention (as of 0.38, unchanged since 0.35): `update_viewport_info` sets `monitor_size`
 /// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
 /// read once per frame before its first pass applies a new zoom, so points at the zoom of
 /// the frame before's last pass; times that zoom gives points at the system's scale
@@ -1265,13 +1265,18 @@ impl App {
     /// Compact: the bottom navigation, and the top bar with the session bar.
     fn layout_compact(&mut self, ui: &mut egui::Ui) {
         // Its height known from the first frame (else that frame lays it out too low).
-        let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).exact_size(widgets::bottom_nav_height());
+        widgets::note_panel(ui, "nav", "nav");
+        // Its own separator line: egui's takes a pixel of the exact height outside the
+        // frame, and the navigation fills the height. Drawn on the top pixel instead.
+        let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).show_separator_line(false).exact_size(widgets::bottom_nav_height());
         let nav = nav.show(ui, |ui| {
             let mut screen = self.screen;
             if widgets::bottom_nav(ui, &mut screen, &Screen::NAV) {
                 self.screen = screen;
             }
         });
+        let line = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter().hline(nav.response.rect.x_range(), nav.response.rect.top() + 0.5 * line.width, line);
         widgets::claim_bottom(ui.ctx(), nav.response.rect.top());
         self.top_panel(ui);
     }
@@ -1284,6 +1289,7 @@ impl App {
     /// The top bar's panel (see [`App::top_bar`]).
     fn top_panel(&mut self, ui: &mut egui::Ui) {
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
+        widgets::note_panel(ui, "top", "top");
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui));
     }
 

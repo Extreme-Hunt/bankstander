@@ -44,7 +44,7 @@ fn readme_shots() {
     bank_tests::settle_icons(&mut h);
     readme_png(&mut h, "swaps");
     // A line with several options, reordered.
-    let banker = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l) && l.starts_with("Banker"))).next().map(|n| points(&h, n.rect()));
+    let banker = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l) && l.starts_with("Banker"))).next().map(|n| n.rect());
     tap(&mut h, banker.expect("the Banker line").center(), PointerButton::Primary);
     h.run_steps(3);
     readme_png(&mut h, "swap-editor");

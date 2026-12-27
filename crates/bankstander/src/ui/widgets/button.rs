@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     self, pos2, vec2, Color32, Frame, Galley, Id, Margin, Painter, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    TextStyle, Ui, WidgetInfo, WidgetType,
+    TextStyle, Ui, WidgetInfo, Role,
 };
 
 use crate::ui::layout::ACTION_MAX_W;
@@ -113,7 +113,7 @@ fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32,
     if size != Size::Full {
         note_painted(ui, name, rect);
     }
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
         return (rect, resp);
     }
@@ -163,7 +163,7 @@ pub fn link_row(ui: &mut Ui, text: &str) -> Response {
     let width = ui.available_width();
     let g = wrapped_galley(ui, text, font(ui, label_style()), width);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, g.size().y.max(min_touch())), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     let at = pos2(rect.left(), rect.center().y - g.size().y / 2.0);
     // Hovered, the line is thicker.
     let line = if resp.hovered() { 2.0 } else { 1.0 };
@@ -239,7 +239,7 @@ pub fn pencil_reach(band_h: f32) -> f32 {
 
 /// Paints the pencil into `rect` (with its hover fill and focus ring) and names `resp`.
 fn paint_pencil(ui: &Ui, rect: Rect, resp: Response, name: &str) -> Response {
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -307,7 +307,7 @@ pub fn close_width() -> f32 {
 pub fn close_button(ui: &mut Ui, centre: egui::Pos2, name: &str) -> Response {
     let slot = Rect::from_center_size(centre, egui::Vec2::splat(close_width()));
     let rect = Rect::from_center_size(centre, egui::Vec2::splat(CLOSE_VISUAL));
-    let resp = ui.interact(slot, ui.id().with(("close", name)), Sense::click());
+    let resp = ui.interact(slot, ui.scope_id().with(("close", name)), Sense::click());
     paint_cross(ui, &resp, rect, name, theme::TEXT);
     resp
 }
@@ -325,7 +325,7 @@ pub fn remove_cross(ui: &mut Ui, name: &str) -> Response {
 /// Names `resp` as a button and paints a cross in `ink` in `rect`, with the hover and
 /// press fill behind it and the focus ring.
 fn paint_cross(ui: &Ui, resp: &Response, rect: Rect, name: &str, ink: Color32) {
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -382,7 +382,7 @@ pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) ->
 
 /// A 16 px inset mark and a label that wraps to the
 /// room left; the whole row is the tap target. Paints the mark's state with `mark`.
-fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
+fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: Role, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
     let gap = theme::SPACE_S;
     let g = wrapped_galley(ui, text, font(ui, TextStyle::Body), ui.available_width() - 16.0 - gap);
     let size = vec2(16.0 + gap + g.size().x, g.size().y.max(min_touch()));
@@ -413,7 +413,7 @@ fn mark_border(on: bool, hovered: bool) -> Color32 {
 /// A 16 px inset box with a gold tick, and a label (wrapped if long).
 pub fn checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
     let on = *value;
-    let mut resp = tick_row(ui, on, text, WidgetType::Checkbox, |p, b, hovered| {
+    let mut resp = tick_row(ui, on, text, Role::CheckBox, |p, b, hovered| {
         p.rect(b, theme::RADIUS, theme::INSET, edge(mark_border(on, hovered)), StrokeKind::Inside);
         if on {
             let tick = [b.min + vec2(3.5, 8.0), b.min + vec2(6.5, 11.0), b.min + vec2(12.5, 4.5)];

@@ -544,7 +544,7 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     // A mouse never waits (see `widgets::drag_gesture_held`): on the desktop it is for a
     // touch screen, so it says so; a touch laptop still needs it.
     let title = if widgets::android_like() { format!("{which}: hold before dragging (ms)") } else { format!("{which}: hold before dragging (ms, touch screens)") };
-    let typed_id = egui::Id::new(("hold-setting-typed", which));
+    let typed_id = egui::Id::unique(("hold-setting-typed", which));
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new(&title).color(theme::TEXT));
     widgets::muted(ui, help);
@@ -674,7 +674,7 @@ fn put_on_clipboard(ctx: &egui::Context, text: String) -> Result<Option<u64>, St
 fn put_on_clipboard(_ctx: &egui::Context, text: String) -> Result<Option<u64>, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let id = egui::Id::new(("copy-log", NEXT.fetch_add(1, Ordering::Relaxed))).value();
+    let id = egui::Id::unique(("copy-log", NEXT.fetch_add(1, Ordering::Relaxed))).value();
     crate::native_bus::requests().start(id);
     crate::android::copy_text(id, &text).map(|()| Some(id)).inspect_err(|_| crate::native_bus::requests().forget(id))
 }

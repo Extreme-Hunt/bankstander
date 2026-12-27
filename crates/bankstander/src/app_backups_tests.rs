@@ -464,14 +464,14 @@ fn restore_dialog_fits_360() {
     wait_idle(&mut h);
     dismiss_failed_toasts(&mut h);
     open_backups(&mut h);
-    let b = points(&h, h.get_by_role_and_label(Role::Button, &back_up_in_list()).rect());
+    let b = h.get_by_role_and_label(Role::Button, &back_up_in_list()).rect();
     assert!(b.left() >= 0.0 && b.right() <= 360.0, "Back up now inside: {b:?}");
     let first = restore_rows(&h).remove(0);
     press_label(&mut h, &first);
     h.run_steps(3);
-    let mut nodes: Vec<(String, Rect)> = h.query_all_by_role(Role::CheckBox).map(|n| (n.accesskit_node().label().unwrap_or_default(), points(&h, n.rect()))).collect();
+    let mut nodes: Vec<(String, Rect)> = h.query_all_by_role(Role::CheckBox).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect();
     for l in ["Restore", "Cancel"] {
-        nodes.push((l.into(), points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect())));
+        nodes.push((l.into(), h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect()));
     }
     assert_eq!(nodes.len(), 5);
     for (l, r) in nodes {

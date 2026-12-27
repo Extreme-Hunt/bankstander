@@ -371,12 +371,12 @@ struct Installed {
 }
 
 fn installed_id() -> egui::Id {
-    egui::Id::new("theme-fonts-installed")
+    egui::Id::unique("theme-fonts-installed")
 }
 
 /// An install waiting for the next pass.
 fn pending_id() -> egui::Id {
-    egui::Id::new("theme-fonts-pending")
+    egui::Id::unique("theme-fonts-pending")
 }
 
 /// Which install of fonts ([`install_fonts`], `App`'s `install_rs` included) this pass
@@ -395,7 +395,7 @@ pub fn slot_sizes(ctx: &egui::Context) -> Arc<Vec<f32>> {
     let installed = ctx.data(|d| d.get_temp::<Installed>(installed_id()));
     let ppp = native_ppp(ctx);
     let key = (ppp.to_bits(), installed.map(|i| i.revision));
-    let id = egui::Id::new("theme-slot-sizes");
+    let id = egui::Id::unique("theme-slot-sizes");
     if let Some((k, sizes)) = ctx.data(|d| d.get_temp::<((u32, Option<u64>), Arc<Vec<f32>>)>(id)) {
         if k == key {
             return sizes;
@@ -447,7 +447,7 @@ pub fn apply(ctx: &egui::Context) {
     v.window_fill = PANEL;
     v.extreme_bg_color = INSET;
     v.faint_bg_color = BG;
-    v.code_bg_color = INSET;
+    v.code.bg_color = INSET;
     v.weak_text_color = Some(MUTED);
     v.hyperlink_color = GOLD_INK;
     v.warn_fg_color = WARNING;
@@ -508,7 +508,7 @@ mod tests {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
         let rs = RsFonts { plain11: f(), plain12: f(), bold12: f() };
         let pass = || {
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         };
         install_fonts(&ctx, &rs, FontChoice::NotoSans);
         pass();
@@ -594,7 +594,7 @@ mod tests {
 
     fn families(ctx: &egui::Context) -> std::collections::BTreeMap<FontFamily, Vec<String>> {
         // Fonts set with `set_fonts` take effect at the start of the next pass.
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::test_support::run_ui(ctx, Default::default(), |_| {});
         ctx.fonts(|f| f.definitions().families.clone())
     }
 

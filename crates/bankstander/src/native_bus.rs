@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn ids_round_trip_through_java_long() {
-        let id = egui::Id::new("search").value();
+        let id = egui::Id::unique("search").value();
         let wire = format!("{}:0", id as i64);
         assert_eq!(decode(&wire), Some((id, Event::Done(None))));
     }

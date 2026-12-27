@@ -5,7 +5,7 @@ use std::sync::Arc;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, pos2, vec2, Color32, FontId, Galley, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextFormat, Ui,
-    WidgetInfo, WidgetType,
+    WidgetInfo, Role,
 };
 
 use crate::ui::theme::{self, game_style};
@@ -82,7 +82,7 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let name = chip_name(text, kind);
     note_painted(ui, &name, rect);
     note_row_slot(ui, &name, slot);
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, &name));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, &name));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -173,7 +173,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, lifted: bool)
     let (_, slot) = ui.allocate_space(vec2(w, painted_h.max(t)));
     let rect = Rect::from_center_size(slot.center(), vec2(w, painted_h));
     let row = ui.interact(rect, id.with("row"), Sense::hover());
-    row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    row.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     // A column of the painted row, `t` wide from `x` (its focus ring), grown to a touch target.
     let column = |x: f32| Rect::from_x_y_ranges(x..=x + t, rect.y_range());
     let (handle_v, dash_v, remove_v) = (column(slot.left()), column(slot.right() - 2.0 * t), column(slot.right() - t));
@@ -183,12 +183,12 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, lifted: bool)
     let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
     let hidden = kind == ChipKind::Hidden;
-    handle.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Move {text}")));
+    handle.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Move {text}")));
     let (verb, hover) = if hidden { ("Show", "Show in the game's menu") } else { ("Hide", "Hide in the game's menu") };
     let dash_label = format!("{verb} {text} in the game's menu");
-    dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, hidden, &dash_label));
+    dash.widget_info(|| WidgetInfo::selected(Role::Button, true, hidden, &dash_label));
     let dash = dash.on_hover_text(hover);
-    remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Back to the game's order {text}")));
+    remove.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Back to the game's order {text}")));
     if !ui.is_rect_visible(slot) {
         return OptionRow { rect: slot, handle, dash, remove };
     }

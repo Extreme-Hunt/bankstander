@@ -169,7 +169,7 @@ fn continue_not_saved_says_so() {
 
 /// The toast's "Edit anyway…" (the lowest of the two on screen; the strip's is at the top).
 fn toast_edit_anyway(h: &AppHarness) -> egui::Pos2 {
-    let all = h.query_all_by_role_and_label(Role::Button, "Edit anyway…").map(|n| points(h, n.rect()));
+    let all = h.query_all_by_role_and_label(Role::Button, "Edit anyway…").map(|n| n.rect());
     all.max_by(|a, b| a.center().y.total_cmp(&b.center().y)).expect("Edit anyway…").center()
 }
 
@@ -437,7 +437,7 @@ fn the_question_and_the_strip_fit_phone_and_desktop() {
         assert!(asked(&h), "{tag}: asked");
         let screen = h.ctx.content_rect();
         for b in ["Continue", "Not now"] {
-            let r = points(&h, h.get_by_role_and_label(Role::Button, b).rect());
+            let r = h.get_by_role_and_label(Role::Button, b).rect();
             assert!(screen.contains_rect(r), "{tag}: {b} at {r:?}");
             assert!(r.height() >= crate::ui::widgets::min_touch() - 0.5, "{tag}: {b} is tappable: {r:?}");
         }
@@ -445,8 +445,8 @@ fn the_question_and_the_strip_fit_phone_and_desktop() {
         assert!(out.is_empty(), "{}", out.join("\n"));
         press_button(&mut h, "Not now");
         h.run_steps(3);
-        let strip = points(&h, h.get_by_label(STRIP).rect());
-        let again = points(&h, h.get_by_role_and_label(Role::Button, "Edit anyway…").rect());
+        let strip = h.get_by_label(STRIP).rect();
+        let again = h.get_by_role_and_label(Role::Button, "Edit anyway…").rect();
         assert!(screen.contains_rect(strip) && screen.contains_rect(again), "{tag}: {strip:?} {again:?}");
         assert!(strip.top() < hgt / 3.0, "{tag}: under the top bar: {strip:?}");
         let out = overflows(&h, &format!("{tag} read only"));

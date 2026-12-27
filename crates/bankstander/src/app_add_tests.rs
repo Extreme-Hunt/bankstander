@@ -12,7 +12,7 @@ fn open_ground_add(tag: &str, size: egui::Vec2) -> AppHarness {
     let mut h = harness(tag, size);
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     super::bank_tests::wait_sync_idle(&mut h);
-    let tab = points(&h, h.get_by_label("Ground items").rect());
+    let tab = h.get_by_label("Ground items").rect();
     click(&h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
     tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
@@ -62,7 +62,7 @@ fn add_dialog_clear_empties_the_query() {
     let mut h = open_ground_add("add-clear", vec2(412.0, 915.0));
     type_text(&mut h, "ran");
     let clear = h.query_all_by_role_and_label(Role::Button, "Clear search").last().unwrap().rect();
-    click(&h, points(&h, clear).center(), PointerButton::Primary);
+    click(&h, clear.center(), PointerButton::Primary);
     h.run_steps(3);
     assert!(is_open(&h), "Clear keeps it open");
     assert!(h.query_by_label(&add_hint()).is_some(), "the hint again");
@@ -110,8 +110,8 @@ fn add_dialog_done_closes_it() {
 #[test]
 fn a_tap_outside_the_add_dialog_closes_it_and_reaches_nothing_behind() {
     let mut h = open_ground_add("add-outside", vec2(1000.0, 720.0));
-    let tab = points(&h, h.get_by_label("Swaps").rect());
-    let title = points(&h, h.get_by_label(ADD_TITLE).rect());
+    let tab = h.get_by_label("Swaps").rect();
+    let title = h.get_by_label(ADD_TITLE).rect();
     // The dialog's panel reaches its margin past the title's left edge.
     assert!(tab.right() < title.left() - 2.0 * crate::ui::widgets::DIALOG_PAD, "the tab {tab:?} is beside the dialog");
     super::bank_tests::tap(&mut h, tab.center(), PointerButton::Primary);
@@ -142,10 +142,10 @@ fn empty_add_dialog_shows_the_hint() {
 /// it; the screen's own fields are behind the dialog) with `text`.
 pub(super) fn dialog_type(h: &mut AppHarness, title: &str, text: &str) {
     h.run_steps(3);
-    let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
+    let title = h.get_all_by_label(title).last().unwrap().rect();
     let field = h
         .get_all_by_role(Role::TextInput)
-        .map(|n| points(h, n.rect()))
+        .map(|n| n.rect())
         .filter(|r| r.top() > title.bottom() && (r.left() - title.left()).abs() < 1.0)
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("the dialog's box");
@@ -202,7 +202,7 @@ fn add_dialog_rows_draw_shared_icons() {
         a.icons.texture(&ctx, &a.items.db, 257).expect("loaded").id()
     };
     type_text(&mut h, "ran");
-    let row = points(&h, h.get_by_label("Ranarr weed").rect());
+    let row = h.get_by_label("Ranarr weed").rect();
     fn walk(s: &egui::Shape, tex: egui::TextureId, row: Rect, found: &mut bool) {
         match s {
             egui::Shape::Mesh(m) if m.texture_id == tex && row.expand(1.0).contains_rect(m.calc_bounds()) => *found = true,

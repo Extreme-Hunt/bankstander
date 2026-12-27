@@ -599,10 +599,10 @@ fn empty_details_say_click_on_desktop() {
     h.state_mut().as_mut().unwrap().ws = None;
     h.run_steps(2);
     let card = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Open "))).next().expect("the first card");
-    let card_rect = points(&h, card.rect());
+    let card_rect = card.rect();
     assert!(card.accesskit_node().data().supports_action(eframe::egui::accesskit::Action::Focus), "the first card is focusable");
-    let note = points(&h, h.get_by_label("No account open.").rect());
-    let how = points(&h, h.get_by_label("Click an account to edit it.").rect());
+    let note = h.get_by_label("No account open.").rect();
+    let how = h.get_by_label("Click an account to edit it.").rect();
     assert!(card_rect.right() <= note.left() && how.top() >= note.bottom() - 0.5, "beside the cards, the how under it: {card_rect:?} {note:?} {how:?}");
     assert!(h.query_by_label_contains("Tap an account").is_none(), "no phone word on the desktop");
 }

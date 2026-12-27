@@ -34,6 +34,21 @@ use eframe::egui::{
 
 use crate::ui::theme::{self, label_style};
 
+/// For the tests: notes the id of the panel salted `salt` that `ui` is about to show, under
+/// `name` (egui keys a panel's state by its parent's scope id and the salt), so they can
+/// read its last frame's [`egui::PanelState`] ([`panel_id_for_test`]). Nothing outside tests.
+#[cfg_attr(not(test), allow(unused_variables))]
+pub fn note_panel(ui: &Ui, name: &str, salt: impl std::hash::Hash + std::fmt::Debug) {
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("panel-for-test", name)), ui.scope_id().with(salt)));
+}
+
+/// The id of the panel noted as `name` by [`note_panel`] (the last time it was shown).
+#[cfg(test)]
+pub fn panel_id_for_test(ctx: &egui::Context, name: &str) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp(egui::Id::unique(("panel-for-test", name))))
+}
+
 /// The font of `style`; the default proportional font if `install_fonts` hasn't run.
 fn font(ui: &Ui, style: TextStyle) -> FontId {
     ui.style().text_styles.get(&style).cloned().unwrap_or_else(|| FontId::proportional(theme::BODY_SIZE))

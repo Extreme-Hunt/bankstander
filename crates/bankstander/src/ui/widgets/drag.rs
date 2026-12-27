@@ -101,7 +101,7 @@ pub fn zero_hold_scroll_style() -> egui::style::ScrollStyle {
 
 #[cfg(test)]
 fn bars_id() -> Id {
-    Id::new("widgets-bars-shown")
+    Id::unique("widgets-bars-shown")
 }
 
 /// Runs `add` (which shows one scroll area) with the scroll bar its draggables' `hold`

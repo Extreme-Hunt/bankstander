@@ -22,7 +22,7 @@ pub(super) fn swaps_harness(tag: &str, size: egui::Vec2, menus: Option<osrs_menu
 
 /// Types `text` into the search field (the top-most text field).
 pub(super) fn search(h: &mut AppHarness, text: &str) {
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     retype(h, field, text);
     if text.is_empty() {
         h.key_press(egui::Key::Backspace); // the text is still selected
@@ -61,7 +61,7 @@ pub(super) fn is_line(label: &str) -> bool {
 /// row (see [`is_row_of`]).
 pub(super) fn line_anchor(h: &AppHarness, name: &str) -> Rect {
     let n = h.query_all_by_label(name).next().or_else(|| h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, name))).next());
-    points(h, n.unwrap_or_else(|| panic!("no line {name:?}")).rect())
+    n.unwrap_or_else(|| panic!("no line {name:?}")).rect()
 }
 
 /// Opens line `i`'s edit mode through its Choose Option menu.
@@ -77,7 +77,7 @@ pub(super) fn edit_line(h: &mut AppHarness, i: usize) {
 /// The rect (points) of the button labelled `label`.
 fn button(h: &AppHarness, label: &str) -> Rect {
     let n = h.query_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no {label:?} button"));
-    points(h, n.rect())
+    n.rect()
 }
 
 fn has_button(h: &AppHarness, label: &str) -> bool {
@@ -105,7 +105,7 @@ fn edit_row_remove_removes_that_option() {
         let row = h
             .get_all_by_label(o)
             .filter(|n| n.accesskit_node().role() == Role::Label)
-            .map(|n| points(&h, n.rect()))
+            .map(|n| n.rect())
             .find(|r| r.contains(x.center()));
         let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
         assert!(row.height() >= theme::CONTROL_L - 0.5, "{o}: painted {row:?}");
@@ -143,9 +143,9 @@ fn line_editor_explains_unlisted_options() {
     assert_eq!(before, ["Farm Teleport", "Drop"]);
     assert!(h.query_by_label(HEADING).is_some(), "the section says what it holds");
     assert!(h.query_by_label("Available").is_none(), "the old heading is gone");
-    let note = points(&h, h.get_by_label(NOTE).rect());
+    let note = h.get_by_label(NOTE).rect();
     let last = button(&h, &format!("Move {}", before.last().unwrap()));
-    let heading = points(&h, h.get_by_label(HEADING).rect());
+    let heading = h.get_by_label(HEADING).rect();
     assert!(last.bottom() <= note.top() + 0.5 && note.bottom() <= heading.top() + 0.5, "rows {last:?}, note {note:?}, heading {heading:?}");
     tap_on(&mut h, "Back to the game's order Drop", PointerButton::Primary);
     h.run_steps(2);
@@ -187,12 +187,15 @@ fn available_options_append() {
     // Free text as a last resort.
     tap_on(&mut h, "+ custom", PointerButton::Primary);
     h.run_steps(2);
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     // Text the game's files can't hold is refused at once, and says why.
+    // The fonts have no arrow: the field and the message draw a box for it.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     retype(&mut h, field, "Wield\u{2192}");
     assert!(h.query_by_label("\u{201c}\u{2192}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only).").is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Add").accesskit_node().is_disabled());
     retype(&mut h, field, "Rub");
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
     tap_on(&mut h, "Add", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport", "Monastery Teleport", "Rub"]);
@@ -238,8 +241,8 @@ fn unknown_name_warns_in_new_swap() {
     let mut h = swaps_harness("swaps-unknown-name", vec2(412.0, 915.0), Some(sample_menus(2778)));
     guided_add(&mut h, "Bankerz");
     let warning = h.query_by_label(UNKNOWN_NAME).expect("the warning");
-    let name = points(&h, h.get_all_by_label("Bankerz").last().unwrap().rect());
-    assert!(points(&h, warning.rect()).top() >= name.bottom(), "under the name");
+    let name = h.get_all_by_label("Bankerz").last().unwrap().rect();
+    assert!(warning.rect().top() >= name.bottom(), "under the name");
     guided_add(&mut h, "Banker");
     assert!(h.query_by_label(UNKNOWN_NAME).is_none(), "an NPC the menus know");
     guided_add(&mut h, "ranarr SEED");
@@ -259,8 +262,8 @@ fn new_swap_opens_add_dialog_in_one_tap() {
     assert!(h.query_by_label(ADD_TITLE).is_some(), "one tap shows the dialog");
     assert!(h.query_by_label("Add swap").is_none() && h.query_by_label("Add…").is_none(), "no panel in between");
     super::add_tests::dialog_type(&mut h, ADD_TITLE, "ranarr");
-    let use_row = points(&h, h.get_all_by_label("Use “ranarr”").last().expect("the typed name").rect());
-    let seed = points(&h, h.get_all_by_label("Ranarr seed").last().expect("a suggestion").rect());
+    let use_row = h.get_all_by_label("Use “ranarr”").last().expect("the typed name").rect();
+    let seed = h.get_all_by_label("Ranarr seed").last().expect("a suggestion").rect();
     assert!(use_row.top() < seed.top(), "the typed name comes first");
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
     h.remove_cursor();
@@ -289,7 +292,7 @@ fn new_swap_opens_add_dialog_in_one_tap() {
 /// The top-most button labelled `label` (the guided add's, above the lines).
 fn top_button(h: &AppHarness, label: &str) -> egui::Pos2 {
     h.query_all_by_role_and_label(Role::Button, label)
-        .map(|n| points(h, n.rect()).center())
+        .map(|n| n.rect().center())
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .unwrap_or_else(|| panic!("no {label:?} button"))
 }
@@ -298,7 +301,7 @@ fn top_button(h: &AppHarness, label: &str) -> egui::Pos2 {
 /// lines below have chips of their own)?
 fn offered(h: &AppHarness, label: &str) -> bool {
     let add = button(h, "Add swap").top();
-    h.query_all_by_role_and_label(Role::Button, label).any(|n| points(h, n.rect()).bottom() <= add)
+    h.query_all_by_role_and_label(Role::Button, label).any(|n| n.rect().bottom() <= add)
 }
 
 /// The guided add's rows, top to bottom (from their remove buttons).
@@ -307,7 +310,7 @@ fn rows(h: &AppHarness) -> Vec<String> {
         .get_all_by_role(Role::Button)
         .filter_map(|n| {
             let label = n.accesskit_node().label()?;
-            Some((points(h, n.rect()).center().y, label.strip_prefix("Back to the game's order ")?.to_owned()))
+            Some((n.rect().center().y, label.strip_prefix("Back to the game's order ")?.to_owned()))
         })
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -461,7 +464,7 @@ fn bank_panel_withdraw_offers_bank_set() {
     let mut h = harness("bank-swap-edit", vec2(1000.0, 720.0));
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     h.run_steps(1);
-    let tab = points(&h, h.get_by_label("Bank").rect());
+    let tab = h.get_by_label("Bank").rect();
     click(&h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
     // Magic secateurs (farming tag, column 0, row 2): a new withdraw line.
@@ -675,8 +678,8 @@ fn clear_button_empties_field() {
     assert!(!listed(&h, &first), "filtered away");
     let matching = swaps(&h).lines.iter().filter(|l| l.name.to_lowercase().contains("battlestaff")).count();
     assert_eq!(shown_count(&h), Some(format!("{matching} of {n}")));
-    let field = points(&h, h.get_by_role(Role::TextInput).rect());
-    let x = points(&h, h.get_by_label("Clear Search names").rect());
+    let field = h.get_by_role(Role::TextInput).rect();
+    let x = h.get_by_label("Clear Search names").rect();
     assert!(x.width() >= 32.0, "a 32-point wide target: {x:?}");
     // Within the field, at its right end (as tall as the field: not over other rows).
     assert!(field.expand(0.5).contains_rect(x) && (field.right() - x.right()).abs() < 0.5, "{x:?} in {field:?}");
@@ -708,12 +711,12 @@ fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
     h.run_steps(3);
     let list = app(&h).swaps_view.list_rect_for_test();
     h.hover_at(list.center());
-    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
     h.run_steps(4);
     guided_add(&mut h, "Zed 10");
     h.run_steps(3);
     let list = app(&h).swaps_view.list_rect_for_test();
-    let close = points(&h, h.query_all_by_role_and_label(Role::Button, "Close").last().expect("the panel is open").rect());
+    let close = h.query_all_by_role_and_label(Role::Button, "Close").last().expect("the panel is open").rect();
     assert!(list.contains_rect(close), "the panel's first control {close:?} is in the list's view {list:?}");
     assert!(!has_button(&h, "+ New swap\u{2026}"), "no New swap button while the panel is open");
     tap_on(&mut h, "Close", PointerButton::Primary);
@@ -728,8 +731,8 @@ fn lines_show_context() {
     let f = swaps(&h);
     let dep = f.lines.iter().find(|l| l.category() == osrs_formats::Category::BankDeposit).unwrap().clone();
     search(&mut h, &dep.name);
-    let name = points(&h, h.get_all_by_label(&dep.name).next().unwrap().rect());
-    let label = points(&h, h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the deposit line's context").rect());
+    let name = h.get_all_by_label(&dep.name).next().unwrap().rect();
+    let label = h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the deposit line's context").rect();
     assert!(label.left() >= name.right() - 0.5 && (label.center().y - name.center().y).abs() < 1.0, "{label:?} after {name:?}");
 }
 
@@ -1017,11 +1020,11 @@ fn long_name_keeps_pencil_on_row() {
     let mut h = swaps_harness("swaps-long-name", vec2(600.0, 800.0), None);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv(&format!("{long},Use"))]);
     h.run_steps(2);
-    let name = points(&h, h.get_all_by_label(long).next().expect("the name, read out whole").rect());
+    let name = h.get_all_by_label(long).next().expect("the name, read out whole").rect();
     let pencil = button(&h, &format!("Edit {long}"));
     let context = h
         .get_all_by_label("Item")
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .min_by(|a, b| (a.center().y - name.center().y).abs().total_cmp(&(b.center().y - name.center().y).abs()))
         .expect("where it applies");
     // The name's centre line runs through the ✎'s slot, which (on the phone) ends with the
@@ -1054,13 +1057,13 @@ fn card_harness(tag: &str, size: egui::Vec2) -> AppHarness {
 
 /// The rects (points) of line `l`'s name, its "Edit {name}" and its chips.
 pub(super) fn line_parts(h: &AppHarness, l: &SwapLine) -> Vec<Rect> {
-    let mut out = vec![points(h, h.get_all_by_label(&l.name).next().expect("the name").rect())];
+    let mut out = vec![h.get_all_by_label(&l.name).next().expect("the name").rect()];
     out.push(button(h, &format!("Edit {}", l.name)));
     for (k, o) in l.options.iter().enumerate() {
         let kind = crate::ui::swaps::chip_kind(&l.options, k);
         let shown = o.strip_prefix('-').unwrap_or(o);
         let name = crate::ui::widgets::chip_name(shown, kind);
-        out.push(points(h, h.get_all_by_label(&name).next().unwrap_or_else(|| panic!("no chip {name:?}")).rect()));
+        out.push(h.get_all_by_label(&name).next().unwrap_or_else(|| panic!("no chip {name:?}")).rect());
     }
     out
 }
@@ -1093,7 +1096,7 @@ fn each_line_is_a_card() {
     let cards: Vec<Rect> = f.lines[..3].iter().map(|l| card_of(&h, &line_parts(&h, l))).collect();
     for (k, l) in f.lines[..3].iter().enumerate() {
         for (j, other) in f.lines.iter().enumerate().filter(|&(j, _)| j != k) {
-            let name = points(&h, h.get_all_by_label(&other.name).next().unwrap().rect());
+            let name = h.get_all_by_label(&other.name).next().unwrap().rect();
             assert!(!cards[k].contains_rect(name), "{:?}'s card {:?} holds line {j} too", l.name, cards[k]);
         }
     }
@@ -1140,7 +1143,7 @@ fn widgets_row_half() -> f32 {
 
 /// The rects (points) of the nodes read out as `names`, in order.
 fn rects_of(h: &AppHarness, names: impl IntoIterator<Item = String>) -> Vec<Rect> {
-    names.into_iter().map(|n| points(h, h.get_all_by_label(&n).next().unwrap_or_else(|| panic!("no {n:?}")).rect())).collect()
+    names.into_iter().map(|n| h.get_all_by_label(&n).next().unwrap_or_else(|| panic!("no {n:?}")).rect()).collect()
 }
 
 /// The distinct centre heights of `rects`, top to bottom.
@@ -1202,7 +1205,7 @@ fn wrapped_rows_are_40_apart() {
 fn phone_search_spans_the_width() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let h = card_harness("swaps-search-width", vec2(412.0, 915.0));
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let card = line_anchor(&h, &swaps(&h).lines[0].name);
     let (button, _) = filter_button(&h, "Filter: All").expect("the filter button");
     let gap = h.ctx.global_style().spacing.item_spacing.x;
@@ -1217,7 +1220,7 @@ fn filter_button_matches_the_search_field() {
     for (tag, phone, size) in [("swaps-filter-h-phone", true, vec2(412.0, 915.0)), ("swaps-filter-h-desktop", false, vec2(1280.0, 800.0))] {
         let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
         let h = card_harness(tag, size);
-        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
         let painted = crate::ui::widgets::painted_for_test(&h.ctx).into_iter().find(|(n, _)| n == "Filter: All").expect("the painted button").1;
         let (slot, _) = filter_button(&h, "Filter: All").expect("the filter button");
         assert!((painted.height() - field.height()).abs() <= 0.5, "{tag}: painted {painted:?} vs field {field:?}");
@@ -1232,7 +1235,7 @@ fn filter_button_matches_the_search_field() {
 pub(super) fn show_filters(h: &mut AppHarness) {
     if h.query_by_label("Show All").is_none() {
         let b = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Filter: "))).next().expect("the filter button");
-        let at = points(h, b.rect()).center();
+        let at = b.rect().center();
         tap(h, at, PointerButton::Primary);
         h.run_steps(2);
     }
@@ -1255,7 +1258,7 @@ fn hidden_options_stay_in_place_struck_through() {
     h.run_steps(2);
     // The chips, in the file's order: the hidden one first, the left-click after it.
     let names = ["Withdraw-1, hidden", "Withdraw-All, left-click", "Withdraw-5"];
-    let xs: Vec<f32> = names.iter().map(|n| points(&h, h.get_by_label(n).rect()).left()).collect();
+    let xs: Vec<f32> = names.iter().map(|n| h.get_by_label(n).rect().left()).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "in place: {xs:?}");
     let struck = |h: &AppHarness, text: &str| {
         super::visual_tests::texts(h, |t| t.contains(text)).iter().any(|t| t.galley.job.sections.iter().any(|s| s.format.strikethrough.width > 0.0 && t.galley.job.text[s.byte_range.start.0..s.byte_range.end.0].contains(text)))
@@ -1268,7 +1271,7 @@ fn hidden_options_stay_in_place_struck_through() {
     assert!(has_button(&h, "Show Withdraw-1 in the game's menu"), "a crossed-out eye");
     assert!(has_button(&h, "Hide Withdraw-All in the game's menu"));
     assert!(struck(&h, "Withdraw-1"), "the hidden row is struck through");
-    let rows: Vec<f32> = ["Withdraw-1", "Withdraw-All", "Withdraw-5"].iter().map(|o| points(&h, h.get_all_by_label(o).find(|n| n.accesskit_node().role() == Role::Label).unwrap().rect()).top()).collect();
+    let rows: Vec<f32> = ["Withdraw-1", "Withdraw-All", "Withdraw-5"].iter().map(|o| h.get_all_by_label(o).find(|n| n.accesskit_node().role() == Role::Label).unwrap().rect().top()).collect();
     assert!(rows.windows(2).all(|w| w[0] < w[1]), "rows in place: {rows:?}");
     for o in ["Withdraw-All", "Withdraw-5"] {
         tap_on(&mut h, &format!("Hide {o} in the game's menu"), PointerButton::Primary);
@@ -1284,7 +1287,7 @@ fn hidden_options_stay_in_place_struck_through() {
 
 /// The filter button of the swaps list, if shown: its node's rect and expanded state.
 fn filter_button(h: &AppHarness, name: &str) -> Option<(Rect, Option<bool>)> {
-    h.query_by_role_and_label(Role::Button, name).map(|n| (points(h, n.rect()), n.accesskit_node().data().is_expanded()))
+    h.query_by_role_and_label(Role::Button, name).map(|n| (n.rect(), n.accesskit_node().data().is_expanded()))
 }
 
 fn pills_shown(h: &AppHarness) -> bool {
@@ -1303,7 +1306,7 @@ fn phone_filters_fold_behind_one_button() {
     assert_eq!(expanded, Some(false));
     assert!(b.height() >= 48.0 - 0.5 && b.width() >= 48.0 - 0.5, "a touch target: {b:?}");
     assert!(!super::visual_tests::texts(&h, |t| t == "All \u{23f7}").is_empty(), "it reads the filter in use");
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let card = line_anchor(&h, &swaps(&h).lines[0].name);
     assert!((field.center().y - b.center().y).abs() <= 1.0, "on the search's row: {field:?} {b:?}");
     assert!(field.right() <= b.left() + 0.5 && (b.right() - card.right()).abs() <= 0.5, "at its right end: {field:?} {b:?} {card:?}");
@@ -1395,9 +1398,9 @@ fn long_name_card_keeps_context_and_pencil_on_screen() {
     let mut h = card_harness("swaps-long-card", vec2(600.0, 800.0));
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines[0].name = long.clone());
     h.run_steps(2);
-    let name = points(&h, h.get_all_by_label(&long).next().expect("the name, read out whole").rect());
+    let name = h.get_all_by_label(&long).next().expect("the name, read out whole").rect();
     let pencil = button(&h, &format!("Edit {long}"));
-    let context = points(&h, h.get_all_by_label("Bank \u{b7} Withdraw").next().expect("where it applies").rect());
+    let context = h.get_all_by_label("Bank \u{b7} Withdraw").next().expect("where it applies").rect();
     // The name's centre line runs through the ✎'s slot, which (on the phone) ends with the
     // 40 name band and reaches up into the card's margin.
     let mid = name.center().y;
@@ -1426,7 +1429,7 @@ fn battlestaff_page(tag: &str) -> (AppHarness, usize) {
 fn option_row_rect(h: &AppHarness, o: &str, at: egui::Pos2) -> Rect {
     h.get_all_by_label(o)
         .filter(|n| n.accesskit_node().role() == Role::Label)
-        .map(|n| points(h, n.rect()))
+        .map(|n| n.rect())
         .find(|r| r.contains(at))
         .unwrap_or_else(|| panic!("no row of {o:?} at {at:?}"))
 }
@@ -1506,7 +1509,7 @@ fn editor_notes_and_available_chips() {
     let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
     search(&mut h, "Ardougne cloak 4");
     edit_line(&mut h, i);
-    let note = points(&h, h.get_by_label("The first is the left-click.").rect());
+    let note = h.get_by_label("The first is the left-click.").rect();
     let first = button(&h, "Move Farm Teleport");
     assert!(note.bottom() <= first.top() + 0.5, "the note {note:?} is above the first row {first:?}");
     assert!(h.query_by_label("Not listed (game's order)").is_some(), "the section's label");
@@ -1527,10 +1530,10 @@ fn page_header_names_line_and_context() {
     let title = h
         .get_all_by_label(&name)
         .filter(|n| n.accesskit_node().role() == Role::Label)
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("the name");
-    let context = points(&h, h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the context").rect());
+    let context = h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the context").rect();
     let more = button(&h, &format!("More for {name}"));
     for (what, r) in [("name", title), ("context", context), ("⋯", more)] {
         assert!((r.center().y - back.center().y).abs() <= 1.0, "the {what} {r:?} is on the ← row {back:?}");
@@ -1688,15 +1691,15 @@ fn mixed_bank_line_reads_as_both() {
     let label = row.accesskit_node().label().unwrap();
     assert!(label.contains("Bank \u{b7} Deposit + Withdraw"), "{label}");
     assert!(label.contains("Deposit-All and Withdraw-14 first, then 2 more"), "{label}");
-    let at = points(&h, row.rect()).center();
+    let at = row.rect().center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label("This line orders both bank menus; each has its own left-click.").is_some());
     assert!(h.query_by_label("The first is the left-click.").is_none());
     let pane = app(&h).swaps_view.pane_rect_for_test().expect("the editor pane");
     let top = |label: &str| {
-        let n = h.get_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Label && pane.contains(points(&h, n.rect()).center()));
-        points(&h, n.unwrap_or_else(|| panic!("no {label:?} in the editor")).rect()).top()
+        let n = h.get_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Label && pane.contains(n.rect().center()));
+        n.unwrap_or_else(|| panic!("no {label:?} in the editor")).rect().top()
     };
     let (deposit, withdraw) = (top("Deposit"), top("Withdraw"));
     assert!(deposit < top("Deposit-All") && top("Deposit-1") < withdraw && withdraw < top("Withdraw-14"), "two labelled groups");
@@ -1794,7 +1797,7 @@ fn phone_rows_harness(tag: &str, lines: &[String]) -> AppHarness {
 fn read_rows(h: &AppHarness) -> Vec<(String, Rect)> {
     let f = swaps(h);
     h.query_all_by_role(Role::Button)
-        .filter_map(|n| n.accesskit_node().label().filter(|l| f.lines.iter().any(|x| is_row_of(l, &x.name))).map(|l| (l, points(h, n.rect()))))
+        .filter_map(|n| n.accesskit_node().label().filter(|l| f.lines.iter().any(|x| is_row_of(l, &x.name))).map(|l| (l, n.rect())))
         .collect()
 }
 
@@ -1839,7 +1842,9 @@ fn phone_row_tap_opens_the_editor_with_chips() {
     h.event(touch(egui::TouchPhase::Start));
     h.event(egui::Event::PointerMoved(pos));
     h.event(button(true));
-    h.run_steps(6); // 0.6 s held still: past the long press
+    // 0.6 s held still: past the long press. The menu's first frame is egui's invisible
+    // sizing pass (not in the accessibility tree): one frame more.
+    h.run_steps(7);
     assert!(h.query_by_label("Choose Option").is_some(), "the hold opens the line's menu");
     h.event(touch(egui::TouchPhase::End));
     h.event(button(false));
@@ -1989,12 +1994,12 @@ fn missing_alt_with_unknown_version_explains() {
 fn empty_pane_offers_new_swap() {
     let mut h = swaps_harness("swaps-empty-pane", vec2(1280.0, 800.0), None);
     let pane = app(&h).swaps_view.pane_rect_for_test().expect("the editor pane");
-    let text = points(&h, h.get_by_label("Pick a line, or start a new one.").rect());
+    let text = h.get_by_label("Pick a line, or start a new one.").rect();
     assert!(pane.contains_rect(text) && text.top() < pane.top() + 3.0 * theme::SPACE_L, "near the pane's top: {text:?} in {pane:?}");
     assert_eq!(super::bank_tests::painted(&h, "Pick a line, or start a new one."), [theme::LABEL], "in LABEL");
     let new = h
         .query_all_by_role_and_label(Role::Button, "+ New swap\u{2026}")
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .find(|r| pane.contains_rect(*r))
         .expect("a + New swap in the pane");
     assert!(new.top() >= text.bottom(), "under the text: {new:?} {text:?}");
@@ -2075,7 +2080,7 @@ fn drag_label_hides_the_dash_and_clears_the_target() {
 /// The "+ custom" text field (its hint is "Option name").
 fn custom_field(h: &AppHarness) -> egui::Pos2 {
     let n = h.query_all_by_role(Role::TextInput).find(|n| n.accesskit_node().placeholder() == Some("Option name")).expect("the + custom field");
-    points(h, n.rect()).center()
+    n.rect().center()
 }
 
 /// SG-17: Enter in "+ custom" adds the typed option (when it can be added).

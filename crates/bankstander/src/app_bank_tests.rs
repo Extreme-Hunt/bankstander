@@ -32,7 +32,7 @@ pub(super) fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
 
 pub(super) fn to_bank(h: &mut AppHarness) {
     h.run_steps(1);
-    let tab = points(h, h.get_by_label("Bank").rect());
+    let tab = h.get_by_label("Bank").rect();
     click(h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).screen, Screen::Bank);
@@ -48,8 +48,8 @@ pub(super) fn tags(h: &AppHarness) -> Vec<BankTag> {
 
 /// The centre (points) of the widget labelled `label`; the last one if several.
 pub(super) fn centre_of(h: &AppHarness, label: &str) -> egui::Pos2 {
-    let r = h.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label:?}")).rect();
-    points(h, r).center()
+    let r = on_top(h.get_all_by_label(label)).unwrap_or_else(|| panic!("no {label:?}")).rect();
+    r.center()
 }
 
 /// Hovers `pos` until tooltips have settled (as a real pointer would), then clicks.
@@ -69,7 +69,7 @@ pub(super) fn tap_on(h: &mut AppHarness, label: &str, button: PointerButton) {
 
 /// The centre of tag `name` in the strip (the header repeats the open tag's name).
 pub(super) fn tag_centre(h: &AppHarness, name: &str) -> egui::Pos2 {
-    points(h, h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no tag {name:?}")).rect()).center()
+    h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no tag {name:?}")).rect().center()
 }
 
 pub(super) fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
@@ -265,18 +265,18 @@ fn a_ticked_row_adds_a_copy() {
     let mut h = bank_harness("bank-add-copy-inspector", vec2(1280.0, 800.0));
     to_bank(&mut h);
     let before = secateurs(&h);
-    let search = points(&h, h.get_by_role(Role::TextInput).rect());
+    let search = h.get_by_role(Role::TextInput).rect();
     retype(&mut h, search.center(), "secateurs");
     h.run_steps(3);
     let row = h
         .get_all_by_label("Magic secateurs")
         .find(|n| {
-            let r = points(&h, n.rect());
+            let r = n.rect();
             r.left() >= search.left() - 1.0 && r.top() >= search.bottom()
         })
         .expect("the row");
     assert_eq!(row.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "marked");
-    let pos = points(&h, row.rect()).center();
+    let pos = row.rect().center();
     tap(&mut h, pos, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(secateurs(&h), before + 1, "inspector");
@@ -478,7 +478,7 @@ fn new_tag_slot_has_a_dashed_edge() {
     h.remove_cursor();
     h.run_steps(2);
     // Painted a tag's size in the middle of its row (the row is its hit area).
-    let row = points(&h, h.get_by_label("New tag").rect());
+    let row = h.get_by_label("New tag").rect();
     let slot = Rect::from_center_size(row.center(), bank(&h).tag_slot_for_test(0).size());
     let shapes = flat_shapes(&h);
     let dashes = shapes
@@ -660,13 +660,13 @@ fn drag_hold_settings_save_apply_and_reset() {
         ["Bank", "Swaps"]
             .iter()
             .map(|which| {
-                let title = points(h, h.get_by_label(&format!("{which}: hold before dragging (ms, touch screens)")).rect());
+                let title = h.get_by_label(&format!("{which}: hold before dragging (ms, touch screens)")).rect();
                 let n = h
                     .query_all_by_role(Role::TextInput)
-                    .filter(|n| points(h, n.rect()).top() >= title.bottom())
-                    .min_by(|a, b| points(h, a.rect()).top().total_cmp(&points(h, b.rect()).top()))
+                    .filter(|n| n.rect().top() >= title.bottom())
+                    .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
                     .unwrap();
-                (n.value().unwrap_or_default(), points(h, n.rect()).center())
+                (n.value().unwrap_or_default(), n.rect().center())
             })
             .collect()
     };
@@ -1228,7 +1228,7 @@ fn adding_a_tag_goes_straight_to_name_and_icon() {
     // Verified in game (Task 13): no experimental confirmation, no badge.
     assert!(h.query_by_label("Add a bank tag (experimental)").is_none(), "no confirmation");
     assert!(h.query_by_label("experimental").is_none(), "no badge");
-    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).collect();
     assert_eq!(fields.len(), 2, "tag name and search");
     tap(&mut h, fields[0], PointerButton::Primary);
     h.event(Event::Text("herbs".into()));
@@ -1298,7 +1298,7 @@ fn renaming_a_tag_that_is_not_open() {
     h.get_by_label("Rename Thieving").click();
     h.run_steps(2);
     assert_eq!(bank(&h).state().unwrap().open, i, "opened");
-    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    let field = h.get_by_role(Role::TextInput).rect().center();
     retype(&mut h, field, "Pickpocket");
     tap_on(&mut h, "Rename", PointerButton::Primary);
     h.run_steps(2);
@@ -1320,7 +1320,7 @@ fn a_refused_new_tag_name_keeps_the_panel_and_the_text() {
     to_bank(&mut h);
     tap_on(&mut h, "New tag", PointerButton::Primary);
     h.run_steps(2);
-    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).collect();
     tap(&mut h, fields[0], PointerButton::Primary);
     h.event(Event::Text("herbs \u{1f33f}".into())); // not in Windows-1252
     h.run_steps(1);
@@ -1447,7 +1447,7 @@ fn chips_starting(h: &AppHarness, prefix: &str) -> Vec<String> {
 
 /// The centre of the lowest text field on screen.
 fn lowest_field(h: &AppHarness) -> egui::Pos2 {
-    h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("a text field")
+    h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("a text field")
 }
 
 /// Types `text` into the "Other option" field (the panel's only one).
@@ -1577,7 +1577,7 @@ fn a_case_variant_line_is_listed_and_editable() {
 #[test]
 fn edit_cannot_turn_a_line_into_a_second_of_a_kind() {
     let mut h = secateurs_panel("bank-edit-kind", &["Magic secateurs,Withdraw-1", "Magic secateurs,Deposit-All"]);
-    let edits = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| points(&h, n.rect()).center()).collect::<Vec<_>>();
+    let edits = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| n.rect().center()).collect::<Vec<_>>();
     assert_eq!(edits.len(), 2);
     let deposit = *edits.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     tap(&mut h, deposit, PointerButton::Primary);
@@ -1707,7 +1707,7 @@ fn bank_panel_field_is_scrolled_above_the_keyboard() {
     to_bank(&mut h);
     tap_on(&mut h, "New tag", PointerButton::Primary);
     h.run_steps(3);
-    let search = points(&h, h.get_by_label("Search items").rect());
+    let search = h.get_by_label("Search items").rect();
     assert!(search.top() > 915.0 * 0.5, "low on the screen, in the bottom panel: {search:?}");
     tap(&mut h, search.center(), PointerButton::Primary);
     h.run_steps(2);
@@ -1717,7 +1717,7 @@ fn bank_panel_field_is_scrolled_above_the_keyboard() {
     let keyboard_top = search.top() - 60.0;
     fake.lock().unwrap().keyboard = ((915.0 - keyboard_top) * ppp).round() as i32;
     h.run_steps(4);
-    let now = points(&h, h.get_by_label("Search items").rect());
+    let now = h.get_by_label("Search items").rect();
     assert!(now.bottom() <= keyboard_top + 0.5, "scrolled above the keyboard: {now:?}, keyboard from {keyboard_top}");
     let last_move = fake.lock().unwrap().calls.iter().rev().find_map(|c| match c {
         Call::Move(_, at) => Some(*at),
@@ -1735,7 +1735,7 @@ fn new_tag_error_shows_in_the_panel() {
     to_bank(&mut h);
     tap_on(&mut h, "New tag", PointerButton::Primary);
     h.run_steps(2);
-    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).collect();
     tap(&mut h, fields[1], PointerButton::Primary);
     h.event(Event::Text("rake".into()));
     h.run_steps(2);
@@ -1743,8 +1743,8 @@ fn new_tag_error_shows_in_the_panel() {
     h.run_steps(3);
     let msg = "Type a name for the new tag first.";
     assert_eq!(h.query_all_by_label(msg).count(), 1, "shown once");
-    let at = points(&h, h.get_by_label(msg).rect());
-    let field = points(&h, h.get_all_by_role(Role::TextInput).next().unwrap().rect());
+    let at = h.get_by_label(msg).rect();
+    let field = h.get_all_by_role(Role::TextInput).next().unwrap().rect();
     let panel_left = field.left() - 20.0;
     assert!(at.left() >= panel_left, "the error {at:?} is inside the side panel (field {field:?})");
 }
@@ -1771,7 +1771,7 @@ fn bank_hint_is_short_on_the_phone() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = bank_harness("bank-hint-phone", vec2(360.0, 800.0));
     to_bank(&mut h);
-    let hint = points(&h, h.get_by_label(PHONE_HINT).rect());
+    let hint = h.get_by_label(PHONE_HINT).rect();
     assert!(hint.height() < 3.0 * crate::ui::theme::BODY_SIZE, "two lines at most: {hint:?}");
 }
 
@@ -1781,9 +1781,9 @@ fn bank_hint_is_short_on_the_phone() {
 fn bank_hint_line() {
     let mut h = bank_harness("bank-hint", vec2(1000.0, 720.0));
     to_bank(&mut h);
-    let hint = points(&h, h.get_by_label("Click an item for its bank swaps; right-click a tag or item for more.").rect());
+    let hint = h.get_by_label("Click an item for its bank swaps; right-click a tag or item for more.").rect();
     // Taller than the small line under it (both one line at this width).
-    let small = points(&h, h.get_by_label(EMPTY_HINT_DESKTOP).rect());
+    let small = h.get_by_label(EMPTY_HINT_DESKTOP).rect();
     assert!(hint.height() > small.height() + 1.0, "Body size, not Small: {hint:?} {small:?}");
 }
 
@@ -1794,7 +1794,7 @@ fn new_tag_error_is_visible_on_the_phone() {
     to_bank(&mut h);
     tap_on(&mut h, "New tag", PointerButton::Primary);
     h.run_steps(2);
-    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| n.rect().center()).collect();
     tap(&mut h, *fields.last().unwrap(), PointerButton::Primary);
     h.event(Event::Text("rake".into()));
     h.run_steps(2);
@@ -1802,7 +1802,7 @@ fn new_tag_error_is_visible_on_the_phone() {
     h.run_steps(3);
     let msg = "Type a name for the new tag first.";
     assert_eq!(h.query_all_by_label(msg).count(), 1, "shown once");
-    let at = points(&h, h.get_by_label(msg).rect());
+    let at = h.get_by_label(msg).rect();
     let screen = h.ctx.content_rect();
     assert!(screen.contains_rect(at), "on screen: {at:?} in {screen:?}");
     assert!(at.top() > screen.height() * 0.5, "in the bottom panel, not the grid header: {at:?}");
@@ -1833,7 +1833,7 @@ fn back_closes_bank_rename_then_panel() {
     assert!(has_button(&h, "Rename"), "the rename row is open");
     assert!(h.query_by_label(chooser).is_none(), "in place of the chooser");
     let field = h.get_all_by_role(Role::TextInput).find(|n| n.value().is_some_and(|v| v.trim_end() == open)).expect("the rename field");
-    let at = points(&h, field.rect()).center();
+    let at = field.rect().center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert!(h.ctx.text_edit_focused(), "typing in the rename field");
@@ -1893,8 +1893,8 @@ fn escape_during_a_drag_cancels_only_the_drag() {
 fn bank_panel_lines_are_cards() {
     use super::swaps_tests::card_of;
     let h = secateurs_panel("bank-panel-cards", &["Magic secateurs,Withdraw-1,Withdraw-5", "Magic secateurs,Deposit-All"]);
-    let rect = |label: &str| points(&h, h.get_by_role_and_label(Role::Button, label).rect());
-    let mut pencils: Vec<Rect> = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| points(&h, n.rect())).collect();
+    let rect = |label: &str| h.get_by_role_and_label(Role::Button, label).rect();
+    let mut pencils: Vec<Rect> = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| n.rect()).collect();
     pencils.sort_by(|a, b| a.top().total_cmp(&b.top()));
     assert_eq!(pencils.len(), 2, "{pencils:?}");
     let withdraw = card_of(&h, &[pencils[0], rect("Withdraw-1, left-click"), rect("Withdraw-5")]);
@@ -1911,7 +1911,7 @@ fn shift_f10_opens_the_focused_items_menu() {
     let mut h = bank_harness("bank-shift-f10", vec2(1000.0, 720.0));
     to_bank(&mut h);
     let cell = bank(&h).cell_center_for_test(0, 2); // the first of three Magic secateurs
-    let item = h.get_all_by_label("Magic secateurs").find(|n| points(&h, n.rect()).contains(cell)).expect("the item's cell");
+    let item = h.get_all_by_label("Magic secateurs").find(|n| n.rect().contains(cell)).expect("the item's cell");
     item.focus();
     h.run_steps(2);
     assert!(h.query_by_label("Remove Magic secateurs").is_none(), "no menu before the key");
@@ -2354,8 +2354,8 @@ fn full_refusal_is_a_warning() {
 fn full_refusal_is_under_the_inspector_search() {
     let mut h = bank_with_farming("bank-full-inspector", WIDE, |items| *items = eighty());
     refuse_on_full_tag(&mut h);
-    let search = points(&h, h.get_by_role(Role::TextInput).rect());
-    let note = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
+    let search = h.get_by_role(Role::TextInput).rect();
+    let note = h.get_by_label(crate::bank_state::FULL).rect();
     assert!(note.top() >= search.bottom() && note.left() >= search.left() - 1.0, "note {note:?} under the search {search:?}");
     retype(&mut h, search.center(), "ran");
     h.run_steps(2);
@@ -2363,7 +2363,7 @@ fn full_refusal_is_under_the_inspector_search() {
     tap_on(&mut h, "Bank swaps", PointerButton::Primary);
     h.run_steps(2);
     refuse_on_full_tag(&mut h);
-    let note = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
+    let note = h.get_by_label(crate::bank_state::FULL).rect();
     assert!(note.left() < search.left(), "over the grid: {note:?}");
 }
 
@@ -2399,8 +2399,8 @@ fn add_dialog_on_a_full_tag_says_so_first() {
     assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the hint");
     assert!(h.query_by_label_contains("a result to add it.").is_none());
     // Said whole on the phone, not cut.
-    let hint = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
-    let row = points(&h, h.get_by_label("Done").rect()).height();
+    let hint = h.get_by_label(crate::bank_state::FULL).rect();
+    let row = h.get_by_label("Done").rect().height();
     assert!(hint.height() > row / 2.0, "wrapped: {hint:?}");
 }
 
@@ -2454,7 +2454,7 @@ fn empty_cell_is_named_and_touch_sized() {
     h.run_steps(2);
     let node = h.get_by_label("Add to row 4, column 6");
     assert_eq!(node.accesskit_node().role(), Role::Button);
-    let got = points(&h, node.rect());
+    let got = node.rect();
     let want = bank(&h).cell_rect_for_test(5, 3).expand(1.5);
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
     assert!(near(got.left(), want.left()) && near(got.top(), want.top()) && near(got.right(), want.right()) && near(got.bottom(), want.bottom()), "{got:?} vs {want:?}");
@@ -2491,9 +2491,9 @@ fn inspector_tap_empty_cell_aims_the_search() {
     let at = bank(&h).cell_center_for_test(5, 3);
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(3);
-    let search = points(&h, h.get_by_role(Role::TextInput).rect());
+    let search = h.get_by_role(Role::TextInput).rect();
     let aim = add_at_title(&h, (5, 3));
-    let note = points(&h, h.get_by_label(&aim).rect());
+    let note = h.get_by_label(&aim).rect();
     assert!(note.top() >= search.bottom() && note.left() >= search.left() - 1.0, "under the field: {note:?} {search:?}");
     h.remove_cursor();
     h.run_steps(2);
@@ -2502,7 +2502,7 @@ fn inspector_tap_empty_cell_aims_the_search() {
     h.run_steps(3);
     let row = h
         .get_all_by_label("Spade")
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .find(|r| r.left() >= search.left() - 1.0 && r.top() >= search.bottom())
         .expect("the row");
     tap(&mut h, row.center(), PointerButton::Primary);
@@ -2525,8 +2525,8 @@ fn empty_cell_hint_is_said_on_both_layouts() {
         let _phone = crate::ui::widgets::phone_touch_for_test();
         let mut h = bank_harness("bank-empty-hint-phone", vec2(360.0, 800.0));
         to_bank(&mut h);
-        let hint = points(&h, h.get_by_label(PHONE_HINT).rect());
-        let line = points(&h, h.get_by_label(EMPTY_HINT_PHONE).rect());
+        let hint = h.get_by_label(PHONE_HINT).rect();
+        let line = h.get_by_label(EMPTY_HINT_PHONE).rect();
         assert!(line.top() >= hint.bottom() - 0.5, "under the hint: {line:?} {hint:?}");
         assert!(h.query_by_label(EMPTY_HINT_DESKTOP).is_none());
     }
@@ -2556,7 +2556,7 @@ fn rail_slot_matches_the_cell() {
         let want = if touch { cell.width().max(40.0) } else { cell.width() };
         assert!((slot.width() - want).abs() <= 1.0 && (slot.height() - want).abs() <= 1.0, "{size:?}: slot {slot:?}, cell {cell:?}");
         let tag = tags(h)[0].name.trim_end().to_owned();
-        let hit = points(h, h.get_all_by_label(&tag).find(|n| n.accesskit_node().role() == Role::Button).expect("the tag's button").rect());
+        let hit = h.get_all_by_label(&tag).find(|n| n.accesskit_node().role() == Role::Button).expect("the tag's button").rect();
         assert!(hit.contains_rect(slot), "{size:?}: the hit slot {hit:?} holds the slot {slot:?}");
         if touch {
             assert!(hit.width() >= 47.5 && hit.height() >= 47.5, "{size:?}: a 48 hit slot: {hit:?}");
@@ -2607,10 +2607,10 @@ fn inspector_sits_beside_the_grid_at_1920() {
     // The group (tag rail, grid, inspector) is centred: the width left over is split on
     // both sides.
     let rail_left = bank(&h).tag_slot_for_test(0).left() - theme::SPACE_XS;
-    let add_items = points(&h, h.get_by_label("Add items").rect());
+    let add_items = h.get_by_label("Add items").rect();
     let inspector_right = h
         .get_all_by_role(Role::TextInput)
-        .map(|n| points(&h, n.rect()))
+        .map(|n| n.rect())
         .find(|r| r.left() >= inspector)
         .expect("the inspector's search field")
         .right()

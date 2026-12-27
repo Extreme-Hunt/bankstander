@@ -1,6 +1,6 @@
 //! The tag strip, the grid, and dragging in them.
 
-use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, Role};
 use osrs_formats::{LAYOUT_ROWS, MAX_TAGS};
 
 use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction, Op, PickFor, Reach, Side, Source, TagAction, GAP};
@@ -57,7 +57,7 @@ impl BankView {
                 let (hit, resp) = ui.allocate_exact_size(row, widgets::drag_sense(ui, Sense::click_and_drag()));
                 let rect = slot(hit);
                 let name = t.name.trim_end();
-                resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
+                resp.widget_info(|| WidgetInfo::selected(Role::Button, true, i == st.open, name));
                 rows.push(hit);
                 #[cfg(test)]
                 self.strip_slots.push(rect);
@@ -97,7 +97,7 @@ impl BankView {
             if st.tags.len() < MAX_TAGS {
                 let (hit, resp) = ui.allocate_exact_size(row, Sense::click());
                 let rect = slot(hit);
-                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "New tag"));
                 // Not a tag: a dashed control edge (a hovered fill, the edge brighter).
                 // Read only it looks inactive; a tap on it says why.
                 if ui.is_rect_visible(rect) {
@@ -159,12 +159,12 @@ impl BankView {
             let (name, cut) = widgets::one_row(ui, name, room);
             let resp = ui.add(egui::Label::new(name).selectable(false).sense(egui::Sense::hover()));
             // Read out whole, also when it is cut; cut, the whole name is in its tooltip.
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, whole));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, whole));
             if cut {
                 widgets::game_tooltip(resp, whole, "");
             }
             let spoken = format!("{used} of {CELLS} cells used");
-            ui.add(egui::Label::new(count)).widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &spoken));
+            ui.add(egui::Label::new(count)).widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
         });
         if let Some(o) = self.rename_row(ui) {
             op = Some(o);
@@ -312,8 +312,8 @@ impl BankView {
         if !ui.is_rect_visible(hit) {
             return false;
         }
-        let resp = ui.interact(hit, Id::new(("bank-empty", st.open, c, r)), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.read_only, format!("Add to row {}, column {}", r + 1, c + 1)));
+        let resp = ui.interact(hit, Id::unique(("bank-empty", st.open, c, r)), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, !self.read_only, format!("Add to row {}, column {}", r + 1, c + 1)));
         let hot = self.drag.is_none() && (resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on());
         let aimed = self.add_at == Some((c, r)) && (self.add.is_open() || self.find_shown);
         let plus = !self.read_only && (hot || aimed);
@@ -346,7 +346,7 @@ impl BankView {
         }
         let resp = ui.interact(hit, item_id(st.open, idx), widgets::drag_sense(ui, Sense::click_and_drag()));
         let label = items.label(it.id);
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.selected == Some(idx), &label));
         let hovered = resp.hovered() || hovered;
         widgets::paint_bank_cell(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
             if dragged != Some(idx) {
@@ -516,7 +516,7 @@ impl BankView {
         let Some(id) = id else { return };
         let size = self.grid.map_or(theme::TOUCH, |g| g.cell).max(36.0);
         let rect = drag_sprite_rect(p, size, widgets::finger_sized());
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("bank-drag")));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("bank-drag")));
         widgets::paint_slot(&painter, rect, false, true);
         items.paint(ctx, &painter, rect, id);
     }
@@ -524,7 +524,7 @@ impl BankView {
 
 /// The widget id of item `idx` of tag `open` in the grid.
 fn item_id(open: usize, idx: usize) -> Id {
-    Id::new(("bank-item", open, idx))
+    Id::unique(("bank-item", open, idx))
 }
 
 /// The item the selection goes to from cell `from` one step `(dc, dr)` away: ← and →

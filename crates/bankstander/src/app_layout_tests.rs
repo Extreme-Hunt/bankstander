@@ -120,7 +120,7 @@ thread_local! {
 /// Where every tap target and label is, by name, in the last frame.
 fn placed(h: &AppHarness) -> Vec<String> {
     h.query_all_by(|n| interactive(n.role()) || n.role() == Role::Label)
-        .map(|n| format!("{:?} {:?} {:?}", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default(), points(h, n.rect())))
+        .map(|n| format!("{:?} {:?} {:?}", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect()
 }
 
@@ -212,8 +212,7 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
     let mut out = Vec::new();
     // Widgets and labels, also those scrolled out of view: one too wide widens its panel.
     for n in h.query_all_by(|n| interactive(n.role()) || n.role() == Role::Label) {
-        let Some(b) = n.accesskit_node().bounding_box() else { continue };
-        let r = points(h, Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
+        let r = n.rect();
         if r.left() < left || r.right() > right {
             let label = n.accesskit_node().label().unwrap_or_default();
             out.push(format!("{size} {scene}: {:?} {label:?} at x {:.0}..{:.0}", n.accesskit_node().role(), r.left(), r.right()));
@@ -256,7 +255,7 @@ fn buttons_on_screen(h: &AppHarness, scene: &str, labels: &[&str]) -> Vec<String
         match h.query_all_by_role_and_label(Role::Button, l).last() {
             None => out.push(format!("{scene}: no {l:?} button")),
             Some(n) => {
-                let r = points(h, n.rect());
+                let r = n.rect();
                 if !screen.contains_rect(r) {
                     out.push(format!("{}x{} {scene}: {l:?} button at {r:?} is off screen", screen.width() - 1.0, screen.height() - 1.0));
                 }
@@ -269,7 +268,7 @@ fn buttons_on_screen(h: &AppHarness, scene: &str, labels: &[&str]) -> Vec<String
 /// Clicks at the centre of node rect `r` (pixels), in points: kittest's own `click`
 /// uses the pixel position, which misses at any scale but 1.
 fn press_at(h: &AppHarness, r: Rect, button: PointerButton) {
-    click(h, points(h, r).center(), button);
+    click(h, r.center(), button);
 }
 
 /// Opens a confirm with `open`, checks it, and cancels it.
@@ -334,7 +333,7 @@ fn copy_dialog_scenes(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, 
     out.extend(buttons_on_screen(h, "copy dialog", &["Next", "Cancel"]));
     let targets = copy_targets();
     for t in &targets {
-        let tick = |h: &AppHarness| points(h, h.query_all_by_role_and_label(Role::CheckBox, t).next().unwrap_or_else(|| panic!("no tick for {t}")).rect());
+        let tick = |h: &AppHarness| h.query_all_by_role_and_label(Role::CheckBox, t).next().unwrap_or_else(|| panic!("no tick for {t}")).rect();
         let at = reveal_in_dialog(h, tick, "Next");
         click(h, at.center(), PointerButton::Primary);
         h.run_steps(2);
@@ -342,7 +341,7 @@ fn copy_dialog_scenes(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, 
     press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
     wait_idle(h);
     assert!(h.query_by_label(&format!("Copy Test Main · Personal to {}?", targets.join(", "))).is_some(), "on to the confirm");
-    let files = |h: &AppHarness| points(h, h.query_all_by_label("Files").next().expect("the folded files").rect());
+    let files = |h: &AppHarness| h.query_all_by_label("Files").next().expect("the folded files").rect();
     let at = reveal_in_dialog(h, files, "Cancel");
     click(h, at.center(), PointerButton::Primary);
     h.run_steps(3);
@@ -368,7 +367,7 @@ fn reveal_in_dialog(h: &mut AppHarness, find: impl Fn(&AppHarness) -> Rect, butt
 
 /// The top of the open dialog's button `button`.
 fn under_button(h: &AppHarness, button: &str) -> f32 {
-    points(h, h.query_all_by_role_and_label(Role::Button, button).last().expect("the dialog's button").rect()).top()
+    h.query_all_by_role_and_label(Role::Button, button).last().expect("the dialog's button").rect().top()
 }
 
 /// The change sheet (the session bar's count), checked and cancelled.
@@ -456,7 +455,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete\u{2026}");
     wait_idle(h);
     h.run_steps(3);
-    let tick = |h: &AppHarness| points(h, h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm").rect());
+    let tick = |h: &AppHarness| h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm").rect();
     let at = reveal_in_dialog(h, tick, "Cancel");
     click(h, at.center(), PointerButton::Primary);
     h.run_steps(2);
@@ -579,7 +578,7 @@ fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let row_min = crate::ui::theme::TOUCH_ROW - 0.5;
     h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton | Role::TextInput | Role::Tab | Role::ComboBox))
         .filter_map(|n| {
-            let r = points(h, n.rect());
+            let r = n.rect();
             let label = n.accesskit_node().label().unwrap_or_default();
             // The bank's grid cells are square slots whose hit areas touch (as in the game):
             // only the open tag's items and its empty cells ("Add to row 4, column 6", ruling
@@ -643,7 +642,7 @@ fn icon_button(name: &str) -> bool {
 /// The node of the control `name` painted in `visual`: the one of that name whose rect
 /// holds it, with its rect (points) and whether it is a chip or pill (it has a state).
 fn painted_node(h: &AppHarness, name: &str, visual: Rect) -> Option<(Rect, bool)> {
-    h.query_all_by_label(name).map(|n| (points(h, n.rect()), n.accesskit_node().toggled().is_some())).find(|(r, _)| r.expand(0.5).contains_rect(visual))
+    h.query_all_by_label(name).map(|n| (n.rect(), n.accesskit_node().toggled().is_some())).find(|(r, _)| r.expand(0.5).contains_rect(visual))
 }
 
 /// The compact controls of the last frame painted at the wrong size (phone): chips and
@@ -715,14 +714,12 @@ fn painted_sizes_follow_the_compact_spec() {
 /// larger), so an overlap that straddles the chrome's top is not seen.
 fn overlapping_targets<S>(h: &Harness<'_, S>, scene: &str) -> Vec<String> {
     let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
-    let ppp = h.ctx.pixels_per_point();
     let own: Vec<_> = crate::ui::widgets::chrome_for_test(&h.ctx).iter().map(|id| id.accesskit_id()).collect();
     let in_chrome = |n: &egui_kittest::Node<'_>| std::iter::successors(n.parent(), |p| p.parent()).any(|p| own.contains(&p.accesskit_node().locate().0));
     let nodes: Vec<(String, Rect)> = h
         .query_all_by(|n| matches!(n.role(), Role::Button | Role::Tab | Role::CheckBox))
         .filter_map(|n| {
             let mut r = n.rect();
-            r = Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2());
             if !in_chrome(&n) {
                 if r.top() >= chrome - 0.5 {
                     return None;
@@ -748,7 +745,7 @@ fn overlapping_targets<S>(h: &Harness<'_, S>, scene: &str) -> Vec<String> {
 /// lets off a list's button scrolled out of sight under the chrome.
 #[test]
 fn overlap_sweep_checks_the_chrome() {
-    let mut h = Harness::new_ui(|ui| {
+    let mut h = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
         let bar = egui::Panel::bottom("test-bar").exact_size(60.0).resizable(false).show(ui, |ui| {
             crate::ui::widgets::note_chrome(ui);
             let at = ui.max_rect().min;
@@ -765,7 +762,7 @@ fn overlap_sweep_checks_the_chrome() {
     });
     h.run_steps(2);
     let hidden = h.get_by_label("Hidden").rect();
-    let chrome = crate::ui::widgets::bottom_chrome(&h.ctx) * h.ctx.pixels_per_point();
+    let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
     assert!(hidden.top() >= chrome - 0.5, "the list's button is under the chrome: {hidden:?}, chrome at {chrome}");
     let out = overlapping_targets(&h, "synthetic");
     assert!(out.iter().any(|o| o.contains("\"One\"") && o.contains("\"Two\"")), "the chrome's own overlap is seen: {out:?}");
@@ -944,7 +941,7 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     // Its slot is a cell: in a low window (915x412) the sixth tag is below the strip's fold.
     h.get_by_role_and_label(Role::Button, &tag).scroll_to_me();
     h.run_steps(3);
-    let at = points(h, h.get_by_role_and_label(Role::Button, &tag).rect()).center();
+    let at = h.get_by_role_and_label(Role::Button, &tag).rect().center();
     tap(h, at, PointerButton::Secondary);
     h.run_steps(3);
     out.extend(overflows(h, "bank tag menu"));
@@ -994,7 +991,7 @@ fn expanded_bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label_contains("item list isn't loaded").is_some());
     out.extend(overflows(h, "bank inspector, no item list"));
     with_long_item(h);
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect())).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the inspector's search");
+    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the inspector's search");
     super::bank_tests::retype(h, field.center(), "ranarr");
     tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
     h.remove_cursor();
@@ -1031,7 +1028,7 @@ pub(super) fn tags0_cell(h: &AppHarness) -> (i32, i32) {
 pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Ground items", Screen::Ground);
     out.extend(overflows(h, "ground"));
-    let search = points(h, h.get_by_role(Role::TextInput).rect()).center();
+    let search = h.get_by_role(Role::TextInput).rect().center();
     retype(h, search, "ranarr");
     h.remove_cursor();
     h.run_steps(2);
@@ -1088,15 +1085,15 @@ fn add_dialog_checks(h: &mut AppHarness, out: &mut Vec<String>, scene: &str, tit
     out.extend(overflows(h, scene));
     out.extend(buttons_on_screen(h, scene, &["Clear search", close]));
     let min = crate::ui::widgets::min_touch().max(40.0) - 0.5;
-    let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
-    let done = points(h, h.get_all_by_label(close).last().unwrap().rect());
+    let title = h.get_all_by_label(title).last().unwrap().rect();
+    let done = h.get_all_by_label(close).last().unwrap().rect();
     let mut last = title.bottom();
     for r in rows {
         let Some(n) = h.get_all_by_label(r).last() else {
             out.push(format!("{size:?} {scene}: no row {r:?}"));
             continue;
         };
-        let row = points(h, n.rect());
+        let row = n.rect();
         if row.height() < min {
             out.push(format!("{size:?} {scene}: row {r:?} is {:.0} high", row.height()));
         }
@@ -1137,7 +1134,7 @@ fn rows_fit_phone_width() {
 fn wheel(h: &mut AppHarness, at: egui::Pos2, dy: f32) {
     h.hover_at(at);
     let delta = vec2(0.0, dy);
-    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: Default::default() });
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
     h.run_steps(4);
 }
 
@@ -1148,7 +1145,7 @@ fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     let list = app(h).swaps_view.list_rect_for_test();
     // With the New swap panel open the bar is gone, and in landscape its action is in the
     // top bar: either way the list runs to the screen's end.
-    let bar_top = h.query_by_label("+ New swap\u{2026}").map(|bar| points(h, bar.rect()).top()).filter(|&t| t > list.top()).unwrap_or(ht);
+    let bar_top = h.query_by_label("+ New swap\u{2026}").map(|bar| bar.rect().top()).filter(|&t| t > list.top()).unwrap_or(ht);
     // The editor's (or New swap's) pane beside the list, on Medium from 840.
     let pane = app(h).swaps_view.pane_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
@@ -1209,11 +1206,11 @@ fn session_bar_fits_the_phone() {
     let bar = [chip.as_str(), "• 1 change", "Save"];
     assert!(buttons_on_screen(&h, "session bar", &bar).is_empty());
     // One row on top, the screens in the navigation at the bottom.
-    let rows: Vec<Rect> = bar.iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    let rows: Vec<Rect> = bar.iter().map(|l| h.get_by_role_and_label(Role::Button, l).rect()).collect();
     for r in &rows {
         assert!(r.top() < 80.0 && (r.center().y - rows[0].center().y).abs() < 1.0, "one row on top: {rows:?}");
     }
-    let nav = points(&h, h.get_by_role_and_label(Role::Button, "Swaps").rect());
+    let nav = h.get_by_role_and_label(Role::Button, "Swaps").rect();
     assert!(nav.top() > 915.0 / 2.0, "the navigation at the bottom: {nav:?}");
     let out = overflows(&h, "session bar");
     assert!(out.is_empty(), "{}", out.join("\n"));
@@ -1227,9 +1224,9 @@ fn session_bar_fits_at_600() {
     let out = overflows(&h, "session bar at 600");
     assert!(out.is_empty(), "{}", out.join("\n"));
     assert!(buttons_on_screen(&h, "session bar at 600", &["Save", "Settings"]).is_empty());
-    let rect = |l: &str| points(&h, h.get_by_role_and_label(Role::Button, l).rect());
+    let rect = |l: &str| h.get_by_role_and_label(Role::Button, l).rect();
     let (save, gear, chip) = (rect("Save"), rect("Settings"), rect(&open_chip(&h)));
-    let tab = points(&h, h.get_by_label("Swaps").rect());
+    let tab = h.get_by_label("Swaps").rect();
     assert!(save.top() >= tab.bottom() && chip.top() >= gear.bottom(), "a row under the tabs: {save:?} {chip:?} {tab:?}");
 }
 
@@ -1374,7 +1371,7 @@ fn swap_editor_screenshots() {
         tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
         tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
         h.run_steps(2);
-        let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         tap(&mut h, edit, PointerButton::Primary);
         h.remove_cursor();
         super::bank_tests::settle_icons(&mut h);
@@ -1398,7 +1395,7 @@ fn print_boxes(h: &AppHarness, scene: &str) {
         eprintln!("painted {name:?}: {:.1} x {:.1} at ({:.1}, {:.1})", r.width(), r.height(), r.min.x, r.min.y);
     }
     for n in h.query_all_by(|n| interactive(n.role())) {
-        let r = points(h, n.rect());
+        let r = n.rect();
         eprintln!("slot {:?} {:?}: {:.1} x {:.1} at ({:.1}, {:.1})", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default(), r.width(), r.height(), r.min.x, r.min.y);
     }
 }
@@ -1461,7 +1458,7 @@ fn density_screenshots() {
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);
-    let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     tap(&mut h, edit, PointerButton::Primary);
     h.remove_cursor();
     super::bank_tests::settle_icons(&mut h);
@@ -1601,17 +1598,17 @@ fn backups_list_fits_and_scrolls() {
         let screen = h.ctx.content_rect();
         let oldest = &format!("Restore from {}…", crate::test_support::backup_time("2026-11-01_23-59-59Z/entryswaps.dat"));
         // Rows out of view aren't laid out (the list shows only what is in view).
-        let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(points(&h, n.rect())));
+        let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(n.rect()));
         assert!(hidden, "{scene}: the list is longer than the screen");
         let mut r = bring_into_view(&mut h, oldest);
         // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of Close.
         for _ in 0..10 {
-            let cancel = points(&h, h.query_all_by_role_and_label(Role::Button, "Close").last().unwrap().rect());
+            let cancel = h.query_all_by_role_and_label(Role::Button, "Close").last().unwrap().rect();
             if r.bottom() <= cancel.top() {
                 break;
             }
             h.hover_at(screen.center());
-            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100.0), phase: TouchPhase::Move, modifiers: Default::default() });
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
             h.run_steps(4);
             r = bring_into_view(&mut h, oldest);
         }
@@ -1639,13 +1636,13 @@ fn dialog_stays_above_nav_bar() {
         h.run_steps(4);
         let full = h.ctx.content_rect();
         let safe = crate::ui::insets::shrink(full, [0.0, 24.0, 0.0, 48.0]).expand(0.5);
-        let frame = h.ctx.memory(|m| m.area_rect(egui::Id::new("sync-backups"))).expect("the Backups list is open");
+        let frame = h.ctx.memory(|m| m.area_rect(egui::Id::unique("sync-backups"))).expect("the Backups list is open");
         if !safe.contains_rect(frame) {
             out.push(format!("{size:?}: the dialog {frame:?} is outside the safe area {safe:?}"));
         }
         assert!(frame.height() > full.height() / 2.0, "{size:?}: a tall list ({frame:?})");
         for l in ["Close", &format!("Restore from {}…", crate::test_support::backup_time("2026-11-28_23-59-59Z/entryswaps.dat"))] {
-            let r = points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect());
+            let r = h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect();
             if r.bottom() > safe.bottom() {
                 out.push(format!("{size:?}: {l:?} at {r:?} is under the navigation bar"));
             }
@@ -1712,12 +1709,12 @@ fn the_open_cards_name_is_whole_on_the_phone() {
         h.run_steps(3);
         assert!(h.query_by_label("Unsaved: 1 change").is_some(), "{w}: the open card's pill");
         assert!(h.query_by_label("editing").is_some(), "{w}: marked as open");
-        let name = points(&h, h.get_by_label("Test Main").rect());
+        let name = h.get_by_label("Test Main").rect();
         let font = eframe::egui::TextStyle::Body.resolve(&h.ctx.global_style());
         let whole = h.ctx.fonts_mut(|f| f.layout_no_wrap("Test Main".into(), font, eframe::egui::Color32::WHITE)).size().x;
         assert!(name.width() >= whole - 0.5, "{w}: the name is {:.1} of its {whole:.1} pt", name.width());
         // Where they fit (412 pt), the marks stay on the name's row; else on a row under it.
-        let pill = points(&h, h.get_by_label("Unsaved: 1 change").rect());
+        let pill = h.get_by_label("Unsaved: 1 change").rect();
         let inline = name.y_range().contains(pill.center().y) && pill.left() > name.right();
         if w >= 412.0 {
             assert!(inline, "{w}: the pill {pill:?} beside the name {name:?}");
@@ -1807,12 +1804,12 @@ fn review2_task7_screenshots() {
         if phone {
             super::swaps_tests::edit_line(&mut h, i);
         } else {
-            let row = h.query_all_by(|n| n.label().is_some_and(|l| super::swaps_tests::is_row_of(&l, "Battlestaff"))).next().map(|n| points(&h, n.rect()).center());
+            let row = h.query_all_by(|n| n.label().is_some_and(|l| super::swaps_tests::is_row_of(&l, "Battlestaff"))).next().map(|n| n.rect().center());
             tap(&mut h, row.expect("a Battlestaff row"), PointerButton::Primary);
         }
         h.run_steps(8);
         let o = swaps(&h).lines[i].options[2].clone();
-        let handle = points(&h, h.query_all_by_role_and_label(Role::Button, &format!("Move {o}")).last().expect("the handle").rect()).center();
+        let handle = h.query_all_by_role_and_label(Role::Button, &format!("Move {o}")).last().expect("the handle").rect().center();
         tap(&mut h, handle, PointerButton::Secondary);
         h.run_steps(2);
         shot(&mut h, "swaps-option-menu");
@@ -1969,7 +1966,7 @@ fn screens_share_one_gutter() {
         // Between the top bar, if shown, and the navigation. The top bar's panel keeps its
         // state once shown, so its top is told by the screen's own panel: the lowest-topped
         // BG box across the window that reaches down to the navigation.
-        let nav = egui::PanelState::load(&h.ctx, egui::Id::new("nav")).unwrap().outer_rect.top();
+        let nav = egui::PanelState::load(&h.ctx, crate::ui::widgets::panel_id_for_test(&h.ctx, "nav").expect("panel noted")).unwrap().outer_rect.top();
         let width = h.ctx.content_rect().width();
         let top = h
             .output()
@@ -1983,7 +1980,7 @@ fn screens_share_one_gutter() {
         let within = |r: Rect| r.top() >= top - 0.5 && r.bottom() <= nav + 0.5 && r.width() > 0.0;
         let mut found: Vec<(f32, String)> = h
             .query_all_by(|n| interactive(n.role()) || n.role() == Role::Label)
-            .map(|n| (points(h, n.rect()), n.accesskit_node().label().unwrap_or_default().to_string()))
+            .map(|n| (n.rect(), n.accesskit_node().label().unwrap_or_default().to_string()))
             .filter(|(r, _)| within(*r))
             .map(|(r, l)| (r.left(), l))
             .collect();

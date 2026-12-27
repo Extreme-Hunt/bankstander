@@ -251,7 +251,7 @@ impl Default for SwapsView {
         SwapsView {
             alt: false,
             state: SwapsState::default(),
-            lines: LineEditor::detached(egui::Id::new("swap-lines")),
+            lines: LineEditor::detached(egui::Id::unique("swap-lines")),
             new_swap: NewSwap::default(),
             read_only: false,
             focus_search: false,
@@ -337,7 +337,7 @@ impl SwapsView {
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
     /// `db`: the item list, for name suggestions in "+ New swap…".
     pub fn ui(&mut self, ui: &mut egui::Ui, room: &Room, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
-        self.lines.base = egui::Id::new(("swap-lines", self.alt));
+        self.lines.base = egui::Id::unique(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
         self.read_only = session.read_only(kind).is_some();
         self.lines.set_read_only(self.read_only);
@@ -685,7 +685,9 @@ impl SwapsView {
         let mut edit = None;
         let w = ui.available_width();
         let range = LIST_MIN..=(w * LIST_MAX).max(LIST_MIN);
-        let id = egui::Id::new("swaps-list");
+        // egui keys a panel's state by its parent's scope id and the panel's salt.
+        let salt = "swaps-list";
+        let id = ui.scope_id().with(salt);
         // egui keeps the pane's width; one other than what it was given last frame was
         // dragged by the user, and stays theirs. Else the pane follows the window.
         let kept = egui::containers::panel::PanelState::load(ui.ctx(), id).map(|s| s.size().x);
@@ -700,7 +702,7 @@ impl SwapsView {
             ui.data_mut(|d| d.insert_persisted(id, egui::containers::panel::PanelState { outer_rect }));
         }
         self.list_given = Some(want);
-        let _list = egui::Panel::left(id)
+        let _list = egui::Panel::left(salt)
             .resizable(true)
             .default_size(want)
             .size_range(range)
@@ -874,7 +876,7 @@ impl SwapsView {
         self.tabs(ui);
         ui.add_space(theme::SPACE_XS);
         let before = (self.state.filter.clone(), self.state.category);
-        let open_id = egui::Id::new(("swaps-filters-open", fold));
+        let open_id = egui::Id::unique(("swaps-filters-open", fold));
         let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_id, !fold));
         let current = CATEGORIES.iter().find(|(v, _)| *v == self.state.category).map_or("All", |(_, l)| l);
         let text = format!("{current} \u{23f7}");
@@ -1154,7 +1156,7 @@ impl NewSwap {
             ui.add_space(theme::SPACE_XS);
             widgets::muted(ui, hint);
             let available = unused(self.menu.clone(), &self.order);
-            if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available, &|_| None) {
+            if let Some(e) = self.list.show(ui, egui::Id::unique("swaps-new-options"), "swaps-new-custom", &self.order, &available, &|_| None) {
                 e.apply_to(&mut self.order);
             }
             ui.add_space(theme::SPACE_S);
@@ -1420,7 +1422,7 @@ pub(crate) fn show_note(ui: &mut egui::Ui, note: Option<&str>) {
 /// the finger (a touch target's height over it), centred across.
 fn drag_label(ui: &egui::Ui, text: &str, p: Pos2, touch: bool) {
     let text = text.strip_prefix('-').unwrap_or(text);
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("swap-drag")));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("swap-drag")));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), theme::GOLD_INK);
     let size = galley.size() + vec2(24.0, 16.0);
@@ -1529,7 +1531,7 @@ pub struct LineEditor {
 
 impl Default for LineEditor {
     fn default() -> LineEditor {
-        LineEditor::new(egui::Id::new("swap-lines"))
+        LineEditor::new(egui::Id::unique("swap-lines"))
     }
 }
 
@@ -1922,7 +1924,7 @@ impl LineEditor {
         let l = &f.lines[i];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::row_min()), Sense::click());
         let context = st::line_context(l, menus);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, row_name(l, context)));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, row_name(l, context)));
         let edit = self.menu(&resp, l, i, false);
         if !ui.is_rect_visible(rect) {
             return (resp, edit);
@@ -1979,7 +1981,7 @@ impl LineEditor {
         let w = ui.available_width().min(layout::READABLE_W);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, read_row_h(ui)), Sense::click());
         let context = st::line_context(l, menus);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, row_name(l, context)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row_name(l, context)));
         let edit = self.menu(&resp, l, i, false);
         if !ui.is_rect_visible(rect) {
             return (resp, edit);
@@ -2079,7 +2081,7 @@ mod tests {
 
     fn frame(view: &mut SwapsView, s: &mut Session) {
         let ctx = themed();
-        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
     }
 
     #[test]
@@ -2111,7 +2113,7 @@ mod tests {
         let mut view = SwapsView::default();
         let ctx = themed();
         for t in [0.1, 0.2] {
-            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+            let _ = crate::test_support::run_ui(&ctx, raw(vec![], t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         }
         let hit = ctx.read_response(view.lines.name_id(0)).expect("line 0's name is drawn").rect;
         assert!(hit.height() >= widgets::min_touch(), "{hit:?}");
@@ -2183,7 +2185,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
-            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+            let _ = crate::test_support::run_ui(&ctx, raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         };
         run(&mut view, &mut s, vec![]);
         run(&mut view, &mut s, vec![]); // chips are laid out from the previous frame
@@ -2221,7 +2223,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
-            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
+            let _ = crate::test_support::run_ui(&ctx, raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
         };
         // The first frame measures every line; the next two build only those in view
         // (a widget is found in this frame's widgets or the one before's).
@@ -2232,7 +2234,7 @@ Zaff,Trade,Talk-to
         assert!(drawn(&view, 0) && !drawn(&view, 499) && !drawn(&view, 100), "only the lines in view");
         let list = view.list_rect_for_test().center();
         for _ in 0..30 {
-            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta: vec2(0.0, -10.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta: vec2(0.0, -10.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown };
             run(&mut view, &mut s, vec![egui::Event::PointerMoved(list), wheel]);
         }
         assert!(drawn(&view, 499) && !drawn(&view, 0), "scrolled to the end: the last line, not the first");
@@ -2257,7 +2259,7 @@ Zaff,Trade,Talk-to
             let mut run = |view: &mut SwapsView, s: &mut Session| {
                 t += 1.0;
                 let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..raw(vec![], t) };
-                let _ = ctx.run_ui(raw, |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
+                let _ = crate::test_support::run_ui(&ctx, raw, |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
             };
             for _ in 0..3 {
                 run(&mut view, &mut s);

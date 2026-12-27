@@ -104,7 +104,7 @@ pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
     let size = vec2(g.size().x + 2.0 * theme::SPACE_M, widgets::painted_h(theme::CONTROL_S, g.size().y));
     let (rect, resp) = widgets::touch_slot(ui, size, egui::Sense::click());
     widgets::note_painted(ui, &name, rect);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect(rect, rect.height() / 2.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
@@ -212,7 +212,7 @@ fn account_chip(ui: &mut egui::Ui, label: &ChipLabel, arrow: bool) -> egui::Resp
     let (rect, resp) = widgets::touch_slot(ui, text.size(), egui::Sense::click());
     // Read by its account and profile, not its arrow.
     let name = label.read_as();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &name));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if ui.is_rect_visible(rect) {
         if resp.hovered() && ui.is_enabled() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
@@ -384,7 +384,7 @@ pub(crate) fn change_sheet(ctx: &egui::Context, areas: &[(Area, usize, Vec<Strin
 /// screen without one draws it itself, first.
 pub(crate) fn job_strip(ui: &mut egui::Ui, room: &Room) {
     let Some(label) = &room.job else { return };
-    let r = egui::Panel::bottom(Id::new("job-strip"))
+    let r = egui::Panel::bottom("job-strip")
         .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
@@ -405,7 +405,7 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, room: &Room) {
 /// again. True when that is tapped.
 pub(crate) fn read_only_strip(ui: &mut egui::Ui, text: &str) -> bool {
     let mut again = false;
-    egui::Panel::top(Id::new("read-only-strip"))
+    egui::Panel::top("read-only-strip")
         .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
@@ -419,7 +419,7 @@ pub(crate) fn read_only_strip(ui: &mut egui::Ui, text: &str) -> bool {
 
 /// A toast's own Area: each has its own, so its size is its own and stays put.
 fn toast_area(t: &Toast) -> Id {
-    Id::new(("toast", t.id))
+    Id::unique(("toast", t.id))
 }
 
 /// What a toast's close button is called to assistive tech.
@@ -631,7 +631,7 @@ mod tests {
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let label = ChipLabel::one_line("No account open".into());
         let mut texts = Vec::new();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |ui| {
             for arrow in [false, true] {
                 texts.push(ChipText::new(ui, &label, true, 400.0, arrow).name.text().to_owned());
             }
@@ -645,7 +645,7 @@ mod tests {
     fn bar_symbols_have_glyphs() {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         let body = egui::TextStyle::Body.resolve(&ctx.global_style());
         for s in [change_count(2), format!("Test Main{ARROW}")] {
             let missing: String = s.chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&body, c))).collect();
@@ -700,9 +700,9 @@ mod tests {
         let mut t = Toasts::default();
         let frame = |t: &mut Toasts, time: f64, modal: bool| {
             let raw = egui::RawInput { time: Some(time), ..Default::default() };
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 if modal {
-                    widgets::modal(ui.ctx(), Id::new("toasts-hidden-test"), false, |ui, _| ui.label("A dialog"));
+                    widgets::modal(ui.ctx(), Id::unique("toasts-hidden-test"), false, |ui, _| ui.label("A dialog"));
                 }
                 t.ui(ui.ctx());
             });
@@ -740,7 +740,7 @@ mod tests {
         let mut frame = |t: &mut Toasts| {
             time += 0.1;
             let raw = egui::RawInput { time: Some(time), screen_rect: Some(screen), ..Default::default() };
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 t.ui(ui.ctx());
             });
         };
@@ -781,14 +781,14 @@ mod tests {
     fn a_toast_ignores_an_old_runs_area_of_its_id() {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0));
         let mut time = 0.0;
         // A frame; whether `text` was painted in it.
         let mut frame = |t: &mut Toasts, text: &str| {
             time += 0.1;
             let raw = egui::RawInput { time: Some(time), screen_rect: Some(screen), ..Default::default() };
-            let out = ctx.run_ui(raw, |ui| {
+            let out = crate::test_support::run_ui(&ctx, raw, |ui| {
                 t.ui(ui.ctx());
             });
             fn walk(s: &egui::Shape, text: &str) -> bool {
@@ -849,7 +849,9 @@ mod tests {
             let mut toasts = Toasts::default();
             toasts.push(toast("Saved", ToastKind::Failed));
             let area = toast_area(&toasts.shown[0].toast);
-            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(412.0, 915.0)).build_ui_state(
+            // The fonts from the first pass on (it draws "Behind").
+            let setup = move |ctx: &egui::Context| theme::install_fonts(ctx, &crate::fonts::RsFonts::default(), font);
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(412.0, 915.0)).with_context_setup(setup).build_ui_state(
                 |ui, t: &mut Toasts| {
                     if ui.add_sized(ui.available_size(), egui::Button::new("Behind")).clicked() {
                         behind.set(behind.get() + 1);
@@ -860,11 +862,8 @@ mod tests {
                 toasts,
             );
             theme::apply(&h.ctx);
-            theme::install_fonts(&h.ctx, &crate::fonts::RsFonts::default(), font);
             h.run_steps(4);
             let slot = h.get_by_label(CLOSE_NAME).rect();
-            let ppp = h.ctx.pixels_per_point();
-            let slot = egui::Rect::from_min_max((slot.min.to_vec2() / ppp).to_pos2(), (slot.max.to_vec2() / ppp).to_pos2());
             let drawn = h.ctx.memory(|m| m.area_rect(area)).expect("drawn");
             let (above, below) = (drawn.top() - slot.top(), slot.bottom() - drawn.bottom());
             assert!(above > 1.0, "{font:?}: the slot reaches above the toast: {slot:?} {drawn:?}");

@@ -118,7 +118,7 @@ struct Reach {
 
 impl Reach {
     fn of<R>(out: &egui::scroll_area::ScrollAreaOutput<R>) -> Reach {
-        Reach { offset: out.state.offset.y, max: (out.content_size.y - out.inner_rect.height()).max(0.0) }
+        Reach { offset: out.state.clamped_offset().y, max: (out.content_size.y - out.inner_rect.height()).max(0.0) }
     }
 
     /// Can a scroll by `delta` (positive reveals what is above) still move it?
@@ -293,7 +293,7 @@ impl Default for BankView {
             add: AddDialog::default(),
             add_search: ItemSearch::default(),
             items_note: false,
-            lines: LineEditor::new(Id::new("bank-swap-lines")),
+            lines: LineEditor::new(Id::unique("bank-swap-lines")),
             new_swap: false,
             swap_text: String::new(),
             drag: None,
@@ -570,6 +570,7 @@ impl BankView {
                     let size = content.max((keyboard + KEYBOARD_GAP).min(h - ABOVE_KEYBOARD_MIN));
                     egui::Panel::bottom("bank-side").exact_size(size)
                 };
+                widgets::note_panel(ui, "bank-side", "bank-side");
                 let below = !room.size.bank_side_beside();
                 self.side_overflow = None;
                 let r = panel.frame(frame).resizable(false).show(ui, |ui| {
@@ -1205,12 +1206,12 @@ mod tests {
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         // A widget is found in this frame's widgets or the one before's.
         for _ in 0..2 {
-            let _ = ctx.run_ui(input(), |ui| {
+            let _ = crate::test_support::run_ui(&ctx, input(), |ui| {
                 let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
                 v.ui(ui, &Room::of(ui.max_rect().size()), Some(&mut s), &mut items);
             });
         }
-        let built = |idx: usize| ctx.read_response(Id::new(("bank-item", 0usize, idx))).is_some();
+        let built = |idx: usize| ctx.read_response(Id::unique(("bank-item", 0usize, idx))).is_some();
         assert!(built(0) && built(GRID_COLS as usize), "the first rows");
         assert!(!built(999) && !built(500), "rows far below the view");
     }
@@ -1235,7 +1236,7 @@ mod tests {
         let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bench-bank"), crate::icons::offline);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut run = |v: &mut BankView, s: &mut Session| {
-            let _ = ctx.run_ui(input(), |ui| {
+            let _ = crate::test_support::run_ui(&ctx, input(), |ui| {
                 let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
                 v.ui(ui, &Room::of(ui.max_rect().size()), Some(s), &mut items);
             });

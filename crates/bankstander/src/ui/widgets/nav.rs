@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     self, pos2, vec2, Color32, Frame, Id, Margin, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui,
-    WidgetInfo, WidgetType,
+    WidgetInfo, Role,
 };
 
 use crate::ui::layout::Room;
@@ -13,7 +13,7 @@ use crate::ui::theme::{self, label_style};
 use super::*;
 
 fn safe_rect_id() -> Id {
-    Id::new("widgets-safe-rect")
+    Id::unique("widgets-safe-rect")
 }
 
 /// Sets this frame's safe area: the screen less the status bar, display cutout and
@@ -27,7 +27,7 @@ pub fn set_safe_rect(ctx: &egui::Context, rect: Rect) {
 }
 
 fn bottom_chrome_id() -> Id {
-    Id::new("widgets-bottom-chrome")
+    Id::unique("widgets-bottom-chrome")
 }
 
 /// Tests: files `ui` (the content of a bottom panel: the navigation, an action bar, the
@@ -144,7 +144,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
     let mut rings = Vec::with_capacity(cells.len());
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *value == *v, name(options[i].1)));
         let resp = match keys.get(i) {
             Some(k) => shortcut_tip(resp, &name(options[i].1), k),
             None => resp,
@@ -190,7 +190,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2((g.size().x + 2.0 * theme::SPACE_M).max(min_touch()), h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *value == *v, name(options[i].1)));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -227,7 +227,7 @@ pub fn fold_button(ui: &mut Ui, text: &str, name: &str, open: bool, height: f32)
     let visual = vec2(fold_button_width(ui, text), height);
     let (rect, resp) = touch_slot(ui, visual, Sense::click());
     note_painted(ui, name, rect);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
     if ui.is_rect_visible(rect) {
         let (fill, line, ink) = if open {
@@ -285,7 +285,7 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
         let label = name(options[i].1);
         note_painted(ui, &label, r);
         note_row_slot(ui, &label, slot);
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, &label));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *value == *v, &label));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -316,7 +316,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
     let h = min_touch().max(theme::SPACE_XXL);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, title));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, title));
     if resp.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
@@ -368,7 +368,8 @@ pub fn action_bar(ui: &mut Ui, room: &Room, id: &str, add: impl FnOnce(&mut Ui))
         child.set_clip_rect(slot.expand(FOCUS_REACH));
         add(&mut child);
     } else {
-        let r = egui::Panel::bottom(Id::new(id))
+        super::note_panel(ui, id, id);
+        let r = egui::Panel::bottom(id)
             .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
             .resizable(false)
             .show(ui, |ui| {
@@ -402,7 +403,7 @@ pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, 
         let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, h));
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         let selected = *value == *v;
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, *name));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, *name));
         if resp.clicked() && !selected {
             *value = *v;
             changed = true;

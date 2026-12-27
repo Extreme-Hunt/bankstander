@@ -9,7 +9,7 @@ use osrs_formats::Prefs;
 
 pub(super) fn to_ground(h: &mut AppHarness) {
     h.run_steps(1);
-    let tab = points(h, h.get_by_label("Ground items").rect());
+    let tab = h.get_by_label("Ground items").rect();
     click(h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).screen, Screen::Ground);
@@ -61,9 +61,9 @@ fn ground_hand_check() {
     // 3. Remove the first row with its button, and another through its menu.
     let first = before[0].clone();
     assert_eq!(first, "Gold ring");
-    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    let field = h.get_by_role(Role::TextInput).rect().center();
     retype(&mut h, field, &first);
-    let remove = points(&h, h.get_all_by_label(&format!("Remove {first}")).next().unwrap().rect()).center();
+    let remove = h.get_all_by_label(&format!("Remove {first}")).next().unwrap().rect().center();
     tap(&mut h, remove, PointerButton::Primary);
     h.run_steps(2);
     assert!(!hidden(&h).contains(&first));
@@ -115,7 +115,7 @@ fn ground_add_harness(tag: &str) -> AppHarness {
 /// The add dialog's rows, top to bottom (the screen's own rows are behind it).
 fn dialog_rows(h: &AppHarness, labels: &[&str]) -> Vec<String> {
     let mut rows: Vec<(f32, String)> =
-        labels.iter().filter_map(|l| h.query_all_by_label(l).last().map(|n| (points(h, n.rect()).top(), l.to_string()))).collect();
+        labels.iter().filter_map(|l| h.query_all_by_label(l).last().map(|n| (n.rect().top(), l.to_string()))).collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.into_iter().map(|r| r.1).collect()
 }
@@ -209,7 +209,7 @@ fn search_fields_still_filter() {
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     let n = hidden(&h).len();
-    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    let field = h.get_by_role(Role::TextInput).rect().center();
     retype(&mut h, field, "gold");
     let shown = hidden(&h).iter().filter(|x| x.to_lowercase().contains("gold")).count();
     assert!(shown > 0 && shown < n);
@@ -294,7 +294,7 @@ fn sprite_harness(tag: &str, loaded: bool) -> AppHarness {
 }
 
 fn name_x(h: &AppHarness, row: usize) -> f32 {
-    h.ctx.data(|d| d.get_temp::<f32>(egui::Id::new(("ground-name-x", row)))).expect("row drawn")
+    h.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("ground-name-x", row)))).expect("row drawn")
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn remove_is_a_quiet_cross_at_one_edge() {
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    let crosses: Vec<egui::Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+    let crosses: Vec<egui::Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| n.rect()).collect();
     assert!(crosses.len() > 3, "{crosses:?}");
     for r in &crosses {
         assert_eq!(r.right(), crosses[0].right(), "one right edge: {crosses:?}");
@@ -379,7 +379,7 @@ fn remove_is_a_quiet_cross_at_one_edge() {
     h.run_steps(2);
     assert!(h.query_by_label_contains("a name to remove it").is_none(), "nor on the phone");
     // A row further down, searched for.
-    let search = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    let search = h.get_by_role(Role::TextInput).rect().center();
     retype(&mut h, search, "gold ring");
     h.run_steps(2);
     assert!(h.query_by_label("Remove Gold ring").is_some(), "named by its row");
@@ -424,7 +424,7 @@ fn a_to_z(h: &AppHarness) -> Vec<String> {
 
 /// The screen's row of `name`, if it is drawn.
 fn name_row(h: &AppHarness, name: &str) -> Option<egui::Rect> {
-    h.query_all_by_role_and_label(Role::Label, name).next().map(|n| points(h, n.rect()))
+    h.query_all_by_role_and_label(Role::Label, name).next().map(|n| n.rect())
 }
 
 /// Is a selected fill painted behind the row at `row`?
@@ -470,8 +470,8 @@ fn added_name_is_scrolled_into_view() {
         add_exactly(&mut h, "Zombie axe");
         assert_eq!(hidden(&h).len(), 97);
         let row = name_row(&h, "Zombie axe").unwrap_or_else(|| panic!("{tag}: scrolled to"));
-        let top = points(&h, h.get_all_by_role(Role::TextInput).next().unwrap().rect()).bottom();
-        let bar = points(&h, h.get_all_by_label("+ Hide items\u{2026}").next().unwrap().rect());
+        let top = h.get_all_by_role(Role::TextInput).next().unwrap().rect().bottom();
+        let bar = h.get_all_by_label("+ Hide items\u{2026}").next().unwrap().rect();
         let bottom = if bar.top() > top + row.height() { bar.top() } else { size.y };
         assert!(row.top() >= top && row.bottom() <= bottom + 0.5, "{tag}: in the list's clip {top}..{bottom}: {row:?}");
         assert!(selected_at(&h, row), "{tag}: drawn selected");
@@ -489,7 +489,7 @@ fn added_name_is_shown_past_the_search() {
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    let field = h.get_by_role(Role::TextInput).rect().center();
     retype(&mut h, field, "gold");
     tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);

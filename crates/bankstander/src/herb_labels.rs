@@ -190,7 +190,7 @@ pub fn ink(kind: HerbKind) -> Color32 {
 // ---- The settings in the UI context ----------------------------------------------
 
 fn key() -> egui::Id {
-    egui::Id::new("display-settings")
+    egui::Id::unique("display-settings")
 }
 
 /// Makes `s` the settings every item slot of this context draws with.

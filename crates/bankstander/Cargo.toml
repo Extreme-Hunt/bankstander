@@ -23,8 +23,10 @@ osrs-fonts = { path = "../osrs-fonts" }
 osrs-menus = { path = "../osrs-menus" }
 # No accesskit here: its Android adapter needs Java classes that cargo-apk can't package
 # (the desktop entry below adds it). No default_fonts: the app bundles its own (Noto Sans
-# and the symbol fonts, see ui/theme.rs), so egui's Ubuntu and Hack are not shipped.
-eframe = { version = "0.35", default-features = false, features = ["wgpu"] }
+# and the symbol fonts, see ui/theme.rs), so egui's Ubuntu and Hack are not shipped; no
+# system_fonts either (glyphs come from those fonts only). The clipboard is a feature of its
+# own (copy and paste in text fields, Settings' copy on desktop).
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "clipboard"] }
 # Window handles for the wgpu surface (eframe's default features would add this).
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -33,17 +35,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [dev-dependencies]
 # Reads the bundled fonts' character maps (the version egui's font parser uses).
-skrifa = "0.42"
+skrifa = "0.49"
 osrs-sync = { path = "../osrs-sync", features = ["testing"] }
 osrs-fonts = { path = "../osrs-fonts", features = ["testing"] }
 # Headless UI tests and wgpu-rendered screenshots (desktop only).
-egui_kittest = { version = "0.35", features = ["wgpu"] }
+egui_kittest = { version = "0.38", features = ["wgpu"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.18"
 # Remembers the sync folder (and window size) between runs on desktop.
 # AccessKit makes the accessible names of the widgets reach Narrator and NVDA.
-eframe = { version = "0.35", default-features = false, features = ["persistence", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["persistence", "accesskit"] }
 
 # Linux: both window systems, said here rather than left to accesskit_winit's defaults
 # (eframe's default features, which name them, are off; eframe's own "wayland" and
@@ -52,7 +54,7 @@ eframe = { version = "0.35", default-features = false, features = ["persistence"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.35", default-features = false, features = ["android-native-activity"] }
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.15"
 libc = "0.2"
 jni = "0.21"

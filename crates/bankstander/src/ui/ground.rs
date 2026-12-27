@@ -9,7 +9,7 @@
 //! tried on a copy of the prefs and only applied through `Session::commit` (which
 //! is the one edit path) when the file really changes.
 
-use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Ui, UiBuilder, WidgetInfo, WidgetType};
+use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Ui, UiBuilder, WidgetInfo, Role};
 use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 use osrs_sync::FileKind;
@@ -287,7 +287,7 @@ fn columns(room: &Room) -> usize {
 /// fill.
 fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_only: bool, new: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     let mut op = None;
     if let Some(0) = widgets::choose_option(&resp, || vec![MenuEntry::new("Remove", Some(name))]) {
         op = Some(Op::Remove(i));
@@ -321,7 +321,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - theme::SPACE_S, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);
     #[cfg(test)]
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("ground-name-x", i)), pos.x));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("ground-name-x", i)), pos.x));
     painter.galley(pos, g, theme::TEXT);
     if button.inner.clicked() {
         op = Some(Op::Remove(i));

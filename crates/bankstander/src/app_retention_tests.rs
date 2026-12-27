@@ -63,14 +63,14 @@ fn selected(h: &AppHarness, label: &str) -> bool {
 /// Custom's number field: the text field between "Forever" and Apply (Settings has
 /// others).
 fn keep_field(h: &AppHarness) -> Option<egui_kittest::Node<'_>> {
-    let top = points(h, h.get_by_label("Forever").rect()).top();
-    let bottom = points(h, h.get_by_label("Apply").rect()).top();
-    h.query_all_by_role(Role::TextInput).find(|n| (top..bottom).contains(&points(h, n.rect()).top()))
+    let top = h.get_by_label("Forever").rect().top();
+    let bottom = h.get_by_label("Apply").rect().top();
+    h.query_all_by_role(Role::TextInput).find(|n| (top..bottom).contains(&n.rect().top()))
 }
 
 fn set_n(h: &mut AppHarness, n: &str) {
     bring_into_view(h, "Apply");
-    let field = points(h, keep_field(h).unwrap().rect()).center();
+    let field = keep_field(h).unwrap().rect().center();
     retype(h, field, n);
     h.run_steps(2);
 }

@@ -353,7 +353,7 @@ impl AccountsScreen {
                         if changes > 0 {
                             let pill = ui.add(crate::ui::session_bar::unsaved_pill(true, changes, widgets::min_touch()).sense(egui::Sense::hover()));
                             // Not a second "• n changes" button: the bar's is the one to tap.
-                            pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
+                            pill.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
                         }
                         if !rtl {
                             editing(ui);
@@ -398,7 +398,7 @@ impl AccountsScreen {
         });
         let card = card.response;
         if found {
-            card.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, idle, format!("Open {label}")));
+            card.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, format!("Open {label}")));
         }
         if let Some(m) = picked {
             return Some(CardTap::More(m));

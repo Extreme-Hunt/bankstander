@@ -37,7 +37,7 @@ impl Harness {
             events,
             ..Default::default()
         };
-        let out = self.ctx.run_ui(raw, |ui| f(ui));
+        let out = crate::test_support::run_ui(&self.ctx, raw, |ui| f(ui));
         self.repaint_in = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
         self.shapes = out.shapes;
     }
@@ -299,12 +299,12 @@ fn touch_sequence(menu: MenuFn, hold: f64, moves: &[f32]) -> Vec<DragSeen> {
 
 /// Makes `hold` the hold the test squares of `h`'s context drag with.
 fn set_hold(h: &Harness, hold: DragHold) {
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test-hold"), hold));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("test-hold"), hold));
 }
 
 /// The hold [`set_hold`] gave (Short unless set).
 fn test_hold(ctx: &egui::Context) -> DragHold {
-    ctx.data(|d| d.get_temp(egui::Id::new("test-hold"))).unwrap_or_default()
+    ctx.data(|d| d.get_temp(egui::Id::unique("test-hold"))).unwrap_or_default()
 }
 
 /// [`touch_sequence`] with "Hold before dragging" set to `setting`.
@@ -459,7 +459,7 @@ fn hold_zero_scroll_bar_shows_and_scrolls_on_touch() {
                 }
             })
         });
-        offset.set(out.state.offset.y);
+        offset.set(out.state.clamped_offset().y);
     };
     h.run(vec![], 0.1, frame);
     let at_250 = items.borrow().clone();
@@ -838,7 +838,7 @@ fn chip_name_carries_the_state() {
 fn focus_ring_draws_only_when_focused() {
     let mut painted = [false; 2];
     for (k, focus) in [false, true].into_iter().enumerate() {
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             let r = ui.button("Go");
             if focus {
                 r.request_focus();
@@ -857,7 +857,7 @@ fn focus_ring_draws_only_when_focused() {
 #[test]
 fn focus_ring_has_a_gap() {
     let visual = Cell::new(egui::Rect::NOTHING);
-    let mut h = egui_kittest::Harness::new_ui(|ui| {
+    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(|ui| {
         let r = ui.button("Go");
         r.request_focus();
         visual.set(r.rect);
@@ -945,7 +945,7 @@ fn shortcut_keys_have_glyphs() {
     for choice in [crate::ui::theme::FontChoice::RuneScape, crate::ui::theme::FontChoice::NotoSans] {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), choice);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         let font = theme::label_style().resolve(&ctx.global_style());
         let missing: String = "Ctrl+S,1234Z\u{2318}".chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
         assert!(missing.is_empty(), "{choice:?}: no glyph for {missing:?}");
@@ -957,7 +957,7 @@ fn shortcut_keys_have_glyphs() {
 #[test]
 fn link_row_is_underlined_and_ringed() {
     for focus in [false, true] {
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             let r = link_row(ui, "Bank tags: farming");
             if focus {
                 r.request_focus();

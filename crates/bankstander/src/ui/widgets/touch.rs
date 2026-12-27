@@ -89,7 +89,7 @@ pub(crate) fn row_slots_for_test(ctx: &egui::Context) -> Vec<(String, Rect)> {
 pub(super) fn file_for_test<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &'static str, item: T) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
-        let (at, items) = d.get_temp_mut_or_default::<(u64, Vec<T>)>(Id::new(key));
+        let (at, items) = d.get_temp_mut_or_default::<(u64, Vec<T>)>(Id::unique(key));
         if *at != pass {
             *at = pass;
             items.clear();
@@ -101,7 +101,7 @@ pub(super) fn file_for_test<T: Clone + Send + Sync + 'static>(ctx: &egui::Contex
 /// Tests: what [`file_for_test`] filed under `key` in the last pass that filed any.
 #[cfg(test)]
 pub(super) fn filed_for_test<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &'static str) -> Vec<T> {
-    ctx.data(|d| d.get_temp::<(u64, Vec<T>)>(Id::new(key))).map(|(_, items)| items).unwrap_or_default()
+    ctx.data(|d| d.get_temp::<(u64, Vec<T>)>(Id::unique(key))).map(|(_, items)| items).unwrap_or_default()
 }
 
 /// The least height of a list row that is a tap target (a ground or picker row): the

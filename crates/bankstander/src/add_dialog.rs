@@ -22,7 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, Role};
 
 use crate::text_input;
 use crate::ui::{picker, theme, widgets};
@@ -149,7 +149,7 @@ impl AddDialog {
         // Replacing an open one drops it as `Drop` does.
         self.forget();
         self.open = Some(Open {
-            key: egui::Id::new(("add-dialog", salt, n)).value(),
+            key: egui::Id::unique(("add-dialog", salt, n)).value(),
             salt: salt.to_owned(),
             title: title.to_owned(),
             hint: hint.to_owned(),
@@ -257,7 +257,7 @@ impl AddDialog {
     fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool, icon: &mut Icon) -> Vec<AddEvent> {
         let Some(o) = self.open.as_mut() else { return Vec::new() };
         let mut events = Vec::new();
-        let id = egui::Id::new(("add-dialog", o.salt.as_str()));
+        let id = egui::Id::unique(("add-dialog", o.salt.as_str()));
         let modal = widgets::modal(ctx, id, true, |ui, screen| {
             let width = widgets::dialog_width(screen.width());
             ui.set_width(width);
@@ -349,7 +349,7 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
             Some(n) => format!("{}. {n}", r.label),
             None => r.label.clone(),
         };
-        WidgetInfo::selected(WidgetType::Button, true, r.ticked, name)
+        WidgetInfo::selected(Role::Button, true, r.ticked, name)
     });
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -366,7 +366,7 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
         widgets::paint_item_slot(ui, slot, hovered, false, |p, s| {
             if let Some(tex) = tex {
                 // The sprite's 36x32 box, at whole-pixel scale when it fits.
-                let at = picker::sprite_rect(s, tex.size_vec2(), ui.ctx().pixels_per_point());
+                let at = picker::sprite_rect(s, tex.resolution_vec2(), ui.ctx().pixels_per_point());
                 p.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
             } else {
                 picker::paint_letters(ui.ctx(), p, s, &r.letters());

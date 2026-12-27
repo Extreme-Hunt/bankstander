@@ -133,3 +133,12 @@ fn shot_folder_is_git_ignored() {
     assert!(out.status.success(), "not ignored: {said}");
     assert!(said.starts_with(".gitignore:"), "ignored by {said}, not the tracked root .gitignore");
 }
+
+/// One pass of `ctx` with `add` as its UI, as `Context::run_ui` runs it, for tests with no
+/// renderer: the texture changes, which no renderer applies, are dropped (egui asserts that
+/// a dropped output has none left).
+pub fn run_ui(ctx: &eframe::egui::Context, input: eframe::egui::RawInput, add: impl FnMut(&mut eframe::egui::Ui)) -> eframe::egui::FullOutput {
+    let mut out = ctx.run_ui(input, add);
+    out.textures_delta.clear();
+    out
+}

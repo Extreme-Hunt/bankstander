@@ -188,7 +188,7 @@ pub(crate) trait Native: Send {
 pub(crate) type NativeRef = Arc<Mutex<dyn Native>>;
 
 fn native_id() -> egui::Id {
-    egui::Id::new("text-input-native")
+    egui::Id::unique("text-input-native")
 }
 
 /// Uses `native` for the phone form of the fields in `ctx` (tests).
@@ -291,7 +291,7 @@ fn drop_key(key: u64) {
 }
 
 fn editing_id() -> egui::Id {
-    egui::Id::new("text-input-editing")
+    egui::Id::unique("text-input-editing")
 }
 
 fn editing(ctx: &egui::Context) -> Editing {
@@ -346,7 +346,7 @@ fn start_inline(ui: &egui::Ui, field: u64, at: InlineRects, text: &str, hint: &s
         drop_key(l.key);
     }
     e.leftovers.retain(|l| l.field != field);
-    let key = egui::Id::new(("inline", field, SESSIONS.fetch_add(1, Ordering::Relaxed))).value();
+    let key = egui::Id::unique(("inline", field, SESSIONS.fetch_add(1, Ordering::Relaxed))).value();
     requests().start(key);
     inline_keys().push((ctx.clone(), key));
     let look = FieldLook::of(ui);
@@ -477,7 +477,7 @@ fn poll_interval(now: f64, last: Option<f64>) -> Duration {
 
 /// Where the time of the last native event is kept.
 fn last_event_id() -> egui::Id {
-    egui::Id::new("text-input-last-event")
+    egui::Id::unique("text-input-last-event")
 }
 
 /// Notes that native events arrived just now.
@@ -542,7 +542,7 @@ pub fn number_field(ui: &mut egui::Ui, id_salt: &str, text: &mut String, hint: &
 /// Is field `id_salt` being typed into: focused on the desktop, or the phone's own
 /// field open over it.
 pub(crate) fn typing_in(ui: &egui::Ui, id_salt: &str, resp: &egui::Response) -> bool {
-    let field = egui::Id::new(("text-field", id_salt)).value();
+    let field = egui::Id::unique(("text-field", id_salt)).value();
     resp.has_focus() || editing(ui.ctx()).session.is_some_and(|s| s.field == field)
 }
 
@@ -557,7 +557,7 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
     // Not tied to the parent `Ui`: a field that moves (e.g. the swaps header scrolling
     // with the list once the screen is rotated) still gets its events. Each `id_salt` is
     // unique on its screen.
-    let id = egui::Id::new(("text-field", id_salt));
+    let id = egui::Id::unique(("text-field", id_salt));
     let field = id.value();
     let mut changed = phone && apply_inline(ui.ctx(), field, text, input);
     let typing = |ui: &egui::Ui| phone && editing(ui.ctx()).session.is_some_and(|s| s.field == field);
@@ -570,7 +570,7 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
             egui::RichText::new(text.as_str())
         };
         let button = if has_x {
-            egui::Button::new((label, egui::Atom::custom(id.with("clear-room"), egui::vec2(CLEAR_W, 0.0))))
+            egui::Button::new((label, egui::Atom::custom(egui::IdSalt::new("clear-room"), egui::vec2(CLEAR_W, 0.0))))
         } else {
             egui::Button::new(label)
         };
@@ -626,7 +626,7 @@ fn clear_button(ui: &mut egui::Ui, field: &egui::Response, hint: &str) -> egui::
     let r = field.rect;
     let rect = egui::Rect::from_min_max(egui::pos2(r.right() - CLEAR_W, r.top()), r.max);
     let x = ui.interact(rect, field.id.with("clear"), egui::Sense::click());
-    x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Clear {hint}")));
+    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Clear {hint}")));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if x.hovered() {
@@ -730,7 +730,7 @@ mod tests {
         let ctx = egui::Context::default();
         let delay = |t: f64, typed: bool| {
             let input = egui::RawInput { time: Some(t), ..Default::default() };
-            let out = ctx.run_ui(input, |ui| {
+            let out = crate::test_support::run_ui(&ctx, input, |ui| {
                 if typed {
                     note_events(ui.ctx());
                 }
@@ -738,7 +738,10 @@ mod tests {
             });
             out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
         };
-        let _ = delay(0.5, false); // a context's first frame asks for another at once
+        // A context's first two frames ask for another at once (the first sends the
+        // window its theme, and that command asks for one more).
+        let _ = delay(0.5, false);
+        let _ = delay(0.75, false);
         let idle = delay(1.0, false);
         let typing = delay(2.0, true);
         let later = delay(2.0 + IDLE_AFTER + 0.1, false);
@@ -759,7 +762,7 @@ mod tests {
             ..Default::default()
         };
         let mut l = None;
-        let _ = ctx.run_ui(raw, |ui| {
+        let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
             poll(ui.ctx());
             l = Some(look_of(ui.ctx(), "fonts-here"));
         });
@@ -803,7 +806,7 @@ mod tests {
                 ctx.set_pixels_per_point(ppp);
                 theme::size_text(&ctx, &rs, choice);
                 let (mut field, mut dialog, mut covered) = (None, None, None);
-                let _ = ctx.run_ui(Default::default(), |ui| {
+                let _ = crate::test_support::run_ui(&ctx, Default::default(), |ui| {
                     assert_eq!(ui.ctx().pixels_per_point(), ppp);
                     field = Some(FieldLook::of(ui));
                     dialog = Some(look_of(ui.ctx(), ""));
@@ -823,7 +826,7 @@ mod tests {
         let body = ctx.global_style().text_styles[&egui::TextStyle::Button].size;
         assert_ne!(body, theme::BODY_SIZE, "the body face snaps to another size here");
         let mut field = None;
-        let _ = ctx.run_ui(Default::default(), |ui| field = Some(FieldLook::of(ui)));
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |ui| field = Some(FieldLook::of(ui)));
         assert!((field.unwrap().text_px - body * 2.625).abs() < 1e-3);
     }
 
@@ -833,7 +836,7 @@ mod tests {
         crate::ui::theme::apply(&ctx);
         crate::ui::theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         let mut l = None;
-        let _ = ctx.run_ui(Default::default(), |ui| l = Some(FieldLook::of(ui)));
+        let _ = crate::test_support::run_ui(&ctx, Default::default(), |ui| l = Some(FieldLook::of(ui)));
         let l = l.unwrap();
         use crate::ui::theme;
         assert_eq!(l.fill, argb(theme::BG));
@@ -910,7 +913,7 @@ mod tests {
     ) -> Vec<egui::Response> {
         let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let mut out = Vec::new();
-        let _ = ctx.run_ui(raw, |ui| {
+        let _ = crate::test_support::run_ui(ctx, raw, |ui| {
             poll(ui.ctx());
             out.clear();
             for (salt, text, at) in fields.iter_mut() {
@@ -1016,7 +1019,7 @@ mod tests {
         let key = shown(&calls(&fake));
         wire(key, "2toad");
         let modal = |ui: &mut egui::Ui| {
-            egui::Modal::new(egui::Id::new("inline-modal-test-dialog")).show(ui.ctx(), |ui| ui.label("A dialog"));
+            egui::Modal::new(egui::Id::unique("inline-modal-test-dialog")).show(ui.ctx(), |ui| ui.label("A dialog"));
         };
         for _ in 0..3 {
             phone_frame_with(&ctx, &mut [(salt, &mut text, at)], vec![], modal);
@@ -1033,9 +1036,9 @@ mod tests {
         let run = |t2: &mut String, events: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
             let mut rect = Rect::NOTHING;
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 poll(ui.ctx());
-                egui::Modal::new(egui::Id::new("inline-modal-test-dialog")).show(ui.ctx(), |ui| {
+                egui::Modal::new(egui::Id::unique("inline-modal-test-dialog")).show(ui.ctx(), |ui| {
                     rect = field_in(ui, true, inside, t2, "Search names", 200.0).rect;
                 });
             });
@@ -1173,7 +1176,7 @@ mod tests {
         let frame = |text: &mut String, events| {
             let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
             let mut rect = Rect::NOTHING;
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 poll(ui.ctx());
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(250.0);
@@ -1215,7 +1218,7 @@ mod tests {
         let frame = |n: &mut String, t: &mut String, events: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
             let mut rects = (Rect::NOTHING, Rect::NOTHING);
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 poll(ui.ctx());
                 let a = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pn, vec2(300.0, 40.0))), |ui| {
                     field_with(ui, true, num, n, "5 or more", 90.0, Input::Digits(4))
@@ -1265,7 +1268,7 @@ mod tests {
     fn desktop_number(ctx: &egui::Context, text: &mut String, events: Vec<egui::Event>) -> egui::Response {
         let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let mut out = None;
-        let _ = ctx.run_ui(raw, |ui| out = Some(field_with(ui, false, "number-test-desktop", text, "5 or more", 90.0, Input::Digits(4))));
+        let _ = crate::test_support::run_ui(ctx, raw, |ui| out = Some(field_with(ui, false, "number-test-desktop", text, "5 or more", 90.0, Input::Digits(4))));
         out.unwrap()
     }
 
@@ -1298,7 +1301,7 @@ mod tests {
         let frame = |n: &mut String, events: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
             let mut out = None;
-            let _ = ctx.run_ui(raw, |ui| {
+            let _ = crate::test_support::run_ui(&ctx, raw, |ui| {
                 poll(ui.ctx());
                 let r = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(300.0, 40.0))), |ui| {
                     field_with(ui, true, salt, n, "5 or more", 90.0, Input::Digits(4))
@@ -1331,7 +1334,7 @@ mod tests {
     fn desktop_frame(ctx: &egui::Context, salt: &str, text: &mut String, events: Vec<egui::Event>) -> egui::Response {
         let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let mut out = None;
-        let _ = ctx.run_ui(raw, |ui| out = Some(field_in(ui, false, salt, text, "Search names", 300.0)));
+        let _ = crate::test_support::run_ui(ctx, raw, |ui| out = Some(field_in(ui, false, salt, text, "Search names", 300.0)));
         out.unwrap()
     }
 

@@ -1,6 +1,6 @@
 //! Dialogs: the modal, its sizes and the confirm, ask, list and danger dialogs.
 
-use eframe::egui::{self, vec2, Color32, Frame, Id, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use eframe::egui::{self, vec2, Color32, Frame, Id, Margin, Rect, Sense, Ui, WidgetInfo, Role};
 
 use crate::ui::theme::{self, label_style};
 
@@ -145,7 +145,7 @@ pub fn rows_dialog(
 /// thousands of paragraphs costs no more per frame than a screenful. `true` once closed
 /// or dismissed.
 pub fn paragraphs_dialog(ctx: &egui::Context, id: &str, title: &str, header: impl FnOnce(&mut Ui), paras: &[String], ink: Color32) -> bool {
-    let tops_id = Id::new(id).with("paragraph-tops");
+    let tops_id = Id::unique(id).with("paragraph-tops");
     let body = move |ui: &mut Ui, width: f32, max_h: f32| {
         ui.set_max_width(width);
         let top = ui.cursor().top();
@@ -238,7 +238,7 @@ pub enum Reviewed {
 /// open.
 pub fn review_dialog(ctx: &egui::Context, id: &str, title: &str, red: (&str, bool), main: (&str, bool), body: impl FnOnce(&mut Ui)) -> Option<Reviewed> {
     let mut choice = None;
-    let modal = modal(ctx, Id::new(id), false, |ui, screen| {
+    let modal = modal(ctx, Id::unique(id), false, |ui, screen| {
         let width = dialog_width(screen.width());
         ui.set_max_width(width);
         let title_h = dialog_title(ui, title, width);
@@ -328,7 +328,7 @@ fn dialog_choice_named(
     body: impl FnOnce(&mut Ui, f32, f32),
 ) -> Option<Option<usize>> {
     let mut choice = None;
-    let modal = modal(ctx, Id::new(id), false, |ui, screen| {
+    let modal = modal(ctx, Id::unique(id), false, |ui, screen| {
         let width = dialog_width(screen.width());
         ui.set_max_width(width);
         let title_h = dialog_title(ui, title, width);
@@ -361,7 +361,7 @@ fn dialog_choice_named(
             let cancel = if danger { primary_button(ui, cancel) } else { button(ui, cancel) };
             if danger {
                 // Focus Cancel on the dialog's first pass (it wasn't shown the pass before).
-                let key = Id::new(id).with("cancel-focus");
+                let key = Id::unique(id).with("cancel-focus");
                 let pass = ui.ctx().cumulative_pass_nr();
                 let last: Option<u64> = ui.data(|d| d.get_temp(key));
                 if last.is_none_or(|p| p + 1 < pass) {
@@ -429,7 +429,7 @@ pub(crate) fn modal<R>(ctx: &egui::Context, id: Id, at_top: bool, add: impl FnOn
 }
 
 fn modal_pass_id() -> Id {
-    Id::new("widgets-modal-pass")
+    Id::unique("widgets-modal-pass")
 }
 
 /// Whether a [`modal`] was shown so far this frame (egui's `top_modal_layer` is last
@@ -442,7 +442,7 @@ pub(crate) fn modal_this_frame(ctx: &egui::Context) -> bool {
 pub(crate) fn dialog_title(ui: &mut Ui, title: &str, width: f32) -> f32 {
     let g = wrapped_galley(ui, title, font(ui, label_style()), width);
     let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
     let h = g.size().y;
     ui.painter().galley(r.min, g, theme::HEADING);
     h

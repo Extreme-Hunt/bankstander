@@ -1,7 +1,7 @@
 //! Item slots: the game's inset squares, bank cells and the row icons.
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, Id, Painter, Rect, Sense, Shadow, Shape, StrokeKind, Ui, WidgetInfo, WidgetType,
+    self, pos2, vec2, Color32, Id, Painter, Rect, Sense, Shadow, Shape, StrokeKind, Ui, WidgetInfo, Role,
 };
 
 use crate::icons::Icons;
@@ -35,7 +35,7 @@ pub fn paint_slot(painter: &Painter, rect: Rect, hovered: bool, selected: bool) 
 pub fn item_slot(ui: &mut Ui, size: f32, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response {
     let side = size.max(min_touch());
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), ""));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), ""));
     paint_item_slot(ui, rect, resp.hovered(), selected, paint);
     resp
 }
@@ -119,11 +119,11 @@ impl RowIcons<'_> {
         // The letters' tooltip (the id) shows on a hold on touch, which needs a click
         // sense; without FOCUSABLE, so the slot is no button and no focus stop.
         let sense = if tex.is_some() { Sense::hover() } else { Sense::CLICK };
-        let resp = ui.interact(rect, Id::new(("row-icon", name, rect.min.y.to_bits())), sense);
+        let resp = ui.interact(rect, Id::unique(("row-icon", name, rect.min.y.to_bits())), sense);
         match tex {
             Some(tex) => {
-                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{} sprite", name.trim())));
-                let r = crate::ui::picker::sprite_rect(rect, tex.size_vec2(), ui.ctx().pixels_per_point());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("{} sprite", name.trim())));
+                let r = crate::ui::picker::sprite_rect(rect, tex.resolution_vec2(), ui.ctx().pixels_per_point());
                 ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             None => {

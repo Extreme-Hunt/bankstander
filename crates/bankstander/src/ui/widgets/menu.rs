@@ -6,7 +6,7 @@
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, pos2, vec2, Color32, Frame, Id, Margin, Popup, PopupAnchor, PopupCloseBehavior, Pos2, Rect, Response,
-    RectAlign, Sense, SetOpenCommand, Shadow, TextFormat, TextStyle, WidgetInfo, WidgetType,
+    RectAlign, Sense, SetOpenCommand, Shadow, TextFormat, TextStyle, WidgetInfo, Role,
 };
 
 use crate::ui::theme::{self, game_style, label_style};
@@ -192,8 +192,8 @@ fn released_still(resp: &Response) -> Option<Pos2> {
 }
 
 /// Shift+F10 pressed while `resp` has the focus: the keyboard's way to open its
-/// [`choose_option`] menu (consumed, so it opens one menu). egui 0.35 has no key for the
-/// keyboard's Menu key, so that key can't be read.
+/// [`choose_option`] menu (consumed, so it opens one menu). The keyboard's Menu key is not
+/// read (egui has it as `Key::Menu` since 0.38).
 pub fn menu_key(resp: &Response) -> bool {
     resp.has_focus() && resp.ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
 }
@@ -324,14 +324,14 @@ fn menu_draw(resp: &Response, place: MenuPlace, heading: Option<&str>, entries: 
         let head = wrapped_galley(ui, heading, font(ui, label_style()), text_max);
         let width = galleys.iter().map(|g| g.size().x).fold(head.size().x, f32::max) + pad * 2.0;
         let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + theme::SPACE_M), Sense::hover());
-        hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, heading));
+        hresp.widget_info(|| WidgetInfo::labeled(Role::Label, true, heading));
         ui.painter().galley(pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
         ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, edge(theme::BORDER));
         for (i, g) in galleys.into_iter().enumerate() {
             let h = min_touch().max(theme::SPACE_XXL).max(g.size().y + theme::SPACE_S);
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
-            row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
+            row.widget_info(|| WidgetInfo::labeled(Role::Button, true, rows[i].label()));
             if row.hovered() {
                 ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
             }
@@ -395,7 +395,7 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
             let max = popup_max_width(ui.ctx()).min(TOOLTIP_MAX_W) - TOOLTIP_PAD;
             let g = wrapped_galley(ui, title, font(ui, title_style.clone()), max);
             let (r, t) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());
-            t.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+            t.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
             ui.painter().galley(r.min + vec2(4.0, 1.0), g, theme::GOLD_INK);
             if !body.is_empty() {
                 let g = wrapped_galley(ui, body, font(ui, TextStyle::Body), max);

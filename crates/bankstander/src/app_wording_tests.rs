@@ -69,7 +69,7 @@ fn old_words(h: &AppHarness, scene: &str, out: &mut Vec<String>) {
 fn close_dialog(h: &mut AppHarness) {
     for b in ["Cancel", "Close", "Done"] {
         if let Some(n) = h.query_all_by_role_and_label(Role::Button, b).last() {
-            let at = points(h, n.rect()).center();
+            let at = n.rect().center();
             click(h, at, PointerButton::Primary);
             h.run_steps(3);
             return;

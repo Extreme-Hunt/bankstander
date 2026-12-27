@@ -449,9 +449,9 @@ mod tests {
             assert_eq!(id, 5341);
             Ok(png_of(3, 2))
         };
-        assert_eq!(load_or_fetch(&dir, 5341, fetch, now()).unwrap().size, [3, 2]);
+        assert_eq!(load_or_fetch(&dir, 5341, fetch, now()).unwrap().resolution(), [3, 2]);
         assert_eq!(std::fs::read(dir.join("item-icons").join("5341.png")).unwrap(), png_of(3, 2));
-        assert_eq!(load_or_fetch(&dir, 5341, fetch, now()).unwrap().size, [3, 2]);
+        assert_eq!(load_or_fetch(&dir, 5341, fetch, now()).unwrap().resolution(), [3, 2]);
         assert_eq!(calls.get(), 1);
         // No temp files left behind.
         assert_eq!(std::fs::read_dir(dir.join("item-icons")).unwrap().count(), 1);
@@ -489,7 +489,7 @@ mod tests {
         // A bad file in the cache: deleted and fetched again.
         write_atomic(&cache_path(&dir, 4151), b"<html>").unwrap();
         let img = load_or_fetch(&dir, 4151, |_| Ok(png_of(36, 32)), now()).unwrap();
-        assert_eq!(img.size, [36, 32]);
+        assert_eq!(img.resolution(), [36, 32]);
         assert_eq!(std::fs::read(cache_path(&dir, 4151)).unwrap(), png_of(36, 32));
         assert_eq!(calls.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(calls.get(), 1, "not asked again within the week");
         // A week on, RuneLite is asked again; now it has one.
         let img = load_or_fetch(&dir, 1004, |_| Ok(png_of(2, 2)), now() + 8 * day).unwrap();
-        assert_eq!(img.size, [2, 2]);
+        assert_eq!(img.resolution(), [2, 2]);
         assert!(!none_path(&dir, 1004).exists(), "the mark goes once there is an icon");
         // An old mark (by its time on disk) is asked again too.
         assert!(load_or_fetch(&dir, 1005, none, now()).is_err());
@@ -568,7 +568,7 @@ mod tests {
         let ids = [1, 2, 3, 4, 5, 6];
         let db = ItemDb::from_items(ids.iter().map(|&id| osrs_items::Item { id, name: format!("Item {id}"), variant: false }).collect());
         let next_frame = || {
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         };
         let ask = |icons: &mut Icons, id| assert!(icons.texture(&ctx, &db, id).is_none());
         ask(&mut icons, 1); // the worker takes it and waits at the gate
@@ -710,14 +710,14 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let img = decode(&png).unwrap();
-        assert_eq!(img.size, [3, 2]);
+        assert_eq!(img.resolution(), [3, 2]);
         assert!(decode(b"nope").is_err());
     }
 
     /// Icons are 36×32: a PNG over 64 a side is refused, and never cached.
     #[test]
     fn an_oversized_png_is_no_icon() {
-        assert_eq!(decode(&png_of(64, 64)).unwrap().size, [64, 64]);
+        assert_eq!(decode(&png_of(64, 64)).unwrap().resolution(), [64, 64]);
         for (w, h) in [(65, 1), (1, 65), (4000, 4000)] {
             let e = decode(&png_of(w, h)).unwrap_err();
             assert!(e.contains("too big"), "{w}×{h}: {e}");
