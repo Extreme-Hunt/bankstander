@@ -2189,13 +2189,16 @@ fn copy_reloads_the_sources_clean_open_copy() {
     assert!(session_clean(&h));
 }
 
-/// A copy rewriting the source's open copy keeps its unsaved edits and says so; Discard
-/// then shows the new files (it reads them again).
+/// A copy rewriting the source's open copy ("Copy without them") keeps its unsaved edits
+/// and says so; Discard then shows the new files (it reads them again).
 #[test]
 fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
     let (mut h, fs, l) = dirty_main_copy("acct-copy-dirty-source");
     changed_in_game(&fs, &l);
-    copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
+    open_copy(&mut h, "Test Main · Personal");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    press_last(&mut h, "Copy without them");
+    wait_idle(&mut h);
     assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
     let note = "Test Main · Personal: open with unsaved changes, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
     assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
@@ -2203,6 +2206,29 @@ fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
     wait_idle(&mut h);
     assert!(hides(&h, "From game") && !hides(&h, "Unsaved test"), "read again: {:?}", hidden(&h));
     assert!(session_clean(&h));
+}
+
+/// The source's own copy in `current/` open (Open folder…) with unsaved edits: the confirm
+/// names them, as it does its game folder's, and offers Save and copy, which saves them
+/// into the copy first (backed up when the copy's refresh brings it in line), then copies
+/// the game's files.
+#[test]
+fn copy_from_an_account_whose_copy_is_open_with_edits_offers_save_and_copy() {
+    let (mut h, fs, l) = dirty_main_copy("acct-copy-from-open-copy");
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let game = main_game(&fs, &l);
+    open_copy(&mut h, "Test Main · Personal");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
+    assert!(shown(&h, UNSAVED), "the open copy's unsaved edits are named");
+    assert!(h.query_by_label("Copy without them").is_some());
+    press_last(&mut h, "Save and copy");
+    wait_idle(&mut h);
+    assert!(session_clean(&h), "saved");
+    let backups = backup_files(&fs, &l, &main);
+    assert!(backups.iter().any(|b| b.contains("/preferences2") && hides_unsaved(&fs.get(b).unwrap())), "saved into the copy first: {backups:#?}");
+    assert_eq!(main_game(&fs, &l), game, "the game folder is not written");
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), pushed_prefs(&game, &alt, "Test Alt"), "the game's files copied");
 }
 
 /// A copy into the open account's game folder reads it again when it has no unsaved edits.

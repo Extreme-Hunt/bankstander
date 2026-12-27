@@ -581,10 +581,12 @@ impl Controller {
             .collect();
         lines.extend(self.unchecked_lines(found));
         let kinds = d.kinds();
-        // Only edits in the files copied matter: of the source's game folder, or, copied
-        // from its copy, of that copy open as a folder (Task 8 Minor 3).
+        // Only edits in the files copied matter: of the source's game folder, or of its
+        // copy open as a folder (Task 8 Minor 3). Copied from that copy, saving them first
+        // includes them; copied from the game folder, the copy's refresh rewrites that
+        // copy, so saving them first keeps them in a backup rather than under a reload.
         let of_source = |w: &Workspace| {
-            Self::is_game_of(w, &d.from) || (d.from_copy.is_some() && matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from)))
+            Self::is_game_of(w, &d.from) || matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from))
         };
         let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && of_source(w));
         // Named by area: those of the files copied.
