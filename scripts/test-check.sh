@@ -4,7 +4,7 @@
 #
 #   bash scripts/test-check.sh
 set -euo pipefail
-unset OSRS_TEST_SHELLS
+unset OSRS_TEST_SHELLS STUB_OPENSSL
 cd "$(dirname "$0")/.."
 
 stubs=$(mktemp -d)
@@ -12,17 +12,21 @@ trap 'rm -rf "$stubs"' EXIT
 log="$stubs/cargo.log"
 
 # The tools check.sh uses, from this PATH, each through a wrapper in $stubs/bin; sh only
-# in $stubs/sh (the PATH has it or not).
-mkdir -p "$stubs/bin" "$stubs/sh"
+# in $stubs/sh and openssl only in $stubs/ssl (the PATH has each or not).
+mkdir -p "$stubs/bin" "$stubs/sh" "$stubs/ssl"
 for t in dirname grep sed; do
     printf '#!/bin/bash\nexec %q "$@"\n' "$(command -v "$t")" > "$stubs/bin/$t"
 done
 printf '#!/bin/bash\nexec %q "$@"\n' "$(command -v sh)" > "$stubs/sh/sh"
 printf '#!/bin/bash\necho "$*" >> %q\n' "$log" > "$stubs/bin/cargo"
+# A script check.sh runs with `bash` is only noted.
+printf '#!/bin/bash\necho "bash $*" >> %q\n' "$log" > "$stubs/bin/bash"
+# openssl version: what STUB_OPENSSL names, else a 3.
+printf '#!/bin/bash\necho "${STUB_OPENSSL:-OpenSSL 3.0.13 30 Jan 2024}"\n' > "$stubs/ssl/openssl"
 printf '#!/bin/bash\nexit 0\n' > "$stubs/bin/cargo-deny"
 # git diff --cached --name-only: what STAGED names.
 printf '#!/bin/bash\nprintf "%%s" "${STAGED:-}"\n' > "$stubs/bin/git"
-chmod +x "$stubs"/bin/* "$stubs"/sh/*
+chmod +x "$stubs"/bin/* "$stubs"/sh/* "$stubs"/ssl/*
 
 failed=0
 # check <name> <expected exit> <PATH> <STAGED> <check.sh args...>: runs check.sh, keeps
@@ -45,12 +49,30 @@ expect() { # expect <name> <yes|no> <text> <in>
     [ "$hit" = "$2" ] || { echo "FAIL $1: \"$3\" $( [ "$2" = yes ] && echo missing || echo present )"$'\n'"$4" >&2; failed=1; }
 }
 sh_run="test -p osrs-sync -- --ignored sh_"
-with_sh="$stubs/bin:$stubs/sh"
-no_sh="$stubs/bin"
+with_sh="$stubs/bin:$stubs/sh:$stubs/ssl"
+no_sh="$stubs/bin:$stubs/ssl"
+no_ssl="$stubs/bin:$stubs/sh"
+sign_run="bash scripts/test-sign-update.sh"
 
 check "strict" 0 "$with_sh" ""  --strict
 expect "strict runs the root-script tests" yes "$sh_run" "$ran"
 expect "strict all passed" yes "All checks passed." "$out"
+expect "strict runs the signing tests" yes "$sign_run" "$ran"
+expect "strict names the signing tests" yes "==> scripts/test-sign-update.sh" "$out"
+
+check "strict, no openssl" 1 "$no_ssl" "" --strict
+expect "strict, no openssl: not run" no "$sign_run" "$ran"
+expect "strict, no openssl: named" yes "FAILED (--strict): skipped update signing tests" "$out"
+
+STUB_OPENSSL="OpenSSL 1.1.1w  11 Sep 2023" check "strict, old openssl" 1 "$with_sh" "" --strict
+expect "strict, old openssl: not run" no "$sign_run" "$ran"
+expect "strict, old openssl: named" yes "FAILED (--strict): skipped update signing tests" "$out"
+
+check "default, no openssl" 0 "$no_ssl" ""
+expect "default, no openssl: named" yes "Checks passed (skipped: update signing tests, root-script tests)" "$out"
+
+check "quick, no openssl" 0 "$no_ssl" "" --quick
+expect "quick, no openssl: named" yes "not run: update signing tests, root-script tests, cargo deny, cargo apk check" "$out"
 
 check "strict, no sh" 1 "$no_sh" "" --strict
 expect "strict, no sh: not run" no "$sh_run" "$ran"
@@ -69,6 +91,7 @@ expect "full: run" yes "$sh_run" "$ran"
 
 check "quick, nothing staged" 0 "$with_sh" "" --quick
 expect "quick, nothing staged: not run" no "$sh_run" "$ran"
+expect "quick runs the signing tests" yes "$sign_run" "$ran"
 expect "quick, nothing staged: named" yes "not run: root-script tests, cargo deny, cargo apk check" "$out"
 
 check "quick, rootshell.rs staged" 0 "$with_sh" "crates/osrs-sync/src/rootshell.rs" --quick

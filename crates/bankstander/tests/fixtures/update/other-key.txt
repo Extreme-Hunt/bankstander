@@ -1,0 +1,2 @@
+I+MtBJNDBfCnAnxBC67okRb8HqAGHqS6otzxE6ELuLglVUG7duDeDlkZhcwElGsuqcsnOao5qVrFCShMMALfAg==
+{"version":"1.2.3","files":[{"name":"bankstander-1.2.3-android-arm64.apk","size":4,"sha256":"eb38e8b5a96b6e83fe9cb1a84113fee8bce4171088378628672105554ce86565"},{"name":"bankstander-1.2.3-windows-x64.msi","size":4,"sha256":"8b25505cb8d6a75a790f7aee75930a62dc03dfabdab4d43acc40468485509f4b"}]}

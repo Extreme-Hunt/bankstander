@@ -166,11 +166,12 @@ game folder, choose it under Settings › Game folder.
 tests on Windows, with the GNU host, and on macOS, for every push to `main` and every pull
 request). It runs its own
 test first (`scripts/test-check.sh`: which steps run and what the summary says, with a
-stand-in cargo), then clippy (warnings are errors), the tests, the root-script tests (with
+stand-in cargo), the update signing scripts' test (`scripts/test-sign-update.sh`, with
+throwaway keys; needs OpenSSL 3), then clippy (warnings are errors), the tests, the root-script tests (with
 `--strict` or `--full`, or when the staged change touches `rootfs.rs` or `rootshell.rs`;
 they need a POSIX sh, `sh` or `dash`, which Git Bash has), `cargo deny check` and
 `cargo apk check` (the Android env comes from `scripts/android-env.sh`, see "Build"). A
-check it can't run (no POSIX sh, cargo-deny not installed, no NDK) or doesn't run (the
+check it can't run (no OpenSSL 3, no POSIX sh, cargo-deny not installed, no NDK) or doesn't run (the
 root-script tests with nothing of theirs staged) is skipped and named in the summary at
 the end ("Checks passed (skipped: …)"); only "All checks passed." means every check ran.
 

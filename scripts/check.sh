@@ -2,12 +2,13 @@
 # The checks: run them before committing, or let the pre-commit hook do it
 # (scripts/install-hooks.sh). CI (.github/workflows/ci.yml) runs --strict on Linux.
 #
-#   the scripts' own tests (test-check.sh, test-android-env.sh) -> clippy (warnings are errors) -> tests
+#   the scripts' own tests (test-check.sh, test-android-env.sh, test-sign-update.sh; the last
+#   needs OpenSSL 3) -> clippy (warnings are errors) -> tests
 #   -> the root-script tests (with --strict or --full, or when the staged change touches
 #   rootfs.rs or rootshell.rs; they need a POSIX sh) -> cargo deny -> cargo apk check
 #
 #   --strict   the root-script tests always run, and a skipped check (no POSIX sh,
-#              cargo-deny not installed, no Android NDK) fails the run. Required before
+#              cargo-deny not installed, no Android NDK, no OpenSSL 3) fails the run. Required before
 #              each fast-forward of main and each APK build.
 #   --quick    no cargo deny or cargo apk check (the pre-commit hook); never says all passed
 #   --full     the root-script tests always run (about 3 minutes)
@@ -43,6 +44,14 @@ if [ -z "${OSRS_CHECK_SELFTEST:-}" ]; then
     bash scripts/test-check.sh
     step "scripts/test-android-env.sh"
     bash scripts/test-android-env.sh
+fi
+# Ed25519 with pkeyutl -rawin came with OpenSSL 3.
+ssl=$(openssl version 2>/dev/null || true)
+if [[ "$ssl" =~ ^OpenSSL\ ([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge 3 ]; then
+    step "scripts/test-sign-update.sh"
+    bash scripts/test-sign-update.sh
+else
+    skip "update signing tests" "openssl is missing or older than 3"
 fi
 
 step "cargo clippy --workspace --all-targets -- -D warnings"

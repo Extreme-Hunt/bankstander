@@ -1,0 +1,1 @@
+Signed update lists for the verifier's tests, made with `bash scripts/test-sign-update.sh --fixture crates/bankstander/tests/fixtures/update` and throwaway keys (no private key is kept): `pub.raw` signed `good.txt` (1.2.3) and `other-version.txt` (1.2.4); `other-key.txt` (1.2.3) is another key's.

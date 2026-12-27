@@ -6,6 +6,9 @@
 # Scripts run by bash: a CRLF checkout (core.autocrlf=true) breaks them ("set: pipefail\r")
 *.sh text eol=lf
 scripts/hooks/* text eol=lf
+# The update keys are raw bytes: a CRLF conversion would break them
+*.pub -text
+*.raw -text
 # Never convert game files; swap lists are plain text, so still diff them
 *.dat -text
 entryswaps*.dat diff
