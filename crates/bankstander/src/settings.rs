@@ -135,11 +135,14 @@ pub(crate) struct DisplaySettings {
     /// The first start's offer to build the fonts and menus was answered (Build or Not
     /// now): it is never made again.
     pub build_offered: bool,
+    /// "Tell me when there is a new version": the daily check runs and the banner shows
+    /// (on by default). Off, nothing is sent but when asked.
+    pub update_notify: bool,
 }
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false }
+        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false, update_notify: true }
     }
 }
 
@@ -152,7 +155,7 @@ fn key(name: &str) -> String {
 }
 
 /// The Display settings' keys (after [`DEVICE`]).
-const DISPLAY_KEYS: [&str; 10] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered"];
+const DISPLAY_KEYS: [&str; 11] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered", "update_notify"];
 
 impl DisplaySettings {
     /// This device's Display settings in `d`: a missing key, or one with a bad value, is
@@ -203,6 +206,7 @@ impl DisplaySettings {
                 _ => {}
             },
             "build_offered" => flag(&mut self.build_offered),
+            "update_notify" => flag(&mut self.update_notify),
             "ui_scale" => self.ui_scale = v.parse::<u16>().ok().filter(|p| UI_SCALES.contains(p)),
             _ => {}
         }
@@ -230,6 +234,7 @@ impl DisplaySettings {
             self.ui_scale.map(|p| p.to_string()).unwrap_or_default(),
             font.to_string(),
             self.build_offered.to_string(),
+            self.update_notify.to_string(),
         ];
         DISPLAY_KEYS.iter().zip(values).map(|(name, v)| (key(name), if v.is_empty() { Vec::new() } else { vec![v] })).collect()
     }
@@ -912,6 +917,28 @@ mod tests {
         assert_eq!(DisplaySettings::from_doc(&Doc::parse(&format!("{other}seeds=false\n"))), DisplaySettings::default());
     }
 
+    /// "Tell me when there is a new version" is on until this device's key says false; a
+    /// bad value is the default; it is saved and read back as any Display setting.
+    #[test]
+    fn update_notify_defaults_on_and_reads_off() {
+        assert!(DisplaySettings::default().update_notify);
+        assert!(DisplaySettings::from_doc(&Doc::default()).update_notify);
+        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}update_notify=false\n"))).update_notify);
+        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}update_notify=maybe\n"))).update_notify);
+        let other = if DEVICE == "pc." { "phone." } else { "pc." };
+        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{other}update_notify=false\n"))).update_notify, "the other device's");
+        let on = DisplaySettings::default();
+        let off = DisplaySettings { update_notify: false, ..on };
+        assert_eq!(off.changes_from(&on), vec![(format!("{DEVICE}update_notify"), vec!["false".to_string()])]);
+        // In the phone's start-up copy, as the other Display settings.
+        let mut d = Doc::default();
+        for (k, v) in off.edits() {
+            d.set(&k, &v);
+        }
+        assert_eq!(start_copy(&d).get(&format!("{DEVICE}update_notify")), Some("false"));
+        assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), off);
+    }
+
     /// Every setting reads back as saved; earlier builds' words and a hold past the range
     /// still read; Interface size is saved only once picked.
     #[test]
@@ -919,7 +946,7 @@ mod tests {
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (i, (bank_drag_hold, swaps_drag_hold)) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))).enumerate() {
             let font = if i % 2 == 0 { FontChoice::NotoSans } else { FontChoice::RuneScape };
-            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % (UI_SCALES.len() + 1)).copied(), font, build_offered: bank_drag_hold.ms() == 0 };
+            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % (UI_SCALES.len() + 1)).copied(), font, build_offered: bank_drag_hold.ms() == 0, update_notify: i % 3 == 0 };
             let mut d = Doc::default();
             for (k, v) in s.edits() {
                 d.set(&k, &v);

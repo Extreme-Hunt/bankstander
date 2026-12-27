@@ -19,6 +19,7 @@ pub(crate) enum NetError {
     /// An answer with this HTTP status, not 2xx (a redirect not followed is one too).
     Status(u16),
     /// The body is larger than the cap: its Content-Length, or what was read past the cap.
+    #[allow(dead_code)] // the size is read by phase 2's downloads (docs/plans/2026-12-27-updater.md)
     TooBig(u64),
     /// Writing the body where it goes failed.
     Write(std::io::Error),
@@ -27,6 +28,12 @@ pub(crate) enum NetError {
 pub(crate) trait Web: Send + Sync {
     /// The body of `url` into `to`, at most `cap` bytes; `progress(bytes so far)`. Redirects only if `follow`.
     fn get(&self, url: &str, cap: u64, follow: bool, to: &mut dyn Write, progress: &dyn Fn(u64)) -> Result<u64, NetError>;
+
+    /// No network at all ([`Offline`]): nothing is asked by itself, so an app without
+    /// one (every UI test) starts no check and asks for no repaint.
+    fn is_offline(&self) -> bool {
+        false
+    }
 }
 
 /// The real client: https only, 15 s to connect, 30 s per read, rustls with *ring* (as
@@ -118,6 +125,10 @@ pub(crate) struct Offline;
 impl Web for Offline {
     fn get(&self, _: &str, _: u64, _: bool, _: &mut dyn Write, _: &dyn Fn(u64)) -> Result<u64, NetError> {
         Err(NetError::Offline("no network in this build".into()))
+    }
+
+    fn is_offline(&self) -> bool {
+        true
     }
 }
 

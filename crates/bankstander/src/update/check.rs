@@ -10,6 +10,7 @@ use super::version::Version;
 /// GitHub's answer about the newest release (drafts and pre-releases are never it).
 pub(crate) const LATEST_URL: &str = "https://api.github.com/repos/Extreme-Hunt/bankstander/releases/latest";
 /// The page Download opens: always this one, never a URL from an answer.
+#[allow(dead_code)] // Download (task 1.8 of the updater plan)
 pub(crate) const RELEASE_PAGE: &str = "https://github.com/Extreme-Hunt/bankstander/releases/latest";
 /// The most of [`LATEST_URL`]'s answer that is read (it is a few KiB).
 pub(crate) const MAX_LATEST: u64 = 1 << 20;
@@ -29,6 +30,28 @@ pub(crate) enum CheckError {
     Refused(u16),
     /// An answer, but not one naming a release `vX.Y.Z`.
     Answer(String),
+}
+
+impl CheckError {
+    /// Why, for Settings ("Couldn't check: …"): the kind of failure only, never the
+    /// underlying error's text (a network error may name the URL).
+    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
+    pub(crate) fn reason(&self) -> &'static str {
+        match self {
+            CheckError::Offline(_) => "offline",
+            CheckError::Refused(_) => "GitHub refused for now; trying again in an hour",
+            CheckError::Answer(_) => "GitHub's answer had no version",
+        }
+    }
+
+    /// Why, for the log: the kind of failure and GitHub's status, nothing else.
+    pub(crate) fn for_log(&self) -> String {
+        match self {
+            CheckError::Offline(_) => "offline".into(),
+            CheckError::Refused(code) => format!("GitHub refused ({code})"),
+            CheckError::Answer(_) => "no version in the answer".into(),
+        }
+    }
 }
 
 /// The version in GitHub's answer about the newest release: its `tag_name`, exactly
@@ -147,6 +170,25 @@ mod tests {
             b"\xff\xfe",
         ] {
             assert!(matches!(parse_latest(bad), Err(CheckError::Answer(_))), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// What Settings and the log say of a failure is the kind of failure, never the
+    /// underlying error's text, which may hold a URL.
+    #[test]
+    fn a_url_in_the_error_never_shows() {
+        let offline = CheckError::Offline(format!("io: Connection refused for {LATEST_URL}?x=1 at C:\\Users\\me"));
+        assert_eq!(offline.reason(), "offline");
+        assert_eq!(offline.for_log(), "offline");
+        assert_eq!(CheckError::Refused(403).reason(), "GitHub refused for now; trying again in an hour");
+        assert_eq!(CheckError::Refused(403).for_log(), "GitHub refused (403)");
+        let answer = CheckError::Answer(format!("see {RELEASE_PAGE}"));
+        assert_eq!(answer.reason(), "GitHub's answer had no version");
+        assert_eq!(answer.for_log(), "no version in the answer");
+        for e in [offline, CheckError::Refused(429), answer] {
+            for text in [e.reason().to_string(), e.for_log()] {
+                assert!(!text.contains("http") && !text.contains("github.com") && !text.contains("Users"), "{text}");
+            }
         }
     }
 

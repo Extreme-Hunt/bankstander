@@ -29,6 +29,7 @@ use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastK
 use crate::ui::accounts::AccountsScreen;
 use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen, SettingsSection};
 use crate::ui::{theme, widgets};
+use crate::update::{self, Updates};
 
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
@@ -335,6 +336,8 @@ pub struct App {
     /// Whether the window had the focus last frame (`None` before the first frame): it
     /// getting it back means the app came back to the foreground.
     focused: Option<bool>,
+    /// The daily check for a newer version.
+    update: Updates,
 }
 
 impl App {
@@ -342,6 +345,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(|d| osrs_sync::sync_root_for(Path::new(&d)));
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
+        // Only the real app goes online; every test has `styled`'s Offline.
+        app.update = Updates::new(update::dir_for(&app.cache_dir), Arc::new(update::net::HttpWeb::new()));
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         app.rebuild_old_fonts(&cc.egui_ctx);
@@ -396,6 +401,7 @@ impl App {
             undo_due: None,
             sheet: false,
             focused: None,
+            update: Updates::new(update::dir_for(&cache_dir), Arc::new(update::net::Offline)),
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
             #[cfg(not(target_os = "android"))]
@@ -673,6 +679,12 @@ impl App {
         let out = self.ctl.poll(&mut self.ws);
         self.apply(ctx, out);
         self.undo_when_idle();
+        // Automatic checks only once the settings are read (the phone reads them after
+        // root) and while "Tell me when there is a new version" is on.
+        let auto = self.display.settings.update_notify && self.ctl.settings_known();
+        if let Some(wait) = self.update.tick(&Repaint::of(ctx), auto, std::time::SystemTime::now()) {
+            ctx.request_repaint_after(wait);
+        }
         let r = match self.items.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
             Some(Err(TryRecvError::Disconnected)) => Some(Err("loading stopped without a result".to_string())),
