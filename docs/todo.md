@@ -17,8 +17,10 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 - [x] T6 Linux and macOS desktop support (built and checked on Windows only)
 - [x] T7 Verification, docs and DX (the menus check weekly; perf budgets; the gate runs
   the root-script tests under `--strict`; `.gitattributes`; `dist/` APKs; cargo-apk pinned)
-- [ ] T8 Copy settings from a phone copy on the desktop (user-approved)
-- [ ] Final whole-branch review, and its small findings
+- [x] T8 Copy settings from a phone copy on the desktop (user-approved): 5c8b9de, a114626,
+  21c905f; README "Copy your phone's settings to the PC"
+- [x] Final whole-branch review, and its small findings (I-1 898f072, I-2/M-1/M-2 66fe6d6,
+  M-4 21c905f, M-6 8028304)
 
 ## Review round 2 fixes (2026-12-17)
 
