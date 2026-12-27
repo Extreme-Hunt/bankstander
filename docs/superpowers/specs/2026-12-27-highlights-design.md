@@ -64,7 +64,7 @@ change sheet and the unsaved-changes guard.
    backups and their sets, restore, the sync record, Copy settings, Push/Pull/status, jobs,
    drafts, the editor session, versions, change detection) works on sets.
 3. **Highlights travel** like the other kinds: backed up before every write, pushed and
-   pulled, offered by Copy settings (a tick "Highlights"), restored from Backups, compared in
+   pulled, offered by Copy settings (a tick "NPC Highlights"), restored from Backups, compared in
    the status and the conflict checks.
 4. **Highlights are shown**: per account, tagged NPCs (by name, with their menu options), tile
    markers (a list by place, named by the game's own world-map labels; one marker on a map,
@@ -160,6 +160,41 @@ The user chose **B**.
   continuous (panning past a region's edge loads the next region's image) and zooms. Offline, or for a region with no image, a
   plain grid with the markers. The request names only the region and floor, and goes in
   the manual's "What the app sends over the network".
+
+- The screen and its Copy tick are called **NPC Highlights** (the user, 2026-12-28): a
+  sixth screen beside Ground items, with two underline tabs (as Swaps has), "Tagged NPCs" and
+  "Tile markers". Highlighted ground items stay on Ground items (a second list there, beside
+  Hidden), and the screen says so in one muted line.
+
+## The screens (from the UI review, 2026-12-28; all applied by the user's choice)
+
+Mockups: the canvas "Bankstander highlights mockups" (nine phone screens and a desktop note).
+
+- Rows follow the app's lists: the name with a muted second line (a tag's menu options; a
+  marker's floor), ✕ and the hold menu's Remove on every row, also tile markers (removing
+  never needs the map). No "NPC" badge or heading: every tag is an NPC.
+- Tag all… is the app's add picker (`AddDialog`, native on the phone): tapping a name tags
+  it, ✓ marks the ones tagged, Done closes. Its rows carry the menu options on the second line.
+- The map opens zoomed in so a tile is at least about 16 px (a finger is 7–8 tiles of a
+  whole region). A tap on the map only picks a tile (outlined, its position in the bar); the
+  bar's button commits it ("Mark 3095, 3241", "Move to 2936, 3284"). Nothing is removed by
+  tapping the map.
+- Move has its own state: the old tile faded, "Tap the tile it should go to", Cancel and the
+  commit button in the bar; Back and Escape cancel the move before leaving the screen. After
+  it, the title shows the new position and place.
+- Mark a tile stays open to mark several in a row and closes with Done (not Cancel).
+- The shared back button (`widgets::back_button`), the app's type scale (nothing under 12 px),
+  one floor name everywhere ("Ground", "Floor 1"…), floor counts saying their scope
+  ("2 here": in the place shown), no region numbers shown to players.
+- States: nothing tagged or marked yet (with what the add button does); no match (the
+  search box keeps its text); the game menus not built (names and labels missing, "Build
+  them in Settings"; markers by position until then, never regrouped later); map pictures
+  unavailable (offline, or a region without one) as a strip over the grid; "Loading map…"
+  while a picture is fetched.
+- Desktop: at wide windows the marker list and the map side by side (as Bank and its
+  inspector); picking a row centres the map; the wheel zooms, drag pans, the hovered tile's
+  position shows, Escape cancels a move. The build checks the six-tab nav at 360 dp with
+  large text and the desktop's one-row top bar (Ctrl+5, `Screen::edits()`).
 
 ## Builder's calls (mine, to be checked)
 
