@@ -16,6 +16,8 @@ fail() { echo "error: $*" >&2; exit 1; }
 [ -n "${UPDATE_KEY:-}" ] && [ -n "${UPDATE_KEY_PASSWORD:-}" ] ||
     fail "UPDATE_KEY or UPDATE_KEY_PASSWORD is empty"
 version="$1"
+# The name of the list and its text are made from it: X.Y.Z, as the app reads versions.
+[[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]] || fail "$version isn't a version X.Y.Z"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 public="${UPDATE_PUBLIC_KEY:-$repo/crates/bankstander/assets/keys/update-ed25519.pub}"
 [ -f "$public" ] && [ "$(wc -c < "$public" | tr -d ' ')" = 32 ] ||
@@ -23,22 +25,25 @@ public="${UPDATE_PUBLIC_KEY:-$repo/crates/bankstander/assets/keys/update-ed25519
 public="$(cd "$(dirname "$public")" && pwd)/$(basename "$public")"
 
 umask 077
-work="$(mktemp -d)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/sign-update.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 cd "$2"
 signed="bankstander-$version-update.txt"
 rm -f "$signed"
 
 entries=()
+shopt -s nullglob dotglob   # hidden files too: nothing in the folder is passed over unsaid
 for file in *; do
     [ "$file" != SHA256SUMS.txt ] || continue
+    [ -f "$file" ] || fail "$file isn't a file of $version"
     [[ "$file" =~ ^bankstander-"$version"-[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)+$ ]] ||
         fail "$file isn't a file of $version"
-    size=$(stat -c %s "$file")
-    hash=$(sha256sum < "$file" | cut -d' ' -f1)
+    # Not stat -c or sha256sum: macOS has neither.
+    size=$(wc -c < "$file" | tr -d ' ')
+    hash=$(openssl dgst -sha256 -r < "$file" | cut -d' ' -f1)
     entries+=("{\"name\":\"$file\",\"size\":$size,\"sha256\":\"$hash\"}")
 done
-[ ${#entries[@]} -gt 0 ] || fail "no file of $version to sign"
+[ ${#entries[@]} -gt 0 ] || fail "there is no file of $version to sign in $2"
 (IFS=,; printf '{"version":"%s","files":[%s]}' "$version" "${entries[*]}") > "$work/list"
 
 export UPDATE_KEY_PASSWORD

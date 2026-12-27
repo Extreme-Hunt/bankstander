@@ -30,11 +30,15 @@ pub(crate) trait Web: Send + Sync {
 }
 
 /// The real client: https only, 15 s to connect, 30 s per read, rustls with *ring* (as
-/// osrs-items). `agent` follows redirects, `plain` follows none.
+/// osrs-items). `agent` follows redirects (downloads); `plain` follows none (the check) and
+/// gives up after [`CHECK_TIMEOUT`] in all, so that an answer trickling in can't hold it.
 pub(crate) struct HttpWeb {
     agent: ureq::Agent,
     plain: ureq::Agent,
 }
+
+/// The most one check takes, from the name's lookup to the answer's last byte.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl HttpWeb {
     pub(crate) fn new() -> HttpWeb {
@@ -48,7 +52,7 @@ impl HttpWeb {
     }
 
     fn with(https_only: bool) -> HttpWeb {
-        HttpWeb { agent: agent(https_only, true), plain: agent(https_only, false) }
+        HttpWeb { agent: agent(https_only, true, None), plain: agent(https_only, false, Some(CHECK_TIMEOUT)) }
     }
 }
 
@@ -84,10 +88,12 @@ impl Web for HttpWeb {
 }
 
 /// A client as osrs-items' (https only but in tests, its timeouts, rustls with *ring*), that
-/// follows redirects or not, and hands every status back rather than as an error.
-fn agent(https_only: bool, follow: bool) -> ureq::Agent {
+/// follows redirects or not, gives a whole request at most `overall`, and hands every status
+/// back rather than as an error.
+fn agent(https_only: bool, follow: bool, overall: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(https_only)
+        .timeout_global(overall)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(USER_AGENT)
@@ -223,6 +229,17 @@ mod tests {
             }
         }
         assert_eq!(agent.as_deref(), Some(USER_AGENT));
+    }
+
+    /// The check gives up after a minute however slowly the bytes come; a download may take longer.
+    #[test]
+    fn the_check_has_an_overall_timeout_and_downloads_have_none() {
+        let web = HttpWeb::new();
+        let check = web.plain.config();
+        assert_eq!(check.timeouts().global, Some(Duration::from_secs(60)));
+        assert_eq!(check.timeouts().connect, Some(Duration::from_secs(15)));
+        assert_eq!(check.timeout_per_read(), Some(Duration::from_secs(30)));
+        assert_eq!(web.agent.config().timeouts().global, None);
     }
 
     /// The real client refuses plain http before connecting.

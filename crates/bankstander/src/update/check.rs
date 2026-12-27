@@ -111,13 +111,14 @@ pub(crate) fn store(dir: &Path, s: &State) -> io::Result<()> {
 
 /// How long until the next check is due (`ZERO`: now): a day after the last check that
 /// worked, or at once without one or when it is in the future (the clock was set back);
-/// and not before `failed_until`, set after a failure in this run.
-pub(crate) fn next_check(s: &State, failed_until: Option<SystemTime>, now: SystemTime) -> Duration {
+/// and not before the end of a wait after a failure in this run: `failed` is that end and the
+/// wait's length ([`retry_after`]), the most that is left of it when the clock was set back.
+pub(crate) fn next_check(s: &State, failed: Option<(SystemTime, Duration)>, now: SystemTime) -> Duration {
     let daily = match s.checked.map(|t| now.duration_since(t)) {
         Some(Ok(since)) => AFTER_SUCCESS.saturating_sub(since),
         None | Some(Err(_)) => Duration::ZERO,
     };
-    let failed = failed_until.and_then(|t| t.duration_since(now).ok()).unwrap_or(Duration::ZERO);
+    let failed = failed.and_then(|(until, wait)| until.duration_since(now).ok().map(|left| left.min(wait))).unwrap_or(Duration::ZERO);
     daily.max(failed)
 }
 
@@ -198,10 +199,10 @@ mod tests {
 
     #[test]
     fn check_waits_after_a_failure() {
-        let in_5_min = Some(now() + AFTER_FAILURE);
+        let in_5_min = Some((now() + AFTER_FAILURE, AFTER_FAILURE));
         assert_eq!(next_check(&State::default(), in_5_min, now()), AFTER_FAILURE);
         assert_eq!(next_check(&checked_ago(2 * 86_400), in_5_min, now()), AFTER_FAILURE);
-        assert_eq!(next_check(&State::default(), Some(now() - AFTER_FAILURE), now()), Duration::ZERO, "the wait is over");
+        assert_eq!(next_check(&State::default(), Some((now() - AFTER_FAILURE, AFTER_FAILURE)), now()), Duration::ZERO, "the wait is over");
         // A failed manual check doesn't bring the daily one forward.
         assert_eq!(next_check(&checked_ago(3600), in_5_min, now()), Duration::from_secs(23 * 3600));
     }
@@ -212,5 +213,14 @@ mod tests {
         assert_eq!(next_check(&future, None, now()), Duration::ZERO);
         let far = State { checked: Some(now() + Duration::from_secs(400 * 86_400)), ..State::default() };
         assert_eq!(next_check(&far, None, now()), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_lengthen_the_wait_after_a_failure() {
+        let day = Duration::from_secs(86_400);
+        for wait in [AFTER_FAILURE, AFTER_REFUSED] {
+            // Failed, then the clock was set back a day.
+            assert_eq!(next_check(&State::default(), Some((now() + day + wait, wait)), now()), wait);
+        }
     }
 }

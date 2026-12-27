@@ -14,6 +14,10 @@
 # BANKSTANDER_DATA_DIR stands in for the data folder (the one holding bankstander/), and
 # OSRS_HOST_OS (Windows, Darwin or Linux) for `uname -s`.
 #
+# It refuses when either of the two files is there, so it makes both or neither: a run that
+# fails takes back what it moved in. (Only a run killed outright can leave one; delete that
+# file by hand, as no release was signed with it.)
+#
 # The public key (32 raw bytes) goes into crates/bankstander/assets/keys/update-ed25519.pub;
 # the app refuses every update that isn't signed with its private key. Needs OpenSSL 3.
 set -euo pipefail
@@ -44,7 +48,9 @@ public="$repo/crates/bankstander/assets/keys/update-ed25519.pub"
 umask 077
 mkdir -p "$signing" "$(dirname "$public")"
 work="$(mktemp -d "$signing/new.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+# Past the refusal above, the two files are this run's own: unless it gets to the end, they go.
+made=
+trap 'rm -rf "$work"; [ -n "$made" ] || rm -f "$key" "$password"' EXIT
 UPDATE_KEY_PASSWORD="$(openssl rand -base64 32 | tr -d '\r\n')"
 export UPDATE_KEY_PASSWORD
 printf '%s' "$UPDATE_KEY_PASSWORD" > "$work/password"
@@ -52,18 +58,30 @@ openssl genpkey -algorithm ED25519 -aes-256-cbc -pass env:UPDATE_KEY_PASSWORD -o
 # Only now is it certain that the password opens it. The DER is a 12-byte prefix and the key.
 openssl pkey -in "$work/key.pem" -passin env:UPDATE_KEY_PASSWORD -pubout -outform DER \
     -out "$work/public.der"
+[ "$(head -c 12 "$work/public.der" | od -An -v -tx1 | tr -d ' \n')" = 302a300506032b6570032100 ] ||
+    fail "the public key isn't Ed25519's"
 tail -c +13 "$work/public.der" > "$work/public"
 [ "$(wc -c < "$work/public" | tr -d ' ')" = 32 ] || fail "the public key isn't 32 bytes"
-mv "$work/password" "$password"
 mv "$work/key.pem" "$key"
+mv "$work/password" "$password"
 cp "$work/public" "$public"
 chmod 644 "$public"
+made=1
+
+# The paths as PowerShell's single quotes take them.
+q="'"
+ps_key="${key//$q/$q$q}" ps_password="${password//$q/$q$q}"
 
 cat <<DONE
 The key is in $signing
 The public key is in $public (commit it).
 
-Give the key to GitHub's environment release (in Git Bash):
+Give the key to GitHub's environment release, in PowerShell:
+
+  gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander --body (Get-Content '$ps_key' -Raw)
+  gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander --body (Get-Content '$ps_password' -Raw)
+
+or in Git Bash:
 
   gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander < "$key"
   gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander < "$password"
