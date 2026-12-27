@@ -51,8 +51,6 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
-- [ ] Drafts that don't read (damaged, or an earlier format) are logged as ignored at
-  every start and never deleted, unless a new draft of the same source replaces them.
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone
   (KernelSU Next) and the Windows desktop, and record the outcome in README › Known
   limits (it says "not yet recorded" until then). Round 3 added device-only checks:

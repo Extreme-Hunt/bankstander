@@ -380,7 +380,9 @@ branch: `gh workflow run release.yml --ref <branch>`).
   version go back whole, and the question says so). Save and Discard remove the draft.
   A drafted file that can't go back yet (read only, or in a version not accepted) stays
   in the draft until it goes in; your own changes to that file meanwhile are not drafted
-  (a message says so once): Save keeps them.
+  (a message says so once): Save keeps them. A draft that doesn't read (damaged, or from
+  an earlier version) is moved aside once as `<name>.damaged` in the drafts folder, with
+  one log line, and not offered.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
   a tablet: the lists and their editors sit side by side). Settings is the gear, the last tab. The

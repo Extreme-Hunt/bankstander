@@ -12,6 +12,8 @@
 //! - **One per source:** each source's draft is its own file, named by a hash of the
 //!   source; a new draft replaces only its own source's.
 //! - **Removed** after a Save or a Discard of the edits it holds (only that source's).
+//! - **Moved aside** when it doesn't read (damaged, or an earlier format): once, as
+//!   `<name>.damaged` beside it, never deleted ([`Keeper::load`]).
 //!
 //! [`Keeper`] holds the latest unsaved session (offered by the UI thread every frame) and
 //! writes it; the Android lifecycle hook and the restart path reach it through
@@ -483,8 +485,9 @@ impl Keeper {
         self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The drafts on disk, oldest first. A damaged one is ignored, and logged (it is
-    /// replaced by the next draft of its source).
+    /// The drafts on disk, oldest first. One that doesn't read (damaged, or an earlier
+    /// format) is moved aside (see [`Self::move_aside`]); one that can't be read at all is
+    /// left as it is, logged.
     pub(crate) fn load(&self) -> Vec<Stored> {
         let mut found = Vec::new();
         let names = match std::fs::read_dir(&self.dir) {
@@ -505,11 +508,24 @@ impl Keeper {
             };
             match Draft::parse(&bytes) {
                 Ok(draft) => found.push(Stored { draft }),
-                Err(why) => log::warn!("draft ignored: {why}"),
+                Err(why) => Self::move_aside(&path, &why),
             }
         }
         found.sort_by_key(|s| s.draft.at);
         found
+    }
+
+    /// A draft file that doesn't read (`why`) is moved aside once as `<name>.damaged`,
+    /// next to it (an older one there is replaced), never deleted; one line says so, and
+    /// later starts see no draft. One that can't be moved stays as it is, logged at each
+    /// start. The log names only the file (a hash of the source).
+    fn move_aside(path: &Path, why: &str) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let aside = path.with_file_name(format!("{name}.damaged"));
+        match std::fs::rename(path, &aside) {
+            Ok(()) => log::warn!("draft ignored: {why}; moved aside as {name}.damaged"),
+            Err(e) => log::warn!("draft ignored: {why}; {name} could not be moved aside ({e}), kept as is"),
+        }
     }
 
     /// Called every frame with the open session: keeps it if it has unsaved edits newer
@@ -1237,7 +1253,99 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("0123456789abcdef.bin"), b"bankstander draft 2\ntime 2026-12-09T18:52:04\nfile entryswaps.dat - 999\nshort").unwrap();
         assert!(Keeper::new(dir).load().is_empty());
-        assert!(crate::test_log::lines().iter().any(|l| l == "draft ignored: it is cut short"), "logged");
+        let line = "draft ignored: it is cut short; moved aside as 0123456789abcdef.bin.damaged";
+        assert!(crate::test_log::lines().iter().any(|l| l == line), "logged");
+    }
+
+    /// How many lines logged so far name `name`.
+    fn logged_about(name: &str) -> usize {
+        crate::test_log::lines().iter().filter(|l| l.contains(name)).count()
+    }
+
+    /// A draft that doesn't read (damaged, or an earlier format) is moved aside once as
+    /// `<name>.damaged` (an older one there is replaced), with one line; the next start
+    /// finds no draft and logs nothing about it. The `.damaged` file is never offered.
+    #[test]
+    fn an_unreadable_draft_is_moved_aside_once() {
+        crate::test_log::init();
+        let dir = scratch("moved-aside");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut v1 = sample().to_bytes().unwrap();
+        v1[b"bankstander draft ".len()] = b'1';
+        let files: [(&str, &[u8]); 2] = [("00000000000da001.bin", b"bankstander draft 2\nshort"), ("00000000000da002.bin", &v1)];
+        // An older `.damaged` of the first, and a readable draft's bytes under a
+        // `.damaged` name: neither is offered.
+        std::fs::write(dir.join("00000000000da001.bin.damaged"), b"older").unwrap();
+        std::fs::write(dir.join("00000000000da003.bin.damaged"), sample().to_bytes().unwrap()).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        assert!(Keeper::new(dir.clone()).load().is_empty());
+        for (name, bytes) in files {
+            assert!(!dir.join(name).exists(), "{name} moved");
+            assert_eq!(std::fs::read(dir.join(format!("{name}.damaged"))).unwrap(), bytes, "{name} kept aside, the older one replaced");
+            assert_eq!(logged_about(name), 1, "{name}: one line");
+        }
+        // The next start: nothing offered, nothing logged.
+        assert!(Keeper::new(dir.clone()).load().is_empty());
+        for (name, _) in files {
+            assert_eq!(logged_about(name), 1, "{name}: nothing more");
+        }
+        assert_eq!(logged_about("00000000000da003"), 0);
+    }
+
+    /// A draft that reads but whose file is skipped at restore as read only is a draft
+    /// (I2: never deleted): it stays where it is, offered at every start.
+    #[test]
+    fn a_draft_skipped_as_read_only_stays() {
+        let dir = scratch("read-only-stays");
+        let v2 = b"2\nAltar,Pray-at\n";
+        let mut d = sample();
+        d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(SWAPS)), opened: None }];
+        let path = dir.join(file_name_of(&d.source));
+        write_atomic(&path, &d.to_bytes().unwrap()).unwrap();
+        let now = session_with(&[(FileKind::EntrySwaps, v2)]);
+        for _ in 0..2 {
+            let stored = only(&Keeper::new(dir.clone()));
+            assert_eq!(check(&stored, &now), Found::Nothing(vec![(FileKind::EntrySwaps, Skip::ReadOnly("2".into()))]));
+        }
+        assert!(path.exists());
+        assert!(!dir.join(format!("{}.damaged", file_name_of(&d.source))).exists());
+    }
+
+    /// After its source's damaged draft was moved aside, a new draft of that source is
+    /// written and offered as usual; the `.damaged` file stays.
+    #[test]
+    fn a_new_draft_after_a_damaged_one_still_works() {
+        let dir = scratch("new-after-damaged");
+        let w = open();
+        let name = file_name_of(&w.session.source);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&name), b"damaged").unwrap();
+        let k = Keeper::new(dir.clone());
+        assert!(k.load().is_empty());
+        let mut w = w;
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        assert_eq!(only(&k).source, w.session.source);
+        assert_eq!(std::fs::read(dir.join(format!("{name}.damaged"))).unwrap(), b"damaged");
+    }
+
+    /// A draft that can't be moved aside stays as it is, logged at each start as such.
+    #[test]
+    fn a_draft_that_cant_be_moved_aside_stays() {
+        crate::test_log::init();
+        let dir = scratch("not-moved-aside");
+        let name = "00000000000da004.bin";
+        // A folder with a file in it where it would go: the rename fails.
+        std::fs::create_dir_all(dir.join(format!("{name}.damaged")).join("x")).unwrap();
+        std::fs::write(dir.join(name), b"damaged").unwrap();
+        assert!(Keeper::new(dir.clone()).load().is_empty());
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"damaged", "kept as it is");
+        let lines: Vec<String> = crate::test_log::lines().into_iter().filter(|l| l.contains(name)).collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("could not be moved aside"), "{lines:?}");
     }
 
     #[test]
