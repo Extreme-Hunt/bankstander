@@ -5,8 +5,7 @@ shift-click swaps, bank tags and hidden ground items, for every Jagex account on
 The phone app is the main one (Android, with root: the game keeps these files in its
 private folder). A desktop app does the same for the PC client on Windows, Linux and macOS.
 
-**[Watch the demo video](docs/demo/demo.mp4)** (67 seconds, no sound): a teleport made the
-left-click, bank tags edited, a new tag for melee Slayer gear, and a ground item hidden.
+https://github.com/user-attachments/assets/c44cc878-2e58-447d-822f-5cc3a993c21b
 
 <table>
   <tr>
@@ -599,8 +598,10 @@ the PNGs are committed, never the icons or the RuneScape fonts:
 
 The README's video comes from another ignored test, which needs `ffmpeg` on PATH and
 fetches the item icons the app hasn't cached: `cargo test -p bankstander --lib demo_video
--- --ignored` writes `target/demo/bankstander.mp4`. To renew the README's, copy it to
-`docs/demo/demo.mp4`.
+-- --ignored` writes `target/demo/bankstander.mp4`. GitHub plays
+only videos uploaded through its website, so the README's is not in the repo. To renew it,
+drag the new file into a comment on a pull request, post it, and put its link on a line of
+its own under the introduction.
 
 The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never
 committed.

@@ -1,5 +1,5 @@
-//! The demo video (`target/demo/bankstander.mp4`; the README's copy is `docs/demo/demo.mp4`): the app as on a phone, with an
-//! account open, driven with a finger through menu swaps, bank tags and ground
+//! The demo video (`target/demo/bankstander.mp4`, never committed; the README plays a copy
+//! uploaded to GitHub): the app as on a phone, with an account open, driven with a finger through menu swaps, bank tags and ground
 //! items. Rendered headless with wgpu on the test fixtures (made-up accounts), frame by
 //! frame into ffmpeg (which must be on PATH); nothing is saved in the app.
 //!
