@@ -63,10 +63,10 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 ## Done
 
 - Copy settings from an account whose `current/` copy is open with unsaved edits (Open
-  folder…): the confirm names them and offers Save and copy, as for its game folder (2d4473e).
-- Drafts that don't read (damaged, or an earlier format), 2026-12-27 (ce335a9): moved aside once
+  folder…): the confirm names them and offers Save and copy, as for its game folder (703fa9c).
+- Drafts that don't read (damaged, or an earlier format), 2026-12-27 (e5368ec): moved aside once
   as `<name>.damaged`, with one log line; later starts neither offer nor log them.
-- Copy log on the phone gives up after 5 seconds without an answer (b011dc3), 2026-12-27:
+- Copy log on the phone gives up after 5 seconds without an answer (500a98f), 2026-12-27:
   the button is on again, a failed answer's toast shows, and a late answer is ignored.
 - emoji-icon-font's glyph provenance (review 2, Safe-S2), 2026-12-27: the upstream repo
   lists no source per glyph and its own metadata says "license: To be determined", so the
