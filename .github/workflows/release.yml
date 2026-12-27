@@ -2,14 +2,18 @@
 #   Windows x64      bankstander-<v>-windows-x64.msi, -windows-x64-portable.zip  (GNU host)
 #   Linux x86_64     bankstander-<v>-linux-x86_64.tar.gz, .AppImage          (Ubuntu 22.04)
 #   macOS universal  bankstander-<v>-macos-universal.dmg                      (ad hoc signed)
+#   Android arm64    bankstander-<v>-android-arm64.apk                        (release key)
 #
 # A push to the `release` branch makes a draft GitHub release v<version> (the version in
 # Cargo.toml) with them and SHA256SUMS.txt; publish it by hand. A pull request that changes the
 # packaging (Windows and Linux only), or a run by hand on another branch, is a dry run: the
 # packages are only kept as the run's artifacts.
 #
-# The APK is not built here: it is signed with the keystore that stays on the build PC
-# (scripts/build-apk.sh); attach it to the draft with `gh release upload v<version> <apk>`.
+# The APK is built by scripts/build-apk.sh and signed with the release key, from the secrets
+# ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD of the environment
+# `release`, which only the `release` branch can use (README, Android > Release signing). It
+# must be signed by the certificate pinned below, the one every installed copy has: a phone
+# only takes an update signed by it. A dry run has no secrets and signs with a throwaway key.
 # Actions are pinned to commit SHAs (the tag they had is in the comment).
 name: Release
 
@@ -30,6 +34,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # SHA-256 of the release key's certificate (apksigner verify --print-certs).
+  ANDROID_CERT_SHA256: 5fe425791bd33d394b14f198505a266b08801f2481274f68cb34ab306c81bd7c
 
 jobs:
   windows:
@@ -106,9 +112,82 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  android:
+    name: Android arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The secrets exist only in this environment, and only a run on `release` gets it.
+    environment: ${{ github.ref == 'refs/heads/release' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      # README, Android > Build: the same versions as the build PC (and ci.yml).
+      - name: Android NDK, platform and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+
+      - name: cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
+
+      - name: Build and sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ON_RELEASE: ${{ github.ref == 'refs/heads/release' }}
+        run: |
+          keystore="$RUNNER_TEMP/release.keystore"
+          if [ "$ON_RELEASE" = true ]; then
+            if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+              echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (README, Android > Release signing)"
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore"
+            password="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          else
+            password="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
+            keytool -genkeypair -keystore "$keystore" -storepass "$password" -keypass "$password" \
+              -alias dryrun -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Bankstander dry run" 2>/dev/null
+          fi
+          echo "::add-mask::$password"
+          export CARGO_APK_RELEASE_KEYSTORE="$keystore" CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
+          bash scripts/build-apk.sh --skip-check
+          rm -f "$keystore"
+
+      # On `release`, the APK must be signed by the pinned certificate.
+      - name: Check the signature
+        env:
+          ON_RELEASE: ${{ github.ref == 'refs/heads/release' }}
+        run: |
+          apk="$(ls dist/bankstander-*.apk)"
+          certs="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk")"
+          got="$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          signers="$(printf '%s\n' "$certs" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:' || true)"
+          echo "signed by $got ($signers signer)"
+          if [ "$ON_RELEASE" = true ] && { [ "$signers" != 1 ] || [ "$got" != "$ANDROID_CERT_SHA256" ]; }; then
+            echo "::error::the APK is not signed by the release certificate $ANDROID_CERT_SHA256 alone: no phone would take it as an update"
+            exit 1
+          fi
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p dist/release
+          mv "$apk" "dist/release/bankstander-$version-android-arm64.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android
+          path: dist/release/*
+          if-no-files-found: error
+
   release:
     name: Draft release
-    needs: [windows, linux, macos]
+    needs: [windows, linux, macos, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -160,8 +239,7 @@ jobs:
           subject-path: dist/bankstander-*
 
       # A draft for v<version> at this commit. A later push of the same version moves the draft
-      # to its commit and replaces its files; an APK attached to the older draft is removed, as
-      # it was built from the older commit (attach the new one).
+      # to its commit and replaces its files.
       - name: Draft release
         if: github.ref == 'refs/heads/release'
         env:
@@ -172,12 +250,9 @@ jobs:
         run: |
           if [ "$STATE" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA"
-            for apk in $(gh release view "$TAG" --json assets -q '.assets[].name | select(endswith(".apk"))'); do
-              gh release delete-asset "$TAG" "$apk" --yes
-            done
             gh release upload "$TAG" dist/bankstander-* dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" dist/bankstander-* dist/SHA256SUMS.txt --draft \
               --target "$GITHUB_SHA" --title "Bankstander $VERSION" \
-              --notes "Desktop packages for $VERSION. Windows: the MSI installs for you only (no admin rights) into %LOCALAPPDATA%\\Programs\\Bankstander; the zip runs from anywhere. Linux: the AppImage runs as it is (chmod +x); or unpack the tar.gz with \`tar -xzf <file> -C ~/.local --strip-components=1\`. macOS: ad hoc signed, so allow it once (System Settings > Privacy & Security > Open Anyway). The APK is attached separately."
+              --notes "Desktop packages for $VERSION. Windows: the MSI installs for you only (no admin rights) into %LOCALAPPDATA%\\Programs\\Bankstander; the zip runs from anywhere. Linux: the AppImage runs as it is (chmod +x); or unpack the tar.gz with \`tar -xzf <file> -C ~/.local --strip-components=1\`. macOS: ad hoc signed, so allow it once (System Settings > Privacy & Security > Open Anyway). Android: the APK installs over an earlier one, as it is signed with the same key (allow installing apps from your browser or file manager once)."
           fi

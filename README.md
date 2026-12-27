@@ -212,16 +212,14 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 | macOS | `packaging/macos/package.sh` | `bankstander-<version>-macos-universal.dmg`: Apple silicon and Intel, ad hoc signed only, so macOS asks once (System Settings → Privacy & Security → Open Anyway) |
 
 `.github/workflows/release.yml` runs all three on GitHub's runners (Linux on Ubuntu 22.04,
-so the binary runs on any distro with glibc 2.35 or newer). To release: bump `version` in
-`Cargo.toml`, then push that commit to the `release` branch
-(`git push origin main:release`); the workflow makes a draft release `v<version>` with the
-packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign:
-copy `dist/bankstander-<version>-<commit>.apk` to `bankstander-<version>-android-arm64.apk`,
-add its line to `SHA256SUMS.txt` (`gh release download v<version> -p SHA256SUMS.txt`, then
-`sha256sum <apk> >> SHA256SUMS.txt`) and upload both
-(`gh release upload v<version> <apk> SHA256SUMS.txt --clobber`; `scripts/build-apk.sh`
-compiles the home folder's path in as `~`, so the APK doesn't name the PC's user). Then
-publish the draft (`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
+so the binary runs on any distro with glibc 2.35 or newer), and builds the APK with
+`scripts/build-apk.sh`, signed with the release key from the repository's secrets (Android ›
+Release signing). To release: bump `version` in `Cargo.toml`, then push that commit to the
+`release` branch (`git push origin main:release`); the workflow makes a draft release
+`v<version>` with the packages, `bankstander-<version>-android-arm64.apk` and
+`SHA256SUMS.txt`, each with a build provenance attestation
+(`gh attestation verify <file> --repo Extreme-Hunt/bankstander`). Then publish the draft
+(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
 Linux (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
 busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
 branch: `gh workflow run release.yml --ref <branch>`).
@@ -789,6 +787,26 @@ Note: this PC has a user-level `ANDROID_SDK_HOME=C:\Android` (for the old adb in
 that folder). sdkmanager and cargo-apk would write caches/keys to
 `C:\Android\.android`, so the build shell unsets it and uses `ANDROID_USER_HOME`
 instead (below).
+
+### Release signing
+
+The Release workflow signs the APK with the same key as the build PC, from two secrets of
+the GitHub environment `release`, which only the `release` branch may use: `ANDROID_KEYSTORE`
+(the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. It refuses an APK whose certificate
+is not the pinned one (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
+update. Set them once, in PowerShell (the second asks for the password; paste it from the
+password manager):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\bankstander\signing\release.keystore")) |
+    gh secret set ANDROID_KEYSTORE --env release --repo Extreme-Hunt/bankstander
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo Extreme-Hunt/bankstander
+```
+
+Whoever can push to `release`, or takes over the GitHub account, can sign an APK every phone
+with the app takes as an update: keep two-factor sign-in on, and look at what goes to
+`release`. The key can't be replaced, so the backup of the signing folder stays the copy that
+matters.
 
 ### Build
 
