@@ -10,7 +10,6 @@ use super::version::Version;
 /// GitHub's answer about the newest release (drafts and pre-releases are never it).
 pub(crate) const LATEST_URL: &str = "https://api.github.com/repos/Extreme-Hunt/bankstander/releases/latest";
 /// The page Download opens: always this one, never a URL from an answer.
-#[allow(dead_code)] // Download (task 1.8 of the updater plan)
 pub(crate) const RELEASE_PAGE: &str = "https://github.com/Extreme-Hunt/bankstander/releases/latest";
 /// The most of [`LATEST_URL`]'s answer that is read (it is a few KiB).
 pub(crate) const MAX_LATEST: u64 = 1 << 20;
@@ -35,7 +34,6 @@ pub(crate) enum CheckError {
 impl CheckError {
     /// Why, for Settings ("Couldn't check: …"): the kind of failure only, never the
     /// underlying error's text (a network error may name the URL).
-    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
     pub(crate) fn reason(&self) -> &'static str {
         match self {
             CheckError::Offline(_) => "offline",

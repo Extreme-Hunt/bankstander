@@ -9,3 +9,4 @@ pub mod picker;
 pub mod ground;
 pub mod session_bar;
 pub mod settings;
+pub mod update_banner;

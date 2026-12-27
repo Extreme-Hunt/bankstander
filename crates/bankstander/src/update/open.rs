@@ -26,7 +26,6 @@ fn release_opener(os: &str, system_root: Option<OsString>) -> Option<(PathBuf, V
 }
 
 /// Opens RELEASE_PAGE; Err(why) for a toast.
-#[allow(dead_code)] // Download (task 1.9 of the updater plan)
 pub(crate) fn open_release_page() -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -49,6 +48,11 @@ pub(crate) fn open_release_page() -> Result<(), String> {
         });
         Ok(())
     }
+}
+
+/// What `App::styled` (every UI test) opens: nothing. Only `App::new` opens the browser.
+pub(crate) fn no_browser() -> Result<(), String> {
+    Err("no browser in this build".into())
 }
 
 #[cfg(test)]

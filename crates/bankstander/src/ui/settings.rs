@@ -1,6 +1,6 @@
 //! Settings, behind the gear: what is app-wide rather than per account. Setup first (on
 //! the desktop the game folder, then the backups folder and "Open folder…"); Display; the
-//! item list, fonts and menus; Keep backups; the Results log, closed at first; the build and
+//! item list, fonts and menus; Updates; Keep backups; the Results log, closed at first; the build and
 //! Licences.
 //!
 //! The jobs, the Results log and "Keep backups" belong to the [`Controller`], which runs
@@ -18,7 +18,11 @@ use crate::session::Workspace;
 use crate::ui::accounts::{button_if, error_line};
 use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::theme::{FontChoice, DANGER as FAIL, SUCCESS as OK};
+use crate::ui::update_banner::BannerTap;
 use crate::ui::{theme, widgets};
+use crate::update::check::RELEASE_PAGE;
+use crate::update::version::Version;
+use crate::update::Status;
 
 /// Space between sections.
 const GAP: f32 = theme::SPACE_S;
@@ -90,6 +94,17 @@ pub struct ItemsInfo<'a> {
     pub menus: MenusInfo,
     /// The Display settings in use.
     pub display: DisplaySettings,
+    pub updates: UpdatesInfo,
+}
+
+/// What Settings › Updates shows.
+pub struct UpdatesInfo {
+    /// What the update check found.
+    pub status: Status,
+    /// "Tell me when there is a new version" is on.
+    pub notify: bool,
+    /// This copy can update itself: Update rather than Download.
+    pub can_update: bool,
 }
 
 pub struct SettingsScreen {
@@ -156,6 +171,8 @@ impl SettingsScreen {
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
                 items_section(ui, ctl, &items, &mut out);
+                ui.add_space(GAP);
+                updates_section(ui, &items, &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
                 ui.add_space(GAP);
@@ -496,6 +513,61 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
             widgets::muted(ui, "Fonts and menus are built from the game cache on archive.openrs2.org.");
         });
     });
+}
+
+/// "Updates": "Tell me when there is a new version", what is sent, and a "Version" row
+/// (see [`resource_row`]) with what the last check found and "Check for updates"; a newer
+/// version offers Download (Update where this copy can update itself) under it. Last, the
+/// release page's address, as text to copy (when the browser can't be opened).
+fn updates_section(ui: &mut egui::Ui, items: &ItemsInfo, out: &mut Outcome) {
+    let u = &items.updates;
+    widgets::panel(ui, None, |ui| {
+        widgets::collapsible(ui, "sync-updates", "Updates", true, |ui| {
+            let mut notify = u.notify;
+            if widgets::checkbox(ui, &mut notify, "Tell me when there is a new version").changed() {
+                // On top of a Display change made in this frame, if any.
+                out.display = Some(DisplaySettings { update_notify: notify, ..out.display.unwrap_or(items.display) });
+            }
+            widgets::muted(ui, "Once a day the app asks GitHub for the number of the newest version; nothing else is sent.");
+            ui.add_space(theme::SPACE_XS);
+            let name_w = name_text(ui, "Version").size().x + theme::SPACE_M;
+            let checking = u.status == Status::Checking;
+            let busy = checking.then_some("Checking for a new version…");
+            if resource_row(ui, name_w, "Version", busy, &update_status(&u.status), ("Check for updates", "Check for updates", !checking)) {
+                out.check_updates = true;
+            }
+            if let Status::Newer(_) = u.status {
+                let (text, tap) = if u.can_update { ("Update", BannerTap::Update) } else { ("Download", BannerTap::Download) };
+                if under_row_button(ui, name_w, text) {
+                    out.update = Some(tap);
+                }
+            }
+            ui.add_space(theme::SPACE_XS);
+            ui.add(egui::Label::new(RichText::new(RELEASE_PAGE).small().color(theme::MUTED)).selectable(true));
+        });
+    });
+}
+
+/// What the update check found, for the "Version" row of Settings › Updates.
+fn update_status(s: &Status) -> String {
+    match s {
+        Status::NotYet => "Not checked yet".into(),
+        Status::Checking => "Checking for a new version…".into(),
+        Status::Newest(v, at) => format!("{v} is the newest (checked {})", chrono::DateTime::<chrono::Local>::from(*at).format("%-d %b %H:%M")),
+        Status::Newer(v) => format!("{v} is out (you have {})", Version::this()),
+        Status::Failed(e) => format!("Couldn't check: {}", e.reason()),
+    }
+}
+
+/// A button under a row of a section laid out with [`resource_row`], starting where the
+/// row's status starts; true when pressed.
+fn under_row_button(ui: &mut egui::Ui, name_w: f32, text: &str) -> bool {
+    let room = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_max(egui::pos2(room.left() + name_w, room.top() + theme::SPACE_XS), room.max);
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    let pressed = widgets::button(&mut c, text).clicked();
+    ui.advance_cursor_after_rect(c.min_rect());
+    pressed
 }
 
 /// The least room a status keeps beside its button in "Item list, fonts and menus": with

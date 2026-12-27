@@ -317,6 +317,10 @@ pub(crate) struct Outcome {
     pub display_read: Option<crate::settings::DisplaySettings>,
     /// Toasts to show (a save, a restore or a copy finished).
     pub toasts: Vec<Toast>,
+    /// Update, Download or ✕, in the banner or Settings › Updates.
+    pub update: Option<crate::update::BannerTap>,
+    /// "Check for updates" was pressed.
+    pub check_updates: bool,
 }
 
 /// The start's reopening of the account opened live last.

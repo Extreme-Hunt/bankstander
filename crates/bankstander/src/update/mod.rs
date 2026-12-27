@@ -35,7 +35,6 @@ fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
 }
 
 /// What Settings says of the check.
-#[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Status {
     /// No check has worked yet (and none failed in this run).
@@ -47,6 +46,16 @@ pub(crate) enum Status {
     Newer(Version),
     /// The last check failed.
     Failed(CheckError),
+}
+
+/// What was tapped in the update banner (or in Settings › Updates, which offers the
+/// same). Here rather than in `ui::update_banner`: the controller's `Outcome` carries it,
+/// and the controller never names the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BannerTap {
+    Update,
+    Download,
+    Close,
 }
 
 /// The check in the app: when it is due, the one running, what it found (kept in
@@ -95,7 +104,6 @@ impl Updates {
 
     /// Starts a check now, whatever the setting (Settings › Check for updates); none while
     /// one runs.
-    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
     pub(crate) fn check_now(&mut self, repaint: &Repaint) {
         if self.rx.is_some() {
             self.manual = true;
@@ -146,7 +154,6 @@ impl Updates {
         }
     }
 
-    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
     pub(crate) fn status(&self) -> Status {
         if self.rx.is_some() {
             return Status::Checking;
@@ -163,14 +170,12 @@ impl Updates {
     }
 
     /// The version the banner offers: newer, not closed, setting on.
-    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
     pub(crate) fn banner(&self, notify: bool) -> Option<Version> {
         let v = self.state.latest.filter(|&v| notify && v > Version::this())?;
         self.state.closed.is_none_or(|closed| v > closed).then_some(v)
     }
 
     /// Hides the banner until a newer version than the one it offers (kept on disk).
-    #[allow(dead_code)] // Settings and the banner (task 1.9 of the updater plan)
     pub(crate) fn close_banner(&mut self) {
         self.state.closed = self.state.latest;
         self.store();

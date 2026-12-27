@@ -27,7 +27,8 @@ use crate::session::{Area, Workspace};
 use crate::settings::{self, DisplaySettings};
 use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
-use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen, SettingsSection};
+use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen, SettingsSection, UpdatesInfo};
+use crate::ui::update_banner::{self, BannerTap};
 use crate::ui::{theme, widgets};
 use crate::update::{self, Updates};
 
@@ -338,6 +339,8 @@ pub struct App {
     focused: Option<bool>,
     /// The daily check for a newer version.
     update: Updates,
+    /// Opens the release page (Download): the system's browser in the real app only.
+    open_page: fn() -> Result<(), String>,
 }
 
 impl App {
@@ -347,6 +350,7 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         // Only the real app goes online; every test has `styled`'s Offline.
         app.update = Updates::new(update::dir_for(&app.cache_dir), Arc::new(update::net::HttpWeb::new()));
+        app.open_page = update::open::open_release_page;
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         app.rebuild_old_fonts(&cc.egui_ctx);
@@ -402,6 +406,7 @@ impl App {
             sheet: false,
             focused: None,
             update: Updates::new(update::dir_for(&cache_dir), Arc::new(update::net::Offline)),
+            open_page: update::open::no_browser,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
             #[cfg(not(target_os = "android"))]
@@ -515,6 +520,18 @@ impl App {
     #[cfg(test)]
     pub(crate) fn saved_display_text(&self) -> String {
         self.ctl.saved_settings_for_test()
+    }
+
+    /// The update check asks `web` (its state kept in the same folder).
+    #[cfg(test)]
+    pub(crate) fn set_update_web_for_test(&mut self, web: Arc<dyn update::net::Web>) {
+        self.update = Updates::new(update::dir_for(&self.cache_dir), web);
+    }
+
+    /// Download calls `open` instead of opening the browser.
+    #[cfg(test)]
+    pub(crate) fn set_open_page_for_test(&mut self, open: fn() -> Result<(), String>) {
+        self.open_page = open;
     }
 
     /// The Display settings as saved (see [`App::saved_display_text`]).
@@ -747,8 +764,28 @@ impl App {
         if out.refresh_menus && !self.menus_busy() {
             self.refresh_menus(ctx, true);
         }
+        if out.check_updates {
+            self.update.check_now(&Repaint::of(ctx));
+        }
+        if let Some(tap) = out.update {
+            self.update_tapped(tap);
+        }
         for t in out.toasts {
             self.toasts.push(t);
+        }
+    }
+
+    /// Does what the update banner's (or Settings › Updates') button asks. This copy
+    /// can't update itself yet: Update opens the release page too.
+    fn update_tapped(&mut self, tap: BannerTap) {
+        match tap {
+            BannerTap::Close => self.update.close_banner(),
+            BannerTap::Update | BannerTap::Download => {
+                if let Err(e) = (self.open_page)() {
+                    log::warn!("opening the release page failed: {e}");
+                    self.toasts.push(Toast::new(format!("Could not open the browser: {e}"), ToastKind::Failed, Vec::new()));
+                }
+            }
         }
     }
 
@@ -1302,7 +1339,21 @@ impl App {
     fn top_panel(&mut self, ui: &mut egui::Ui) {
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
         widgets::note_panel(ui, "top", "top");
-        egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("top").frame(bar).show(ui, |ui| {
+            self.top_bar(ui);
+            self.update_banner(ui);
+        });
+    }
+
+    /// The last row of the top bar while a newer version is out (and its banner wasn't
+    /// closed, and "Tell me when there is a new version" is on).
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self.update.banner(self.display.settings.update_notify) else { return };
+        let text = format!("Bankstander {v} is out.");
+        let b = update_banner::Banner { text: &text, can_update: false, busy: false };
+        if let Some(tap) = update_banner::banner(ui, &b) {
+            self.update_tapped(tap);
+        }
     }
 
     /// The open screen, below the bars.
@@ -1354,6 +1405,7 @@ impl App {
                                 available: self.menus.available,
                                 built: self.menus.index.is_some(),
                             },
+                            updates: UpdatesInfo { status: self.update.status(), notify: self.display.settings.update_notify, can_update: false },
                         };
                         self.settings.ui(ui, &self.room, &mut self.ctl, &self.ws, items)
                     })

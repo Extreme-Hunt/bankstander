@@ -107,6 +107,9 @@ fn visible_text_has_no_old_words() {
     let mut h = phone_on("wording-phone", fs.clone(), l.clone());
     old_words(&h, "accounts before opening", &mut out);
     open_game(&mut h, "Test Main · Personal");
+    // A newer version out: the update banner on every screen, Settings › Updates offering
+    // Download.
+    super::update_tests::newer_out(&mut h);
     plain_screens(&mut h, "phone", &mut out);
     // New swap, with its menu tabs.
     show(&mut h, Screen::Swaps);
@@ -164,6 +167,7 @@ fn visible_text_has_no_old_words() {
     a.ctl.refresh_accounts();
     wait_idle(&mut d);
     open_game(&mut d, "Test Main · Personal");
+    super::update_tests::newer_out(&mut d);
     plain_screens(&mut d, "desktop", &mut out);
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
