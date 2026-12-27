@@ -5,13 +5,18 @@
 #   Android arm64    bankstander-<v>-android-arm64.apk                        (release key)
 #
 # A push to the `release` branch makes a draft GitHub release v<version> (the version in
-# Cargo.toml) with them and SHA256SUMS.txt; publish it by hand. A pull request that changes the
-# packaging (Windows and Linux only), or a run by hand on another branch, is a dry run: the
-# packages are only kept as the run's artifacts.
+# Cargo.toml) with them, bankstander-<version>-update.txt and SHA256SUMS.txt; publish it by
+# hand. A pull request that changes the packaging (all but macOS), or a run by hand on another
+# branch, is a dry run: the packages are only kept as the run's artifacts.
+#
+# The update list names each package with its size and SHA-256, signed (scripts/sign-update.sh)
+# with the key in the secrets UPDATE_KEY (PEM) and UPDATE_KEY_PASSWORD of the environment
+# `release` (README, Release signing), for the app to check an update against. A dry run signs with a
+# throwaway key.
 #
 # The APK is built by scripts/build-apk.sh and signed with the release key, from the secrets
 # ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD of the environment
-# `release`, which only the `release` branch can use (README, Android > Release signing). It
+# `release`, which only the `release` branch can use (README, Release signing). It
 # must be signed by the certificate pinned below, the one every installed copy has: a phone
 # only takes an update signed by it. A dry run has no secrets and signs with a throwaway key.
 # Actions are pinned to commit SHAs (the tag they had is in the comment).
@@ -146,7 +151,7 @@ jobs:
           keystore="$RUNNER_TEMP/release.keystore"
           if [ "$ON_RELEASE" = true ]; then
             if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
-              echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (README, Android > Release signing)"
+              echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (README, Release signing)"
               exit 1
             fi
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore"
@@ -188,8 +193,15 @@ jobs:
   release:
     name: Draft release
     needs: [windows, linux, macos, android]
+    # macOS is skipped in a pull request's dry run, which would skip this job with it.
+    if: >-
+      !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      needs.android.result == 'success' && (needs.macos.result == 'success' ||
+      (github.event_name == 'pull_request' && needs.macos.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The update key exists only in this environment, and only a run on `release` gets it.
+    environment: ${{ github.ref == 'refs/heads/release' && 'release' || '' }}
     permissions:
       contents: write
       id-token: write
@@ -204,6 +216,43 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Version
+        id: version
+        run: |
+          version="$(awk '/^\[/{p = ($0 == "[workspace.package]")} p && /^version *=/{gsub(/.*= *"|".*/, ""); print; exit}' Cargo.toml)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # bankstander-<version>-update.txt, before the checksums and attestations so that they
+      # cover it too. The secrets may have been set from Windows: no CR is part of them.
+      - name: Sign the update list
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          UPDATE_KEY_PASSWORD: ${{ secrets.UPDATE_KEY_PASSWORD }}
+          ON_RELEASE: ${{ github.ref == 'refs/heads/release' }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$ON_RELEASE" = true ]; then
+            if [ -z "$UPDATE_KEY" ] || [ -z "$UPDATE_KEY_PASSWORD" ]; then
+              echo "::error::UPDATE_KEY or UPDATE_KEY_PASSWORD is empty in the environment release (README, Release signing)"
+              exit 1
+            fi
+            UPDATE_KEY="$(printf '%s' "$UPDATE_KEY" | tr -d '\r')"
+            UPDATE_KEY_PASSWORD="$(printf '%s' "$UPDATE_KEY_PASSWORD" | tr -d '\r\n')"
+          else
+            UPDATE_KEY_PASSWORD="$(openssl rand -base64 32 | tr -d '\r\n')"
+            export UPDATE_KEY_PASSWORD
+            key="$RUNNER_TEMP/dry-run-update-key.pem"
+            openssl genpkey -algorithm ED25519 -aes-256-cbc -pass env:UPDATE_KEY_PASSWORD -out "$key"
+            # The raw public key: the last 32 bytes of the DER.
+            openssl pkey -in "$key" -passin env:UPDATE_KEY_PASSWORD -pubout -outform DER |
+              tail -c 32 > "$RUNNER_TEMP/dry-run-update-key.pub"
+            UPDATE_KEY="$(cat "$key")"
+            export UPDATE_PUBLIC_KEY="$RUNNER_TEMP/dry-run-update-key.pub"
+            rm "$key"
+          fi
+          export UPDATE_KEY UPDATE_KEY_PASSWORD
+          bash scripts/sign-update.sh "$VERSION" dist
+
       - name: Write SHA256SUMS.txt
         working-directory: dist
         run: |
@@ -216,8 +265,9 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version="$(awk '/^\[/{p = ($0 == "[workspace.package]")} p && /^version *=/{gsub(/.*= *"|".*/, ""); print; exit}' Cargo.toml)"
+          version="$VERSION"
           tag="v$version"
           if out="$(gh release view "$tag" --json isDraft -q .isDraft 2>&1)"; then
             if [ "$out" != true ]; then

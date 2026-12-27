@@ -214,14 +214,16 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 
 `.github/workflows/release.yml` runs all three on GitHub's runners (Linux on Ubuntu 22.04,
 so the binary runs on any distro with glibc 2.35 or newer), and builds the APK with
-`scripts/build-apk.sh`, signed with the release key from the repository's secrets (Android ›
-Release signing). To release: bump `version` in `Cargo.toml`, then push that commit to the
+`scripts/build-apk.sh`, signed with the release key from the repository's secrets
+([Release signing](#release-signing)). To release: bump `version` in `Cargo.toml`, then push that commit to the
 `release` branch (`git push origin main:release`); the workflow makes a draft release
-`v<version>` with the packages, `bankstander-<version>-android-arm64.apk` and
+`v<version>` with the packages, `bankstander-<version>-android-arm64.apk`,
+`bankstander-<version>-update.txt` (the signed list of those files with their sizes and
+SHA-256, for the app to check an update against before installing it) and
 `SHA256SUMS.txt`, each with a build provenance attestation
 (`gh attestation verify <file> --repo Extreme-Hunt/bankstander`). Then publish the draft
-(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
-Linux (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
+(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows,
+Linux and Android, signed with throwaway keys (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
 busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
 branch: `gh workflow run release.yml --ref <branch>`).
 
@@ -789,26 +791,6 @@ that folder). sdkmanager and cargo-apk would write caches/keys to
 `C:\Android\.android`, so the build shell unsets it and uses `ANDROID_USER_HOME`
 instead (below).
 
-### Release signing
-
-The Release workflow signs the APK with the same key as the build PC, from two secrets of
-the GitHub environment `release`, which only the `release` branch may use: `ANDROID_KEYSTORE`
-(the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. It refuses an APK whose certificate
-is not the pinned one (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
-update. Set them once, in PowerShell (the second asks for the password; paste it from the
-password manager):
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\bankstander\signing\release.keystore")) |
-    gh secret set ANDROID_KEYSTORE --env release --repo Extreme-Hunt/bankstander
-gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo Extreme-Hunt/bankstander
-```
-
-Whoever can push to `release`, or takes over the GitHub account, can sign an APK every phone
-with the app takes as an update: keep two-factor sign-in on, and look at what goes to
-`release`. The key can't be replaced, so the backup of the signing folder stays the copy that
-matters.
-
 ### Build
 
 Git Bash, from the repo root:
@@ -902,6 +884,54 @@ this finishes: <job>" and the window closes when it is done.
   can read and change it. A changed copy is still format- and version-checked before
   the app writes it into the game.
 - Device checks: not yet recorded (see `docs/device-checklist.md`).
+
+## Release signing
+
+The Release workflow signs with two keys, each from secrets of the GitHub environment
+`release`, which only the `release` branch may use. Set them in PowerShell.
+
+Whoever can push to `release`, or takes over the GitHub account, can sign with both: keep
+two-factor sign-in on, and look at what goes to `release`.
+
+### The APK key
+
+The workflow signs the APK with the same key as the build PC: `ANDROID_KEYSTORE` (the
+keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. It refuses an APK whose certificate is
+not the pinned one (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
+update. Set them once (the second asks for the password; paste it from the password
+manager):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\bankstander\signing\release.keystore")) |
+    gh secret set ANDROID_KEYSTORE --env release --repo Extreme-Hunt/bankstander
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo Extreme-Hunt/bankstander
+```
+
+Whoever has this key can sign an APK every phone with the app takes as an update. It can't
+be replaced, so the backup of the signing folder stays the copy that matters.
+
+### The update key
+
+The workflow signs `bankstander-<version>-update.txt` with an Ed25519 key: `UPDATE_KEY`
+(the text of `update-key.pem`) and `UPDATE_KEY_PASSWORD`. Its public half is built into the
+app (`crates/bankstander/assets/keys/update-ed25519.pub`), and the workflow refuses a key
+that doesn't belong to it. Whoever has the key and its password can sign an update that
+every copy installs.
+
+The key now lives only in the password manager and in GitHub: the local copy was deleted.
+To set the secrets again, restore the two files from that backup into the signing folder,
+then delete them after:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\bankstander\signing"
+gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander --body (Get-Content "$dir\update-key.pem" -Raw)
+gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander --body (Get-Content "$dir\update-key.password" -Raw)
+```
+
+**Don't run `scripts/update-key.sh` to get the files back.** It makes a NEW key, which
+breaks updating for every installed copy: each one refuses what the new key signs, until
+someone installs a release with the new public key by hand. Use it only if the key is truly
+lost.
 
 ## Third-party notes
 
