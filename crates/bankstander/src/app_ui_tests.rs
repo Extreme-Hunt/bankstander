@@ -563,7 +563,8 @@ fn copy_log_says_copied_only_when_the_phone_did() {
     h.run_steps(2);
     accounts_tests::show_results(&mut h);
     let key = 0x00c0_9e10_9001_u64;
-    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200);
+    let now = h.ctx.input(|i| i.time);
+    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200, now);
     h.run_steps(2);
     assert!(h.query_by_label_contains("Copied the last").is_none(), "not before the phone answers");
     assert!(crate::native_bus::requests().deliver(&format!("{}:6java.lang.SecurityException: denied", key as i64)));
@@ -572,10 +573,46 @@ fn copy_log_says_copied_only_when_the_phone_did() {
     let toasts = app(&h).toasts.texts_for_test();
     assert!(toasts.iter().any(|t| t == "Could not copy the log: java.lang.SecurityException: denied"), "{toasts:?}");
     let key = key + 1;
-    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200);
+    let now = h.ctx.input(|i| i.time);
+    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200, now);
     assert!(crate::native_bus::requests().deliver(&format!("{}:5", key as i64)));
     h.run_steps(2);
     assert!(h.query_by_label("Copied the last 200 lines.").is_some(), "copied");
+}
+
+/// The phone may never answer (its UI thread stuck): the button stays off while it still
+/// may, then the copy is given up with the failed answer's toast and the button is on
+/// again; an answer coming after that is ignored (no second toast, no "Copied…").
+#[test]
+fn copy_log_gives_up_when_the_phone_never_answers() {
+    let mut h = harness("copy-log-timeout", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    accounts_tests::show_results(&mut h);
+    let off = |h: &AppHarness| h.get_by_label("Copy log").accesskit_node().is_disabled();
+    let failed = |h: &AppHarness| app(h).toasts.texts_for_test().into_iter().filter(|t| t.starts_with("Could not copy the log")).collect::<Vec<_>>();
+    assert!(!off(&h), "on before a copy");
+    let key = 0x00c0_9e10_9101_u64;
+    let t0 = h.ctx.input(|i| i.time);
+    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200, t0);
+    h.input_mut().time = Some(t0 + 4.9);
+    h.run_steps(2);
+    assert!(off(&h), "off while the phone may still answer");
+    assert!(failed(&h).is_empty(), "{:?}", failed(&h));
+    h.input_mut().time = Some(t0 + 5.1);
+    h.run_steps(2);
+    assert!(!off(&h), "on again once the wait is over");
+    assert_eq!(failed(&h), ["Could not copy the log: the phone did not answer in 5 seconds."]);
+    // The phone answers after all, too late: both kinds of answer are ignored.
+    assert!(crate::native_bus::requests().deliver(&format!("{}:6late", key as i64)));
+    assert!(crate::native_bus::requests().deliver(&format!("{}:5", key as i64)));
+    h.run_steps(2);
+    h.input_mut().time = None;
+    assert_eq!(failed(&h).len(), 1, "{:?}", failed(&h));
+    assert!(h.query_by_label_contains("Copied the last").is_none(), "a late answer shows nothing");
+    assert!(!off(&h));
 }
 
 #[test]

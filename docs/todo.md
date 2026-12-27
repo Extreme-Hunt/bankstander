@@ -59,8 +59,6 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   dialog's speed, and the Game folder setting on Windows.
 - [ ] Linux and macOS desktops: built and checked on Windows only (cross `cargo check`
   and clippy); run the checklist's "Desktop (Linux, macOS)" part on a real machine.
-- [ ] Copy log on the phone: if the phone never answers the clipboard request, the
-  button stays off until the app restarts (no timeout).
 
 ## Done
 

@@ -98,9 +98,8 @@ pub struct SettingsScreen {
     /// Beside "Copy log": what the last one did, when it didn't fail (a failure is a
     /// toast).
     log_note: Option<String>,
-    /// A copy the phone hasn't answered yet: its request (`native_bus`) and the number of
-    /// lines.
-    copying: Option<(u64, usize)>,
+    /// A copy the phone hasn't answered yet.
+    copying: Option<Copying>,
     /// The third-party notices are shown ("Licences").
     licences: bool,
     /// "Keep backups" being changed, when it differs from the saved setting.
@@ -115,6 +114,21 @@ pub struct SettingsScreen {
 /// The log lines "Copy log" copies, the newest last.
 const LOG_LINES: usize = 200;
 
+/// How long, in seconds, the phone has to answer a copy before it is given up (its UI
+/// thread stuck): the button is on again, and the toast says so.
+const COPY_WAIT: f64 = 5.0;
+
+/// A copy on the phone, waiting for its answer.
+#[derive(Clone, Copy)]
+struct Copying {
+    /// Its request (`native_bus`).
+    id: u64,
+    /// The number of lines.
+    n: usize,
+    /// When it is given up, in egui's input time.
+    until: f64,
+}
+
 impl SettingsScreen {
     /// Settings whose "Copy log" reads the log in `log_dir`.
     pub fn new(log_dir: std::path::PathBuf) -> SettingsScreen {
@@ -124,9 +138,9 @@ impl SettingsScreen {
     /// Waits for the phone's answer to copy request `id` of `n` lines, as an Android
     /// "Copy log" does.
     #[cfg(test)]
-    pub(crate) fn await_copy_for_test(&mut self, id: u64, n: usize) {
+    pub(crate) fn await_copy_for_test(&mut self, id: u64, n: usize, now: f64) {
         crate::native_bus::requests().start(id);
-        self.copying = Some((id, n));
+        self.copying = Some(Copying { id, n, until: now + COPY_WAIT });
     }
 
     #[cfg_attr(target_os = "android", allow(unused_variables))]
@@ -233,7 +247,7 @@ impl SettingsScreen {
     /// scrolls it into view. Failures not yet seen open are counted in its header
     /// ("Results · 1 failed"), so one in a run that wasn't scrolled to is never hidden.
     fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, out: &mut Outcome, may_scroll: bool) {
-        self.take_copy_answer(out);
+        self.take_copy_answer(ui.input(|i| i.time), out);
         let show = ctl.take_scroll();
         let title = match ctl.unseen_failures() {
             0 => "Results".to_string(),
@@ -312,19 +326,28 @@ impl SettingsScreen {
         };
         let n = text.lines().count();
         match put_on_clipboard(ctx, text) {
-            Ok(Some(id)) => self.copying = Some((id, n)),
+            Ok(Some(id)) => self.copying = Some(Copying { id, n, until: ctx.input(|i| i.time) + COPY_WAIT }),
             Ok(None) => self.copied(n, Ok(()), out),
             Err(e) => self.copied(n, Err(e), out),
         }
     }
 
-    /// The phone's answer to the copy under way, once it came.
-    fn take_copy_answer(&mut self, out: &mut Outcome) {
-        let Some((id, n)) = self.copying else { return };
-        if let Some(answer) = crate::native_bus::requests().take(id) {
-            self.copying = None;
-            self.copied(n, answer.map_or(Ok(()), Err), out);
-        }
+    /// The phone's answer to the copy under way, once it came; at `now` past its wait, a
+    /// failure (the request is dropped, so a later answer is ignored).
+    fn take_copy_answer(&mut self, now: f64, out: &mut Outcome) {
+        let Some(Copying { id, n, until }) = self.copying else { return };
+        let mut requests = crate::native_bus::requests();
+        let r = match requests.take(id) {
+            Some(answer) => answer.map_or(Ok(()), Err),
+            None if now >= until => {
+                requests.forget(id);
+                Err(format!("the phone did not answer in {COPY_WAIT} seconds."))
+            }
+            None => return,
+        };
+        drop(requests);
+        self.copying = None;
+        self.copied(n, r, out);
     }
 
     /// A copy of `n` lines ended: "Copied…" beside the button, or a Failed toast.
