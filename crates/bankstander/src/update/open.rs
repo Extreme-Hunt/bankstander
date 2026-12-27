@@ -79,9 +79,12 @@ mod tests {
     #[test]
     fn the_page_is_fixed() {
         assert_eq!(RELEASE_PAGE, "https://github.com/Extreme-Hunt/bankstander/releases/latest");
-        let (_, args) = opener(std::env::consts::OS, None, RELEASE_PAGE).unwrap_or_default();
-        assert!(args.is_empty() || args == vec![OsString::from(RELEASE_PAGE)], "{args:?}");
-        // What open_release_page runs is built from the page alone.
-        assert_eq!(release_opener(std::env::consts::OS, Some(OsString::from("R"))), opener(std::env::consts::OS, Some(OsString::from("R")), RELEASE_PAGE));
+        // What open_release_page runs on each desktop: the page is its only argument.
+        for os in ["windows", "linux", "macos"] {
+            let (_, args) = release_opener(os, Some(OsString::from("R"))).unwrap_or_else(|| panic!("{os}"));
+            assert_eq!(args, [OsString::from(RELEASE_PAGE)], "{os}");
+        }
+        // The phone opens it through Java, not a program.
+        assert_eq!(release_opener("android", None), None);
     }
 }
