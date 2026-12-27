@@ -176,6 +176,31 @@ fn no_banner_and_no_request_with_the_setting_off() {
     assert!(h.query_by_label(&banner_text(major(1))).is_none(), "no banner with the setting off");
 }
 
+/// The setting already off in `settings.txt` when the app starts: it asks nothing, from
+/// the first frame on.
+#[test]
+fn no_request_when_started_with_the_setting_off() {
+    let dir = scratch_current("update-started-off");
+    let store = crate::settings::LocalPaths::of(&dir.parent().unwrap().join("cache")).store();
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "pc.update_notify=false\n").unwrap();
+    let web = web_with(major(1));
+    let asked = web.clone();
+    let mut h = with_app_made(Harness::builder().with_size(DESKTOP), move |ctx| {
+        let mut app = open_dir(ctx, dir);
+        app.set_update_web_for_test(asked);
+        app
+    });
+    assert!(app(&h).ctl.settings_known() && !app(&h).display.settings.update_notify, "read as off at start");
+    for screen in [Screen::Accounts, Screen::Swaps, Screen::Settings] {
+        show_screen(&mut h, screen);
+        h.run_steps(5);
+    }
+    assert_eq!(app(&h).update.status(), Status::NotYet);
+    assert_eq!(calls(&web), 0, "nothing sent");
+    assert!(h.query_by_label(&banner_text(major(1))).is_none());
+}
+
 #[test]
 fn check_for_updates_says_newest_or_out() {
     let web = web_with(Version::this());
