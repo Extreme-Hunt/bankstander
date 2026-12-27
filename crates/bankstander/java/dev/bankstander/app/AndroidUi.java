@@ -3,6 +3,7 @@ package dev.bankstander.app;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -21,6 +22,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -1338,6 +1340,24 @@ public final class AndroidUi {
                 }
             }
         });
+    }
+
+    /**
+     * Opens {@code url} in the phone's browser (Download's release page) as a new task.
+     * Returns null when it did, else why not: nothing it throws escapes. The reason is the
+     * exception's kind only (its message names the Intent, the URL with it).
+     */
+    public static String openUrl(Activity act, String url) {
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(view);
+            return null;
+        } catch (ActivityNotFoundException e) {
+            return "no browser is installed";
+        } catch (Throwable t) {
+            return t.getClass().getSimpleName();
+        }
     }
 
     /** Moves the app's task to the background (Back at the root of the app), on the UI thread. */

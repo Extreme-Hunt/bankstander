@@ -14,6 +14,7 @@ use version::Version;
 
 pub(crate) mod check;
 pub(crate) mod net;
+pub(crate) mod open;
 // Read by phase 2's downloads (docs/plans/2026-12-27-updater.md).
 #[allow(dead_code)]
 pub(crate) mod signed;

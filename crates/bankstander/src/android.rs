@@ -392,6 +392,26 @@ pub fn copy_text(id: u64, text: &str) -> Result<(), String> {
     .ok_or_else(|| "the phone could not be asked".to_string())
 }
 
+/// Opens `url` in the phone's browser (`AndroidUi.openUrl`: ACTION_VIEW as a new task);
+/// `Err(why)` when it couldn't.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if BRIDGE.get().is_none() {
+        return Err("the Android bridge is unavailable".into());
+    }
+    with_bridge("openUrl", |env, b, class| {
+        let url = env.new_string(url)?;
+        let args = [JValue::Object(&b.activity), JValue::Object(&url)];
+        let why = env.call_static_method(class, jni_str!("openUrl"), jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;"), &args)?.l()?;
+        if why.is_null() {
+            return Ok(None);
+        }
+        let why = env.cast_local::<JString>(why)?;
+        Ok(Some(why.try_to_string(env)?))
+    })
+    .ok_or_else(|| "the phone could not be asked".to_string())?
+    .map_or(Ok(()), Err)
+}
+
 /// Moves the app's task to the background, as Back does at the root of an app.
 pub fn move_to_back() {
     with_bridge("moveToBack", |env, b, class| {
