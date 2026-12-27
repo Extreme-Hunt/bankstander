@@ -2035,6 +2035,8 @@ mod readme_shots_tests;
 
 #[path = "app_update_tests.rs"]
 mod update_tests;
+#[path = "app_demo_video_tests.rs"]
+mod demo_video_tests;
 
 /// Settings: setup first (the folders), then the appearance sections, Results last and
 /// closed; on the phone, without the folders, Display first.
