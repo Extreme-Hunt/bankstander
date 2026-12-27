@@ -57,5 +57,5 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 eframe = { version = "0.38", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.15"
 libc = "0.2"
-jni = "0.21"
+jni = "0.22"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }

@@ -7,19 +7,18 @@
 
 use std::sync::OnceLock;
 
-use jni::objects::{GlobalRef, JClass, JIntArray, JObject, JObjectArray, JString, JValue};
-use jni::{JNIEnv, JavaVM, NativeMethod};
+use jni::objects::{JClass, JIntArray, JObject, JObjectArray, JString};
+use jni::refs::Global;
+use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
 use winit::platform::android::activity::AndroidApp;
 
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dex/classes.dex"));
 const CLASS: &str = "dev.bankstander.app.AndroidUi";
-/// Local refs reserved per JNI call; each call creates at most a handful.
-const LOCAL_FRAME: i32 = 16;
 
 struct Bridge {
     vm: JavaVM,
-    activity: GlobalRef,
-    class: GlobalRef,
+    activity: Global<JObject<'static>>,
+    class: Global<JClass<'static>>,
 }
 
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
@@ -32,12 +31,14 @@ pub fn init(app: &AndroidApp) {
             let _ = BRIDGE.set(b);
             // Before the lifecycle hook that calls it is installed.
             with_bridge("registerNatives", |env, _, class| {
-                let flush = NativeMethod { name: "flushDraft".into(), sig: "()V".into(), fn_ptr: flush_draft as *mut std::ffi::c_void };
-                env.register_native_methods(class, &[flush])
+                // SAFETY: `flush_draft` is a static native method of signature ()V.
+                let flush = unsafe { NativeMethod::from_raw_parts(jni_str!("flushDraft"), jni_str!("()V"), flush_draft as *mut std::ffi::c_void) };
+                // SAFETY: as above; the class is AndroidUi, which declares it.
+                unsafe { env.register_native_methods(class, &[flush]) }
             });
             // The window's keyboard mode, the keyboard's height and the lifecycle hook.
             with_bridge("init", |env, b, class| {
-                env.call_static_method(class, "init", "(Landroid/app/Activity;)V", &[JValue::Object(b.activity.as_obj())])?;
+                env.call_static_method(class, jni_str!("init"), jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&b.activity)])?;
                 Ok(())
             });
         }
@@ -48,7 +49,7 @@ pub fn init(app: &AndroidApp) {
 /// `AndroidUi.flushDraft`: an activity pauses or stops, so the app may lose its process;
 /// starts writing the settings changes not written yet, and writes the draft of unsaved
 /// edits (on Java's main thread; the draft is small).
-extern "system" fn flush_draft(_env: JNIEnv, _class: JClass) {
+extern "system" fn flush_draft<'l>(_env: EnvUnowned<'l>, _class: JClass<'l>) {
     // A panic must not cross into Java.
     // The settings changes not written yet go now, on the writer's own thread.
     if let Err(p) = std::panic::catch_unwind(crate::settings::kick_installed) {
@@ -63,61 +64,46 @@ extern "system" fn flush_draft(_env: JNIEnv, _class: JClass) {
 
 fn load(app: &AndroidApp) -> Result<Bridge, String> {
     // SAFETY: android-activity hands out the process's JavaVM and the activity's global ref.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.map_err(|e| e.to_string())?;
-    let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
-    // A local frame frees the temporary local refs; only the global refs survive.
-    let result = env.with_local_frame(LOCAL_FRAME, |env| -> jni::errors::Result<(GlobalRef, GlobalRef)> {
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) };
+    // The attachment is permanent and runs in a local frame of its own, which frees the
+    // temporary local refs (only the global refs survive); a Java exception comes back
+    // as an error (with its stack trace), cleared.
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<(Global<JObject<'static>>, Global<JClass<'static>>)> {
         // SAFETY: the pointer is a valid global reference owned by NativeActivity.
-        let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject) };
         let activity = env.new_global_ref(activity)?;
         // The class loader may keep reading the buffer, so it gets 'static memory.
         let dex: &'static mut [u8] = Box::leak(DEX.to_vec().into_boxed_slice());
         // SAFETY: `dex` is leaked, so it outlives the buffer.
         let buf = unsafe { env.new_direct_byte_buffer(dex.as_mut_ptr(), dex.len()) }?;
-        let parent = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let parent = env
+            .call_method(&activity, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?
+            .l()?;
         let loader = env.new_object(
-            "dalvik/system/InMemoryDexClassLoader",
-            "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+            jni_str!("dalvik/system/InMemoryDexClassLoader"),
+            jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
             &[JValue::Object(&buf), JValue::Object(&parent)],
         )?;
         let name = env.new_string(CLASS)?;
         let class = env
-            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
+            .call_method(&loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[JValue::Object(&name)])?
             .l()?;
+        let class = env.cast_local::<JClass>(class)?;
         Ok((activity, env.new_global_ref(class)?))
     });
-    match result {
-        Ok((activity, class)) => Ok(Bridge { vm, activity, class }),
-        Err(e) => Err(describe(&mut env, e)),
-    }
+    let (activity, class) = result.map_err(|e| e.to_string())?;
+    Ok(Bridge { vm, activity, class })
 }
 
-/// Clears a pending Java exception (logging it) and returns a message.
-fn describe(env: &mut JNIEnv, e: jni::errors::Error) -> String {
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
-        let _ = env.exception_clear();
-    }
-    e.to_string()
-}
-
-fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> jni::errors::Result<T>) -> Option<T> {
+fn with_bridge<T>(what: &str, f: impl FnOnce(&mut Env, &Bridge, &JClass) -> jni::errors::Result<T>) -> Option<T> {
     let b = BRIDGE.get()?;
-    let mut env = match b.vm.attach_current_thread_permanently() {
-        Ok(env) => env,
-        Err(e) => {
-            log::error!("{what}: attach failed: {e}");
-            return None;
-        }
-    };
-    let class: &JClass = b.class.as_obj().into();
-    // This thread stays attached and never returns to Java, so local refs would never
-    // be freed (ART aborts at ~512); every call gets its own local frame.
-    match env.with_local_frame(LOCAL_FRAME, |env| f(env, b, class)) {
+    // This thread stays attached and never returns to Java, so local refs would never be
+    // freed (ART aborts at ~512): every call runs in a local frame of its own, which the
+    // attachment pushes. A Java exception comes back as an error, cleared.
+    match b.vm.attach_current_thread(|env| f(env, b, &b.class)) {
         Ok(v) => Some(v),
         Err(e) => {
-            let msg = describe(&mut env, e);
-            log::error!("{what}: {msg}");
+            log::error!("{what}: {e}");
             None
         }
     }
@@ -125,7 +111,7 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> j
 
 /// The look's arguments as Java takes them after the fonts folder: `ppp, titlePx,
 /// textPx, bodyPx, widthPx, padPx, touchPx, dim, edgeControl, primaryFill` (`None`: zeros, so Java picks its defaults).
-fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, 'static>; 10] {
+fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static>; 10] {
     let (ppp, title_px, text_px, body_px, width, pad, touch, dim, edge_control, primary_fill) =
         look.map_or((0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, 0), |l| {
             (l.px_per_point, l.title_px, l.text_px, l.body_px, l.width_px, l.pad_px, l.touch_px, l.dim, l.edge_control, l.primary_fill)
@@ -144,11 +130,8 @@ fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, '
     ]
 }
 
-/// The JNI signature of the look's arguments (see [`look_args`]).
-const LOOK_SIG: &str = "FFFFIIIFII";
-
 /// The rects as Java takes them: the window's `l, t, r, b`, then the field's.
-fn rect_args(at: crate::text_input::InlineRects) -> [JValue<'static, 'static>; 8] {
+fn rect_args(at: crate::text_input::InlineRects) -> [JValue<'static>; 8] {
     let [a, b, c, d] = at.window;
     let [e, f, g, h] = at.field;
     [a, b, c, d, e, f, g, h].map(JValue::Int)
@@ -170,7 +153,7 @@ pub fn show_inline(
         let text = env.new_string(text)?;
         let hint = env.new_string(hint)?;
         let fonts_dir = env.new_string(&look.fonts_dir)?;
-        let mut args = vec![JValue::Object(b.activity.as_obj()), JValue::Long(id as i64)];
+        let mut args = vec![JValue::Object(&b.activity), JValue::Long(id as i64)];
         args.extend(rect_args(at));
         args.extend([
             JValue::Object(&text),
@@ -184,11 +167,13 @@ pub fn show_inline(
             JValue::Int(look.ink),
             JValue::Int(look.hint_ink),
             JValue::Int(look.edge),
-            JValue::Bool(numeric.into()),
+            JValue::Bool(numeric),
             JValue::Int(max_digits),
         ]);
-        let sig = "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIIIZI)V";
-        env.call_static_method(class, "showInline", sig, &args)?;
+        const SIG: jni::signature::MethodSignature = jni_sig!(
+            "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIIIZI)V"
+        );
+        env.call_static_method(class, jni_str!("showInline"), SIG, &args)?;
         Ok(())
     })
     .is_some()
@@ -199,7 +184,7 @@ pub fn move_inline(id: u64, at: crate::text_input::InlineRects) {
     with_bridge("moveInline", |env, _, class| {
         let mut args = vec![JValue::Long(id as i64)];
         args.extend(rect_args(at));
-        env.call_static_method(class, "moveInline", "(JIIIIIIII)V", &args)?;
+        env.call_static_method(class, jni_str!("moveInline"), jni_sig!("(JIIIIIIII)V"), &args)?;
         Ok(())
     });
 }
@@ -208,7 +193,7 @@ pub fn move_inline(id: u64, at: crate::text_input::InlineRects) {
 pub fn set_inline_text(id: u64, text: &str) {
     with_bridge("setInlineText", |env, _, class| {
         let text = env.new_string(text)?;
-        env.call_static_method(class, "setInlineText", "(JLjava/lang/String;)V", &[JValue::Long(id as i64), JValue::Object(&text)])?;
+        env.call_static_method(class, jni_str!("setInlineText"), jni_sig!("(JLjava/lang/String;)V"), &[JValue::Long(id as i64), JValue::Object(&text)])?;
         Ok(())
     });
 }
@@ -216,7 +201,7 @@ pub fn set_inline_text(id: u64, text: &str) {
 /// Ends typing in field `id`: its native field goes and sends its text as the result.
 pub fn hide_inline(id: u64) {
     with_bridge("hideInline", |env, _, class| {
-        env.call_static_method(class, "hideInline", "(J)V", &[JValue::Long(id as i64)])?;
+        env.call_static_method(class, jni_str!("hideInline"), jni_sig!("(J)V"), &[JValue::Long(id as i64)])?;
         Ok(())
     });
 }
@@ -224,7 +209,7 @@ pub fn hide_inline(id: u64) {
 /// How far up from the bottom of the window the keyboard reaches, in pixels (0 when it
 /// is down). Java keeps it up to date on its UI thread.
 pub fn keyboard_px() -> i32 {
-    with_bridge("keyboard", |env, _, class| env.call_static_method(class, "keyboard", "()I", &[])?.i()).unwrap_or(0)
+    with_bridge("keyboard", |env, _, class| env.call_static_method(class, jni_str!("keyboard"), jni_sig!("()I"), &[])?.i()).unwrap_or(0)
 }
 
 /// Opens the native add dialog (see `add_dialog`) with `query` in its box and its closing
@@ -238,7 +223,7 @@ pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, close: &st
         let close = env.new_string(close)?;
         let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
         let mut args = vec![
-            JValue::Object(b.activity.as_obj()),
+            JValue::Object(&b.activity),
             JValue::Long(id as i64),
             JValue::Object(&title),
             JValue::Object(&hint),
@@ -247,10 +232,11 @@ pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, close: &st
             JValue::Object(&fonts_dir),
         ];
         args.extend(look_args(look));
-        let sig = format!(
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V"
+        // The look's arguments end it (FFFFIIIFII, see `look_args`).
+        const SIG: jni::signature::MethodSignature = jni_sig!(
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFFIIIFII)V"
         );
-        env.call_static_method(class, "showAddDialog", sig, &args)?;
+        env.call_static_method(class, jni_str!("showAddDialog"), SIG, &args)?;
         Ok(())
     })
     .is_some()
@@ -263,8 +249,8 @@ pub fn set_add_heading(id: u64, title: &str, hint: &str) {
         let hint = env.new_string(hint)?;
         env.call_static_method(
             class,
-            "setAddHeading",
-            "(JLjava/lang/String;Ljava/lang/String;)V",
+            jni_str!("setAddHeading"),
+            jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
             &[JValue::Long(id as i64), JValue::Object(&title), JValue::Object(&hint)],
         )?;
         Ok(())
@@ -274,24 +260,24 @@ pub fn set_add_heading(id: u64, title: &str, hint: &str) {
 /// Closes add dialog `id` without it reporting back (its owner dropped it).
 pub fn close_add_dialog(id: u64) {
     with_bridge("closeAddDialog", |env, _, class| {
-        env.call_static_method(class, "closeAddDialog", "(J)V", &[JValue::Long(id as i64)])?;
+        env.call_static_method(class, jni_str!("closeAddDialog"), jni_sig!("(J)V"), &[JValue::Long(id as i64)])?;
         Ok(())
     });
 }
 
 /// A `String[]` of `each` row's string (`None`: a null element).
 fn string_array<'l>(
-    env: &mut JNIEnv<'l>,
+    env: &mut Env<'l>,
     rows: &[crate::add_dialog::AddRow],
     each: impl Fn(&crate::add_dialog::AddRow) -> Option<String>,
 ) -> jni::errors::Result<JObjectArray<'l>> {
-    let arr = env.new_object_array(rows.len() as i32, "java/lang/String", JObject::null())?;
+    let arr = env.new_object_array(rows.len() as i32, jni_str!("java/lang/String"), JObject::null())?;
     for (i, r) in rows.iter().enumerate() {
         if let Some(s) = each(r) {
             let s = env.new_string(s)?;
-            env.set_object_array_element(&arr, i as i32, &s)?;
+            arr.set_element(env, i, &s)?;
             // Freed at once: up to 50 rows, and the call's frame holds only a handful.
-            env.delete_local_ref(s)?;
+            env.delete_local_ref(s);
         }
     }
     Ok(arr)
@@ -303,24 +289,23 @@ const NO_ID: i32 = i32::MIN;
 /// Replaces the rows of add dialog `id`.
 pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
     with_bridge("setAddRows", |env, _, class| {
-        let n = rows.len() as i32;
         let labels = string_array(env, rows, |r| Some(r.label.clone()))?;
         let icons = string_array(env, rows, |r| r.icon.as_ref().map(|p| p.to_string_lossy().into_owned()))?;
         // What an item row shows while it has no sprite.
         let letters = string_array(env, rows, |r| r.id.map(|_| r.letters()))?;
-        let ids = env.new_int_array(n)?;
+        let ids = env.new_int_array(rows.len())?;
         let id_vals: Vec<i32> = rows.iter().map(|r| r.id.unwrap_or(NO_ID)).collect();
-        env.set_int_array_region(&ids, 0, &id_vals)?;
+        ids.set_region(env, 0, &id_vals)?;
         let note = env.new_string(crate::add_dialog::limit_note(cut).unwrap_or(""))?;
-        let ticked = env.new_boolean_array(n)?;
-        let tick_vals: Vec<u8> = rows.iter().map(|r| r.ticked as u8).collect();
-        env.set_boolean_array_region(&ticked, 0, &tick_vals)?;
+        let ticked = env.new_boolean_array(rows.len())?;
+        let tick_vals: Vec<bool> = rows.iter().map(|r| r.ticked).collect();
+        ticked.set_region(env, 0, &tick_vals)?;
         // A row's warning line (null: none).
         let notes = string_array(env, rows, |r| r.note.clone())?;
         env.call_static_method(
             class,
-            "setAddRows",
-            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[Z[Ljava/lang/String;Ljava/lang/String;)V",
+            jni_str!("setAddRows"),
+            jni_sig!("(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[Z[Ljava/lang/String;Ljava/lang/String;)V"),
             &[
                 JValue::Long(id as i64),
                 JValue::Object(&labels),
@@ -340,11 +325,12 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
 /// `native_bus::decode`).
 pub fn poll_text_input() -> Option<String> {
     with_bridge("poll", |env, _, class| {
-        let obj = env.call_static_method(class, "poll", "()Ljava/lang/String;", &[])?.l()?;
+        let obj = env.call_static_method(class, jni_str!("poll"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
         if obj.is_null() {
             return Ok(None);
         }
-        Ok(Some(env.get_string(&JString::from(obj))?.into()))
+        let text = env.cast_local::<JString>(obj)?;
+        Ok(Some(text.try_to_string(env)?))
     })
     .flatten()
 }
@@ -353,13 +339,13 @@ pub fn poll_text_input() -> Option<String> {
 /// while the window has none yet. Java reads them on its UI thread; this only copies them.
 pub fn insets_px() -> Option<[i32; 4]> {
     with_bridge("insets", |env, _, class| {
-        let obj = env.call_static_method(class, "insets", "()[I", &[])?.l()?;
+        let obj = env.call_static_method(class, jni_str!("insets"), jni_sig!("()[I"), &[])?.l()?;
         if obj.is_null() {
             return Ok(None);
         }
-        let arr = JIntArray::from(obj);
+        let arr = env.cast_local::<JIntArray>(obj)?;
         let mut px = [0i32; 4];
-        env.get_int_array_region(&arr, 0, &mut px)?;
+        arr.get_region(env, 0, &mut px)?;
         Ok(Some(px))
     })
     .flatten()
@@ -373,8 +359,8 @@ pub fn restart(app: &AndroidApp) {
     with_bridge("restart", |env, _, class| {
         // SAFETY: the pointer is a valid global reference owned by NativeActivity; it is
         // only borrowed here (a JObject deletes nothing when dropped).
-        let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
-        env.call_static_method(class, "restart", "(Landroid/app/Activity;)V", &[JValue::Object(&activity)])?;
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject) };
+        env.call_static_method(class, jni_str!("restart"), jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&activity)])?;
         Ok(())
     });
 }
@@ -388,8 +374,8 @@ pub fn copy_text(id: u64, text: &str) -> Result<(), String> {
     }
     with_bridge("copyText", |env, b, class| {
         let text = env.new_string(text)?;
-        let args = [JValue::Object(b.activity.as_obj()), JValue::Long(id as i64), JValue::Object(&text)];
-        env.call_static_method(class, "copyText", "(Landroid/app/Activity;JLjava/lang/String;)V", &args)?;
+        let args = [JValue::Object(&b.activity), JValue::Long(id as i64), JValue::Object(&text)];
+        env.call_static_method(class, jni_str!("copyText"), jni_sig!("(Landroid/app/Activity;JLjava/lang/String;)V"), &args)?;
         Ok(())
     })
     .ok_or_else(|| "the phone could not be asked".to_string())
@@ -398,7 +384,7 @@ pub fn copy_text(id: u64, text: &str) -> Result<(), String> {
 /// Moves the app's task to the background, as Back does at the root of an app.
 pub fn move_to_back() {
     with_bridge("moveToBack", |env, b, class| {
-        env.call_static_method(class, "moveToBack", "(Landroid/app/Activity;)V", &[JValue::Object(b.activity.as_obj())])?;
+        env.call_static_method(class, jni_str!("moveToBack"), jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&b.activity)])?;
         Ok(())
     });
 }
