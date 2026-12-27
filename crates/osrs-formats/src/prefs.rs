@@ -1,5 +1,5 @@
 //! `preferences2.dat`: big-endian records, then a tail of name-list sections (kind 3:
-//! hidden ground items).
+//! hidden ground items; kind 4: highlighted ground items).
 
 use crate::FormatError;
 use encoding_rs::WINDOWS_1252;
@@ -20,6 +20,9 @@ pub struct Record {
 /// The tail section kind that holds the hidden ground item names.
 pub const HIDDEN_GROUND_ITEMS: u16 = 3;
 
+/// The tail section kind that holds the highlighted ground item names.
+pub const HIGHLIGHTED_GROUND_ITEMS: u16 = 4;
+
 /// One section of the tail: `u16 kind, u16 n, n × NUL-terminated string`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TailSection {
@@ -32,7 +35,8 @@ pub struct Prefs {
     pub version: u8,
     pub records: Vec<Record>,
     /// After the records: `u16 section_count`, then the sections in file order.
-    /// A fresh account has none (`00 00`); others have one, kind 3.
+    /// A fresh account has none (`00 00`); others have kind 3, then kind 4 if any item
+    /// was highlighted.
     pub tail: Vec<TailSection>,
 }
 
@@ -177,17 +181,43 @@ impl Prefs {
 
     /// The hidden ground item names (empty if the file has no kind-3 section).
     pub fn hidden_ground_items(&self) -> &[String] {
-        self.tail.iter().find(|s| s.kind == HIDDEN_GROUND_ITEMS).map_or(&[], |s| &s.names)
+        self.names(HIDDEN_GROUND_ITEMS)
     }
 
-    /// The hidden ground item names, for editing. Adds an empty kind-3 section at the
-    /// end of the tail if there is none, so only call it to make an edit.
+    /// The hidden ground item names, for editing. Adds an empty kind-3 section if there is
+    /// none (before kind 4, else at the end of the tail), so only call it to make an edit.
     pub fn hidden_ground_items_mut(&mut self) -> &mut Vec<String> {
-        let i = match self.tail.iter().position(|s| s.kind == HIDDEN_GROUND_ITEMS) {
+        let at = self.tail.iter().position(|s| s.kind == HIGHLIGHTED_GROUND_ITEMS);
+        self.names_mut(HIDDEN_GROUND_ITEMS, at)
+    }
+
+    /// The highlighted ground item names (empty if the file has no kind-4 section).
+    pub fn highlighted_ground_items(&self) -> &[String] {
+        self.names(HIGHLIGHTED_GROUND_ITEMS)
+    }
+
+    /// The highlighted ground item names, for editing. Adds an empty kind-4 section if
+    /// there is none (right after kind 3, where the game writes it, else at the end of
+    /// the tail), so only call it to make an edit.
+    pub fn highlighted_ground_items_mut(&mut self) -> &mut Vec<String> {
+        let at = self.tail.iter().position(|s| s.kind == HIDDEN_GROUND_ITEMS).map(|i| i + 1);
+        self.names_mut(HIGHLIGHTED_GROUND_ITEMS, at)
+    }
+
+    /// The names of the first `kind` section (empty if there is none).
+    fn names(&self, kind: u16) -> &[String] {
+        self.tail.iter().find(|s| s.kind == kind).map_or(&[], |s| &s.names)
+    }
+
+    /// The names of the first `kind` section; one is added at `at` (`None`: the end) if
+    /// there is none.
+    fn names_mut(&mut self, kind: u16, at: Option<usize>) -> &mut Vec<String> {
+        let i = match self.tail.iter().position(|s| s.kind == kind) {
             Some(i) => i,
             None => {
-                self.tail.push(TailSection { kind: HIDDEN_GROUND_ITEMS, names: Vec::new() });
-                self.tail.len() - 1
+                let i = at.unwrap_or(self.tail.len());
+                self.tail.insert(i, TailSection { kind, names: Vec::new() });
+                i
             }
         };
         &mut self.tail[i].names
@@ -283,22 +313,36 @@ impl Prefs {
 
     /// Three-way merge: `theirs` (the file on disk now) with the user's changes from `base`
     /// to `mine` in the parts the editor edits: the bank tags (per tag, and their order;
-    /// see `tags::merge_tags`) and the hidden ground items (the user's adds and removes
-    /// apply to the game's list). Everything else is `theirs`'. A tag or the order both
-    /// changed differently is a clash, where `mine`'s is taken.
+    /// see `tags::merge_tags`) and the hidden and highlighted ground items (the user's adds
+    /// and removes apply to the game's lists; a name the user added to one list leaves the
+    /// other, so a name is in one list only). Everything else is `theirs`'. A tag or the
+    /// order both changed differently is a clash, where `mine`'s is taken.
     pub fn merge(base: &Prefs, mine: &Prefs, theirs: &Prefs) -> crate::Merged<Prefs> {
         let mut out = theirs.clone();
         let clashes = crate::tags::merge_tags(base, mine, theirs, &mut out);
-        let (b, m) = (base.hidden_ground_items(), mine.hidden_ground_items());
-        if b != m {
-            let mut list: Vec<String> = out.hidden_ground_items().iter().filter(|n| m.contains(n) || !b.contains(n)).cloned().collect();
+        let lists = [
+            (HIDDEN_GROUND_ITEMS, HIGHLIGHTED_GROUND_ITEMS, Prefs::hidden_ground_items_mut as fn(&mut Prefs) -> &mut Vec<String>),
+            (HIGHLIGHTED_GROUND_ITEMS, HIDDEN_GROUND_ITEMS, Prefs::highlighted_ground_items_mut),
+        ];
+        for (kind, other, kind_mut) in lists {
+            let (b, m) = (base.names(kind), mine.names(kind));
+            if b == m {
+                continue;
+            }
+            let added: Vec<String> = m.iter().filter(|n| !b.contains(n)).map(|n| n.to_lowercase()).collect();
+            let mut list: Vec<String> = out.names(kind).iter().filter(|n| m.contains(n) || !b.contains(n)).cloned().collect();
             for n in m.iter().filter(|n| !b.contains(n)) {
                 if !list.contains(n) {
                     list.push(n.clone());
                 }
             }
-            if list != out.hidden_ground_items() {
-                *out.hidden_ground_items_mut() = list;
+            if list != out.names(kind) {
+                *kind_mut(&mut out) = list;
+            }
+            // The game's own list of the other kind gives up a name mine just added here
+            // (in any case: the game matches names so).
+            if let Some(s) = out.tail.iter_mut().find(|s| s.kind == other) {
+                s.names.retain(|n| !added.contains(&n.to_lowercase()));
             }
         }
         crate::Merged { value: out, clashes }
@@ -731,6 +775,103 @@ pub(crate) mod tests {
         mine.hidden_ground_items_mut().push("Bones".into());
         mine.hidden_ground_items_mut().clear();
         assert_eq!(Prefs::merge(&fresh, &mine, &fresh).value.tail, Vec::new());
+    }
+
+    /// `fresh_bytes` with a tail of `sections` (kind, names) in that order.
+    fn with_tail(sections: &[(u16, &[&str])]) -> Vec<u8> {
+        let mut b = fresh_bytes();
+        b.truncate(b.len() - 2);
+        b.extend_from_slice(&(sections.len() as u16).to_be_bytes());
+        for (kind, names) in sections {
+            b.extend_from_slice(&kind.to_be_bytes());
+            b.extend_from_slice(&(names.len() as u16).to_be_bytes());
+            for n in *names {
+                b.extend_from_slice(n.as_bytes());
+                b.push(0);
+            }
+        }
+        b
+    }
+
+    /// The game's layout with both lists: count 2, kind 3 then kind 4. Both read, and it
+    /// writes back to the same bytes.
+    #[test]
+    fn hidden_and_highlighted_parse_and_roundtrip() {
+        let b = with_tail(&[(3, &["Bones"]), (4, &["Clue scroll (hard)", "Ranarr seed"])]);
+        let p = Prefs::parse(&b).unwrap();
+        assert_eq!(p.hidden_ground_items(), ["Bones".to_string()]);
+        assert_eq!(p.highlighted_ground_items(), ["Clue scroll (hard)", "Ranarr seed"].map(String::from));
+        assert_eq!(p.to_bytes().unwrap(), b);
+        assert!(Prefs::parse(&fresh_bytes()).unwrap().highlighted_ground_items().is_empty());
+    }
+
+    /// A first highlighted item adds kind 4 right after kind 3 (where the game puts it),
+    /// before any other section; without kind 3, at the end.
+    #[test]
+    fn first_highlighted_item_goes_after_kind_3() {
+        let mut p = Prefs::parse(&with_tail(&[(7, &["x"]), (3, &["Bones"]), (9, &["y"])])).unwrap();
+        p.highlighted_ground_items_mut().push("Ranarr seed".into());
+        assert_eq!(p.to_bytes().unwrap(), with_tail(&[(7, &["x"]), (3, &["Bones"]), (4, &["Ranarr seed"]), (9, &["y"])]));
+        let mut p = Prefs::parse(&fresh_bytes()).unwrap();
+        p.highlighted_ground_items_mut().push("Ranarr seed".into());
+        assert_eq!(p.to_bytes().unwrap(), with_tail(&[(4, &["Ranarr seed"])]));
+        // Then a first hidden item goes before it, in the game's order.
+        p.hidden_ground_items_mut().push("Bones".into());
+        assert_eq!(p.to_bytes().unwrap(), with_tail(&[(3, &["Bones"]), (4, &["Ranarr seed"])]));
+    }
+
+    /// Highlighted ground items merge as the hidden ones do: the user's adds and removes
+    /// apply to the game's list; nothing of mine changed is theirs as it is.
+    #[test]
+    fn merge_highlighted_ground_items_applies_my_adds_and_removes() {
+        let base = Prefs::parse(&with_tail(&[(3, &[]), (4, &["a", "b"])])).unwrap();
+        let mut mine = base.clone();
+        *mine.highlighted_ground_items_mut() = vec!["b".into(), "x".into()];
+        let mut theirs = base.clone();
+        theirs.highlighted_ground_items_mut().push("y".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty());
+        assert_eq!(m.value.highlighted_ground_items(), ["b", "y", "x"].map(String::from));
+        assert_eq!(Prefs::merge(&base, &base, &theirs).value, theirs);
+        // The same add on both sides: once, no clash.
+        let mut both = base.clone();
+        both.highlighted_ground_items_mut().push("x".into());
+        let m = Prefs::merge(&base, &both, &both);
+        assert!(m.clashes.is_empty());
+        assert_eq!(m.value.highlighted_ground_items(), ["a", "b", "x"].map(String::from));
+        // A fresh file, an item highlighted and taken off again: no section is added.
+        let fresh = Prefs::parse(&fresh_bytes()).unwrap();
+        let mut mine = fresh.clone();
+        mine.highlighted_ground_items_mut().push("Bones".into());
+        mine.highlighted_ground_items_mut().clear();
+        assert_eq!(Prefs::merge(&fresh, &mine, &fresh).value.tail, Vec::new());
+    }
+
+    /// A name mine moved from one list to the other while the game put it in the other
+    /// list: mine's move wins, so the name is in one list only.
+    #[test]
+    fn merge_keeps_a_name_in_one_list() {
+        let base = Prefs::parse(&with_tail(&[(3, &["Bones"]), (4, &["Coins"])])).unwrap();
+        let mut mine = base.clone();
+        mine.hidden_ground_items_mut().clear();
+        mine.highlighted_ground_items_mut().push("Bones".into());
+        mine.highlighted_ground_items_mut().retain(|n| n != "Coins");
+        mine.hidden_ground_items_mut().push("Coins".into());
+        let mut theirs = base.clone();
+        theirs.hidden_ground_items_mut().push("Coins".into());
+        theirs.highlighted_ground_items_mut().push("Bones".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert_eq!(m.value.hidden_ground_items(), ["Coins".to_string()]);
+        assert_eq!(m.value.highlighted_ground_items(), ["Bones".to_string()]);
+        // The game adds to the other list a name mine just added: mine's list keeps it.
+        let base = Prefs::parse(&with_tail(&[(3, &[]), (4, &[])])).unwrap();
+        let mut mine = base.clone();
+        mine.highlighted_ground_items_mut().push("Bones".into());
+        let mut theirs = base.clone();
+        theirs.hidden_ground_items_mut().push("Bones".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.value.hidden_ground_items().is_empty());
+        assert_eq!(m.value.highlighted_ground_items(), ["Bones".to_string()]);
     }
 
     #[test]

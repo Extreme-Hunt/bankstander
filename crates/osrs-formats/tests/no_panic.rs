@@ -42,6 +42,7 @@ fn no_panic_preferences2() {
         if let Ok(p) = Prefs::parse_any_version(b) {
             let _ = read_tags(&p);
             let _ = p.hidden_ground_items();
+            let _ = p.highlighted_ground_items();
             let _ = p.to_bytes();
             let _ = Prefs::merge(&p, &p, &p);
         }
