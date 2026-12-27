@@ -69,7 +69,9 @@ fn load(app: &AndroidApp) -> Result<Bridge, String> {
     // temporary local refs (only the global refs survive); a Java exception comes back
     // as an error (with its stack trace), cleared.
     let result = vm.attach_current_thread(|env| -> jni::errors::Result<(Global<JObject<'static>>, Global<JClass<'static>>)> {
-        // SAFETY: the pointer is a valid global reference owned by NativeActivity.
+        // SAFETY: the pointer is a global reference owned by NativeActivity, valid while
+        // the activity lives; JNI takes a global wherever a local is expected, and a
+        // JObject deletes nothing when dropped.
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject) };
         let activity = env.new_global_ref(activity)?;
         // The class loader may keep reading the buffer, so it gets 'static memory.
@@ -91,8 +93,17 @@ fn load(app: &AndroidApp) -> Result<Bridge, String> {
         let class = env.cast_local::<JClass>(class)?;
         Ok((activity, env.new_global_ref(class)?))
     });
-    let (activity, class) = result.map_err(|e| e.to_string())?;
+    let (activity, class) = result.map_err(error_text)?;
     Ok(Bridge { vm, activity, class })
+}
+
+/// A JNI error for the log: a Java exception with its type, message and stack trace (its
+/// own Display leaves the type out, so a message-less exception would read "null").
+fn error_text(e: jni::errors::Error) -> String {
+    match e {
+        jni::errors::Error::CaughtJavaException { name, msg, stack, .. } => format!("{name}: {msg}\n{stack}"),
+        e => e.to_string(),
+    }
 }
 
 fn with_bridge<T>(what: &str, f: impl FnOnce(&mut Env, &Bridge, &JClass) -> jni::errors::Result<T>) -> Option<T> {
@@ -103,7 +114,7 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut Env, &Bridge, &JClass) -> jni:
     match b.vm.attach_current_thread(|env| f(env, b, &b.class)) {
         Ok(v) => Some(v),
         Err(e) => {
-            log::error!("{what}: {e}");
+            log::error!("{what}: {}", error_text(e));
             None
         }
     }
@@ -357,8 +368,8 @@ pub fn insets_px() -> Option<[i32; 4]> {
 /// could not be asked (the caller then ends the process itself).
 pub fn restart(app: &AndroidApp) {
     with_bridge("restart", |env, _, class| {
-        // SAFETY: the pointer is a valid global reference owned by NativeActivity; it is
-        // only borrowed here (a JObject deletes nothing when dropped).
+        // SAFETY: as in `load`: NativeActivity's global reference, taken where a local is
+        // expected, only borrowed here (a JObject deletes nothing when dropped).
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject) };
         env.call_static_method(class, jni_str!("restart"), jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(&activity)])?;
         Ok(())
