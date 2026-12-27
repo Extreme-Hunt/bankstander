@@ -5,9 +5,6 @@ shift-click swaps, bank tags and hidden ground items, for every Jagex account on
 The phone app is the main one (Android, with root: the game keeps these files in its
 private folder). A desktop app does the same for the PC client on Windows, Linux and macOS.
 
-A 67-second demo, without sound: a teleport made the left-click, bank tags edited, a new tag
-for melee Slayer gear, and a ground item hidden.
-
 https://github.com/user-attachments/assets/c44cc878-2e58-447d-822f-5cc3a993c21b
 
 <table>
