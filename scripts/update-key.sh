@@ -89,8 +89,8 @@ The public key is in $public (commit it).
 
 Give the key to GitHub's environment release, in PowerShell:
 
-  gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander --body (Get-Content '$ps_key' -Raw)
-  gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander --body (Get-Content '$ps_password' -Raw)
+  Get-Content '$ps_key' -Raw | gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander
+  Get-Content '$ps_password' -Raw | gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander
 
 or in Git Bash:
 

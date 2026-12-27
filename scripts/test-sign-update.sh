@@ -150,7 +150,7 @@ commands() {
     for pair in UPDATE_KEY:update-key.pem UPDATE_KEY_PASSWORD:update-key.password; do
         name="${pair%:*}" file="${pair#*:}"
         set="gh secret set $name --env release --repo Extreme-Hunt/bankstander"
-        grep -qF -- "$set --body (Get-Content '$2/$file' -Raw)" "$1" || fail "no PowerShell command for $name"
+        grep -qF -- "Get-Content '$2/$file' -Raw | $set" "$1" || fail "no PowerShell command for $name"
         grep -qF -- "$set < \"$3/$file\"" "$1" || fail "no Git Bash command for $name"
     done
 }

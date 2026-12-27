@@ -27,7 +27,7 @@ on:
     branches: [release]
   # A dry run of any change to the packaging.
   pull_request:
-    paths: [packaging/**, .github/workflows/release.yml]
+    paths: [packaging/**, .github/workflows/release.yml, scripts/sign-update.sh, scripts/build-apk.sh]
   workflow_dispatch:
 
 permissions:

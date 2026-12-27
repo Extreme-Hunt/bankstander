@@ -528,7 +528,9 @@ fn updates_section(ui: &mut egui::Ui, items: &ItemsInfo, out: &mut Outcome) {
                 // On top of a Display change made in this frame, if any.
                 out.display = Some(DisplaySettings { update_notify: notify, ..out.display.unwrap_or(items.display) });
             }
-            widgets::muted(ui, "Once a day the app asks GitHub for the number of the newest version; nothing else is sent.");
+            if notify {
+                widgets::muted(ui, "Once a day the app asks GitHub for the number of the newest version; the request names only the app's version.");
+            }
             ui.add_space(theme::SPACE_XS);
             let name_w = name_text(ui, "Version").size().x + theme::SPACE_M;
             let checking = u.status == Status::Checking;

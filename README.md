@@ -978,8 +978,8 @@ then delete them after:
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\bankstander\signing"
-gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander --body (Get-Content "$dir\update-key.pem" -Raw)
-gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander --body (Get-Content "$dir\update-key.password" -Raw)
+Get-Content "$dir\update-key.pem" -Raw | gh secret set UPDATE_KEY --env release --repo Extreme-Hunt/bankstander
+Get-Content "$dir\update-key.password" -Raw | gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander
 ```
 
 **Don't run `scripts/update-key.sh` to get the files back.** It makes a NEW key, which

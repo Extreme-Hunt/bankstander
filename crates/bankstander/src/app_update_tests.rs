@@ -149,10 +149,12 @@ fn no_banner_and_no_request_with_the_setting_off() {
     show_screen(&mut h, Screen::Settings);
     let tick = "Tell me when there is a new version";
     assert!(h.query_by_label(tick).is_some(), "the setting");
-    assert!(h.query_by_label("Once a day the app asks GitHub for the number of the newest version; nothing else is sent.").is_some(), "what it sends");
+    let sends = "Once a day the app asks GitHub for the number of the newest version; the request names only the app's version.";
+    assert!(h.query_by_label(sends).is_some(), "what it sends");
     press_label(&mut h, tick);
     h.run_steps(2);
     assert!(!app(&h).display.settings.update_notify, "unticked");
+    assert!(h.query_by_label(sends).is_none(), "off: nothing is asked once a day");
     crate::test_support::wait_until("the setting is saved", || {
         h.run_steps(1);
         !app(&h).saved_display().update_notify
