@@ -1,6 +1,8 @@
-# Dependabot's minor and patch updates merge themselves once the required checks pass
-# (main requires CI's Linux strict gate and Windows tests; macOS is not required). A major
-# update waits for a person. The merge is GitHub's auto-merge: nothing merges before CI.
+# Dependabot's safe updates merge themselves once the required checks pass (main requires
+# CI's Linux strict gate and Windows tests). Safe means every dependency in the pull request
+# moves by a patch, or by a minor at 1.0 or later. A 0.x minor (0.21 -> 0.22) is a breaking
+# change in Rust's semver, and a major is one everywhere: those wait for a person. The merge
+# is GitHub's auto-merge, so nothing merges before CI.
 name: Dependabot auto-merge
 
 on: pull_request
@@ -17,9 +19,22 @@ jobs:
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - name: Auto-merge once the checks pass
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+
+      - name: Auto-merge once the checks pass, if every update is safe
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "$PR_URL"
+          UPDATES: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          # Each update: its name, the version it leaves, the one it takes, and its kind.
+          unsafe="$(jq -r '.[] | select(
+              (.updateType == "version-update:semver-patch") or
+              (.updateType == "version-update:semver-minor" and ((.newVersion // "0") | split(".")[0] != "0"))
+              | not) | "\(.dependencyName) \(.prevVersion) -> \(.newVersion) (\(.updateType))"' <<<"$UPDATES")"
+          if [ -z "$(jq -r '.[0].dependencyName // empty' <<<"$UPDATES")" ]; then
+            echo "::notice::no update details: left for a person"
+          elif [ -n "$unsafe" ]; then
+            printf '::notice::left for a person: %s\n' "$unsafe"
+          else
+            gh pr merge --auto --squash "$PR_URL"
+          fi

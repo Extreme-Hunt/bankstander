@@ -900,11 +900,12 @@ cargo deny check    # deny.toml: licences mirror about.toml; chrono's and zbus's
 
 Dependabot (`.github/dependabot.yml`) opens update pull requests every Monday: the crates
 (minor and patch grouped; egui's crates always together) and the pinned GitHub Actions.
-Minor and patch updates merge themselves once CI's required checks pass (Linux's strict
-gate, which also checks that the notices are current, and Windows' tests;
-`dependabot-automerge.yml`). The notices list crates by name, so an update leaves them as
+Patch updates, and minor ones at 1.0 or later, merge themselves once CI's required checks
+pass (Linux's strict gate, which also checks that the notices are current, and Windows'
+tests; `dependabot-automerge.yml`). The notices list crates by name, so an update leaves them as
 they are; one that adds a crate fails the check until `bash scripts/notices.sh` is run on
-its branch. Major updates wait for a person.
+its branch. Majors and 0.x minors (0.21 to 0.22: breaking in Rust's semver) wait for a
+person; skrifa only gets patches (its minor follows egui's).
 
 - Cache formats (`osrs-js5`, `osrs-menus`' archive and definition loaders,
   `osrs-fonts/src/sprite.rs`): follow RuneLite's `cache` module, BSD-2-Clause,

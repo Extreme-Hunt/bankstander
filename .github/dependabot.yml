@@ -1,10 +1,10 @@
 # Dependabot: weekly pull requests for the Rust crates (Cargo.lock) and the pinned GitHub
 # Actions (their SHAs in .github/workflows/). Minor and patch updates come grouped, one pull
 # request per ecosystem; a major update gets its own; egui's crates always come together.
-# CI checks each (cargo deny, and that THIRD-PARTY-NOTICES.txt is current); minor and patch
-# updates merge themselves once it passes (dependabot-automerge.yml). One that adds a crate
-# fails the notices check until they are regenerated (README, "Third-party notes"); majors
-# wait for a person. Not covered: the Rust toolchain
+# CI checks each (cargo deny, and that THIRD-PARTY-NOTICES.txt is current); patch updates,
+# and minor ones at 1.0 or later, merge themselves once it passes (dependabot-automerge.yml).
+# One that adds a crate fails the notices check until they are regenerated (README,
+# "Third-party notes"); majors and 0.x minors (breaking in Rust's semver) wait for a person. Not covered: the Rust toolchain
 # (rust-toolchain.toml), cargo-apk, cargo-deny and the packaging tools pinned in the
 # workflows and scripts; bump those by hand.
 version: 2
@@ -22,6 +22,11 @@ updates:
         patterns: ["eframe", "egui", "egui*", "epaint", "emath", "ecolor"]
       crates:
         update-types: [minor, patch]
+    ignore:
+      # skrifa must be the version egui's font parser uses (osrs-fonts' Cargo.toml): only
+      # its patches come on their own; a newer minor comes with an egui upgrade.
+      - dependency-name: skrifa
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     commit-message:
       prefix: "Crates"
 
