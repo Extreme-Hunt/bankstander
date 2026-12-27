@@ -153,7 +153,10 @@ The user chose **B**.
   the region's coordinates), each marker as its position and floor; a search over places.
   A tap on a marker opens the map on it, with Move (then a tap on the tile it should go to,
   on the floor shown; a move is the old line removed and the new one added) and Remove.
-  "+ Mark a tile…" opens the same map with nothing selected; a tap marks the tile. The map is
+  "+ Mark a tile…" opens the same map with nothing selected and a search over the same
+  world-map labels: picking a place moves the map there. Before a search it opens where the
+  map was last looked at (kept in the app's own state, not in game files), else at the newest
+  marker, else at Lumbridge (3222, 3218, ground floor). A tap marks the tile. The map is
   continuous (panning past a region's edge loads the next region's image) and zooms. Offline, or for a region with no image, a
   plain grid with the markers. The request names only the region and floor, and goes in
   the manual's "What the app sends over the network".
