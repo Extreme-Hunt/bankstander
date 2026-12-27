@@ -51,6 +51,9 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
+- [ ] RUSTSEC-2026-0724 (zbus before 6.9) is ignored in `deny.toml`: Linux only, via
+  accesskit_unix, whose newest (0.24.2) needs zbus ^5.19. Take the ignore out with the
+  eframe / accesskit update that moves to zbus 6.9 or later.
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone
   (KernelSU Next) and the Windows desktop, and record the outcome in README › Known
   limits (it says "not yet recorded" until then). Round 3 added device-only checks:
