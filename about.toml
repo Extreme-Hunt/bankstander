@@ -1,4 +1,4 @@
-# From the repo root: `cargo about generate about.hbs | tr -d '\r' > THIRD-PARTY-NOTICES.txt`
+# From the repo root: `bash scripts/notices.sh` (it runs cargo about generate about.hbs)
 # writes the notices the app shows under "Licences" (some crates' texts have CRLF
 # line ends; the file keeps LF).
 

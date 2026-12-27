@@ -1601,14 +1601,16 @@ fn settings_licences_shows_the_notices() {
         h.hover_at(at);
         h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
         h.run_steps(2);
-        crates |= h.query_by_label_contains("- eframe 0.35.0").is_some();
+        crates |= h.query_by_label_contains("- eframe (").is_some();
         if last(&h) {
             break;
         }
     }
     assert!(crates, "and the crates");
     assert!(last(&h), "the end is reached");
-    assert!(shown(&h) <= 40, "still a screenful: {}", shown(&h));
+    // Still a screenful, not all of them: at the end the crate lines are short, one line
+    // each, so more of them fit in the 3000 pt window than of the wrapped paragraphs above.
+    assert!(shown(&h) <= 60, "still a screenful: {} of {}", shown(&h), paras.len());
     stacked(&h);
     bank_tests::tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);

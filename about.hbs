@@ -10,7 +10,7 @@ below, and is built from the Rust crates listed after them. Their notices and
 licences follow.
 
 This file is generated from about.hbs, from the repo root, by
-`cargo about generate about.hbs | tr -d '\r' > THIRD-PARTY-NOTICES.txt`;
+`bash scripts/notices.sh` (cargo-about 0.9);
 edit the template, not this file.
 
 ================================================================================
@@ -537,7 +537,7 @@ by licence:
 
 Used by:
 {{#each used_by}}
-- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+- {{{crate.name}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
 {{/each}}
 
 {{{text}}}

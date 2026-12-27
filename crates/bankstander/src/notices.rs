@@ -44,7 +44,7 @@ mod tests {
         for gone in ["Pixelify", "Ubuntu", "- epaint_default_fonts"] {
             assert!(!TEXT.contains(gone), "{gone} is not shipped");
         }
-        assert!(TEXT.contains("- eframe 0.35.0"), "the crates are listed");
+        assert!(TEXT.contains("- eframe ("), "the crates are listed (by name, not version)");
         assert!(!TEXT.contains("- osrs-"), "the app's own crates are not third-party");
         assert!(!TEXT.contains('\r'));
     }
