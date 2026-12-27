@@ -51,6 +51,12 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
+- [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
+  - [ ] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
+    Updates, Download everywhere
+  - [ ] Phase 2: one-click Update on Windows and Linux
+  - [ ] Phase 3: one-click Update on Android
+  - [ ] Phase 4 (later, optional): macOS
 - [ ] RUSTSEC-2026-0724 (zbus before 6.9) is ignored in `deny.toml`: Linux only, via
   accesskit_unix, whose newest (0.24.2) needs zbus ^5.19. Take the ignore out with the
   eframe / accesskit update that moves to zbus 6.9 or later.
