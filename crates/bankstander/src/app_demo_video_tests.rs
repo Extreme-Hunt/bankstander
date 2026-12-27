@@ -1,10 +1,9 @@
-//! The demo video (`target/demo/bankstander.mp4`, never committed): the app as installed on a phone, opened
-//! from a home screen and driven with a finger through menu swaps, bank tags and ground
+//! The demo video (`target/demo/bankstander.mp4`, never committed): the app as on a phone, with an
+//! account open, driven with a finger through menu swaps, bank tags and ground
 //! items. Rendered headless with wgpu on the test fixtures (made-up accounts), frame by
 //! frame into ffmpeg (which must be on PATH); nothing is saved in the app.
 //!
-//! What Android draws around the app is drawn here: the home screen, the splash, the
-//! status bar, the keyboard and the "show taps" dot. The add dialog is the desktop's (the
+//! What Android draws around the app is drawn here: the status bar, the keyboard and the "show taps" dot. The add dialog is the desktop's (the
 //! phone's is a native one). As in the README's pictures the text is in Noto, and the
 //! item icons are those the app has cached.
 //!
@@ -19,8 +18,7 @@ use std::rc::Rc;
 use super::accounts_tests::{four, game_file, prefs_named};
 use super::*;
 use crate::settings::{DisplaySettings, LabelLength};
-use crate::ui::theme;
-use eframe::egui::{pos2, Align2, Color32, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Stroke, StrokeKind};
+use eframe::egui::{pos2, Align2, Color32, FontId, LayerId, Order, Painter, Pos2, Stroke, StrokeKind};
 use eframe::egui::accesskit::Role;
 
 const SIZE: egui::Vec2 = vec2(412.0, 916.0);
@@ -28,18 +26,22 @@ const PPP: f32 = 2.5;
 /// The system bars' heights, in points.
 const STATUS: f32 = 36.0;
 const NAV: f32 = 24.0;
-const KEYBOARD: f32 = 272.0;
-const ICON_AT: Pos2 = pos2(206.0, 560.0);
-const ICON: f32 = 68.0;
+const KEYBOARD: f32 = 232.0;
+/// The new tag's gear, by row of the game's worn equipment screen (its first cell, then
+/// what is typed for each item and the item).
+type Gear = ((i32, i32), &'static [(&'static str, &'static str)]);
+const GEAR: [Gear; 5] = [
+    ((1, 0), &[("slayer hel", "Slayer helmet (i)")]),
+    ((0, 1), &[("infernal c", "Infernal cape"), ("rancour", "Amulet of rancour"), ("rada", "Rada's blessing 4")]),
+    ((0, 2), &[("abyssal w", "Abyssal whip"), ("bandos ch", "Bandos chestplate"), ("avernic", "Avernic defender")]),
+    ((1, 3), &[("bandos ta", "Bandos tassets")]),
+    ((0, 4), &[("ferocious", "Ferocious gloves"), ("primord", "Primordial boots"), ("ultor", "Ultor ring")]),
+];
 const KEYS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 
 /// What is drawn over the app.
 #[derive(Default)]
 struct Stage {
-    icon: Option<egui::TextureHandle>,
-    /// The app's opening: 0 the home screen, 1 the splash fills the screen, 2 the app.
-    opening: f32,
-    icon_pressed: bool,
     /// How far up the keyboard is (0 to 1), and the key pressed on it.
     keyboard: f32,
     key: Option<char>,
@@ -57,50 +59,11 @@ impl Stage {
         let p = ctx.layer_painter(LayerId::new(Order::Debug, egui::Id::unique("demo-stage")));
         let full = ctx.content_rect();
         self.keyboard(&p, full);
-        self.opening(&p, full);
         status_bar(&p, full);
         let pill = Rect::from_center_size(pos2(full.center().x, full.bottom() - 9.0), vec2(120.0, 4.0));
         p.rect_filled(pill, 2.0, Color32::from_white_alpha(200));
         if let Some((at, a)) = self.touch {
             p.circle(at, 17.0, Color32::from_white_alpha((90.0 * a) as u8), Stroke::new(1.5, Color32::from_white_alpha((190.0 * a) as u8)));
-        }
-    }
-
-    fn icon(&self, p: &Painter, at: Pos2, size: f32, alpha: f32) {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        let icon = self.icon.as_ref().expect("the icon is loaded");
-        p.image(icon.id(), Rect::from_center_size(at, egui::Vec2::splat(size)), uv, Color32::WHITE.gamma_multiply(alpha));
-    }
-
-    fn opening(&self, p: &Painter, full: Rect) {
-        if self.opening >= 2.0 {
-            return;
-        }
-        if self.opening >= 1.0 {
-            // The splash fades into the app.
-            let a = 1.0 - smooth(self.opening - 1.0);
-            p.rect_filled(full, 0.0, theme::BG.gamma_multiply(a));
-            self.icon(p, full.center(), 120.0, a);
-            return;
-        }
-        let (top, bottom) = (Color32::from_rgb(38, 52, 66), Color32::from_rgb(20, 24, 32));
-        let mut m = egui::Mesh::default();
-        for (at, c) in [(full.left_top(), top), (full.right_top(), top), (full.left_bottom(), bottom), (full.right_bottom(), bottom)] {
-            m.colored_vertex(at, c);
-        }
-        m.add_triangle(0, 1, 2);
-        m.add_triangle(1, 2, 3);
-        p.add(m);
-        p.text(pos2(full.center().x, 190.0), Align2::CENTER_CENTER, "12:30", FontId::proportional(76.0), Color32::from_white_alpha(235));
-        let size = if self.icon_pressed { ICON * 0.92 } else { ICON };
-        self.icon(p, ICON_AT, size, 1.0);
-        p.text(ICON_AT + vec2(0.0, 50.0), Align2::CENTER_CENTER, "Bankstander", FontId::proportional(14.0), Color32::WHITE);
-        if self.opening > 0.0 {
-            let t = smooth(self.opening);
-            let from = Rect::from_center_size(ICON_AT, egui::Vec2::splat(ICON));
-            let r = Rect::from_min_max(from.min.lerp(full.min, t), from.max.lerp(full.max, t));
-            p.rect_filled(r, CornerRadius::same((34.0 * (1.0 - t)) as u8), theme::BG.gamma_multiply((t * 5.0).min(1.0)));
-            self.icon(p, r.center(), ICON + (120.0 - ICON) * t, 1.0);
         }
     }
 
@@ -122,8 +85,8 @@ impl Stage {
             p.rect_filled(r, 6.0, fill);
             p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(20.0), Color32::from_gray(235));
         };
-        let (w, h, gap) = (39.6, 46.0, 5.0);
-        let row_y = |row: usize| top + 12.0 + row as f32 * (h + 9.0);
+        let (w, h, gap) = (39.6, 38.0, 5.0);
+        let row_y = |row: usize| top + 12.0 + row as f32 * (h + 8.0);
         for (row, keys) in KEYS.iter().enumerate() {
             let left = full.center().x - keys.len() as f32 * w / 2.0;
             for (i, c) in keys.chars().enumerate() {
@@ -171,25 +134,6 @@ fn status_bar(p: &Painter, full: Rect) {
     p.add(egui::Shape::convex_polygon(fan, white, Stroke::NONE));
 }
 
-/// The launcher's round icon, from the APK's adaptive layers (their middle 72 of 108 dp).
-fn launcher_icon(ctx: &egui::Context) -> egui::TextureHandle {
-    let layer = |name: &str| {
-        let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bankstander-android/res/mipmap-xxxhdpi");
-        image::open(res.join(format!("ic_launcher_{name}.png"))).unwrap().to_rgba8()
-    };
-    let (mut img, front) = (layer("background"), layer("foreground"));
-    image::imageops::overlay(&mut img, &front, 0, 0);
-    let (w, cut) = (img.width() * 72 / 108, img.width() * 18 / 108);
-    let mut img = image::imageops::crop_imm(&img, cut, cut, w, w).to_image();
-    let r = w as f32 / 2.0;
-    for (x, y, px) in img.enumerate_pixels_mut() {
-        let d = (x as f32 + 0.5 - r).hypot(y as f32 + 0.5 - r);
-        px.0[3] = (255.0 * (r - d).clamp(0.0, 1.0)) as u8;
-    }
-    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize; 2], img.as_raw());
-    ctx.load_texture("demo-launcher-icon", img, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)))
-}
-
 /// The app being filmed: every step of it is a frame of the video.
 struct Film {
     h: AppHarness,
@@ -216,7 +160,6 @@ impl Film {
         let gpu = eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle());
         let mut h = Harness::builder().with_size(SIZE).with_pixels_per_point(PPP).with_step_dt(1.0 / fps).with_render_cursor(false).wgpu_setup(gpu).build_ui_state(draw, None);
         h.ctx.set_os(egui::os::OperatingSystem::Android);
-        stage.borrow_mut().icon = Some(launcher_icon(&h.ctx));
         *h.state_mut() = Some(open(&h.ctx, "demo-video"));
         let out = std::env::var_os("BANKSTANDER_DEMO_OUT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/demo/bankstander.mp4"), PathBuf::from);
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
@@ -234,13 +177,18 @@ impl Film {
         Film { h, stage, ffmpeg, fps }
     }
 
-    /// The phone's app with four made-up accounts, none open, and medium item labels.
+    /// The phone's app with four made-up accounts, one open, and medium item labels.
     fn set_up(&mut self) {
+        // The cloak's menu in the game's own order: no teleport moved up yet.
+        let swaps = String::from_utf8(fixture("entryswaps.dat")).unwrap();
+        let moved = "Ardougne cloak 4,Farm Teleport\n";
+        assert!(swaps.contains(moved));
+        let swaps = swaps.replace(moved, "Ardougne cloak 4,Wear,Monastery Teleport,Use,Farm Teleport,Drop\n");
         let fs = MemFs::new();
         let l = Layout::android_default();
         for ((a, _), name) in four().iter().zip(["Skiller", "Test Main", "Iron Alt", "Test Alt"]) {
             fs.put(&game_file(&l, a, FileKind::Preferences2), &prefs_named(name));
-            fs.put(&game_file(&l, a, FileKind::EntrySwaps), &fixture("entryswaps.dat"));
+            fs.put(&game_file(&l, a, FileKind::EntrySwaps), swaps.as_bytes());
             fs.put(&game_file(&l, a, FileKind::EntrySwapsAlt), &fixture("entryswapsalt.dat"));
         }
         let cache = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("bankstander/cache");
@@ -260,6 +208,16 @@ impl Film {
         let display = DisplaySettings { ui_scale: Some(100), length: LabelLength::Medium, build_offered: true, ..a.display.settings };
         a.apply(&ctx, Outcome { display: Some(display), ..Outcome::default() });
         wait_idle(&mut self.h);
+        // With a finger, so the app knows it is on a touch screen from the first frame.
+        let card = self.find("Test Main's card", |l| l == "Open Test Main · Personal");
+        self.finger(TouchPhase::Start, card);
+        self.h.run_steps(3);
+        self.finger(TouchPhase::End, card);
+        self.h.run_steps(3);
+        wait_idle(&mut self.h);
+        self.h.remove_cursor();
+        self.h.run_steps(30);
+        assert_eq!(app(&self.h).screen, Screen::Swaps, "an opened account shows its swaps");
     }
 
     /// Loads the icons the film shows, so none pops in. Those the app hasn't cached are
@@ -275,7 +233,14 @@ impl Film {
         names.extend(["Big bones", "Big bonemeal", "Blessed big bones"].map(String::from));
         let a = self.h.state_mut().as_mut().unwrap();
         a.icons = Icons::new(&copy, osrs_items::fetch_icon);
-        let ids: Vec<i32> = names.iter().filter_map(|n| a.items.db.id_for_name(n)).collect();
+        let mut ids: Vec<i32> = names.iter().filter_map(|n| a.items.db.id_for_name(n)).collect();
+        for t in osrs_formats::read_tags(&prefs).unwrap() {
+            ids.push(t.icon);
+            ids.extend(t.items.iter().map(|it| it.id));
+        }
+        // What is typed, and what typing "big bones" passes.
+        let typed = GEAR.iter().flat_map(|(_, row)| row.iter().map(|(q, _)| *q)).chain(["b", "bi", "big"]);
+        ids.extend(typed.flat_map(|q| a.items.db.search(q, 10)).map(|i| i.id));
         crate::test_support::wait_until("icons still loading", || {
             for &id in &ids {
                 a.icons.texture(&ctx, &a.items.db, id);
@@ -366,18 +331,48 @@ impl Film {
         self.lift(from + vec2(0.0, dy));
     }
 
-    /// Types `text` on the keyboard, which comes up first; the field has the focus.
-    fn type_text(&mut self, text: &str) {
+    fn keyboard_up(&mut self) {
         self.over(0.25, |f, t| f.stage.borrow_mut().keyboard = t);
-        self.wait(0.15);
+        self.wait(0.12);
+    }
+
+    /// Types `text` on the keyboard, `pace` seconds a key; the field has the focus.
+    fn keys(&mut self, text: &str, pace: f32) {
         for c in text.chars() {
             self.stage.borrow_mut().key = Some(c.to_ascii_lowercase());
             self.h.input_mut().events.push(Event::Text(c.into()));
-            self.wait(0.09);
+            self.wait(pace * 0.6);
             self.stage.borrow_mut().key = None;
-            self.wait(0.06);
+            self.wait(pace * 0.4);
         }
+    }
+
+    /// The keyboard comes up and `text` is typed.
+    fn type_text(&mut self, text: &str) {
+        self.keyboard_up();
+        self.keys(text, 0.13);
         self.wait(0.3);
+    }
+
+    /// Presses the keyboard's Done, which takes it down.
+    fn keyboard_done(&mut self) {
+        self.stage.borrow_mut().key = Some('\n');
+        self.wait(0.12);
+        self.stage.borrow_mut().key = None;
+        self.keyboard_down();
+    }
+
+    /// What the system bar or the keyboard takes at the bottom, for the app.
+    fn bottom_inset(&mut self, points: f32) {
+        self.h.state_mut().as_mut().unwrap().safe_area[3] = points;
+    }
+
+    /// Closes the add dialog; the app behind has the whole screen again as it goes.
+    fn dialog_done(&mut self) {
+        let done = self.find("Done", |l| l == "Done");
+        self.tap_then(done, |f| f.bottom_inset(NAV));
+        assert!(self.h.query_by_label("Done").is_none(), "the dialog closed");
+        self.keyboard_down();
     }
 
     fn keyboard_down(&mut self) {
@@ -402,10 +397,11 @@ impl Film {
         self.tap(at);
     }
 
-    /// The top-most text field.
-    fn field(&self) -> Pos2 {
-        let fields = self.h.get_all_by_role(Role::TextInput).map(|n| n.rect().center());
-        fields.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap()
+    /// The text fields, from the top.
+    fn fields(&self) -> Vec<Rect> {
+        let mut fields: Vec<Rect> = self.h.get_all_by_role(Role::TextInput).map(|n| n.rect()).collect();
+        fields.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        fields
     }
 
     fn changes(&self) -> Vec<FileKind> {
@@ -424,54 +420,31 @@ fn demo_video() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut f = Film::new();
     f.set_up();
-    open_the_app(&mut f);
     menu_swaps(&mut f);
     bank_tags(&mut f);
+    new_tag(&mut f);
     ground_items(&mut f);
     f.wait(1.2);
     f.cut();
 }
 
-fn open_the_app(f: &mut Film) {
-    f.wait(0.9);
-    // The app is under the home screen already: this tap is only drawn.
-    f.over(0.1, |f, t| f.show_touch(ICON_AT, t));
-    f.stage.borrow_mut().icon_pressed = true;
-    f.wait(0.1);
-    f.stage.borrow_mut().icon_pressed = false;
-    f.over(0.35, |f, t| {
-        f.show_touch(ICON_AT, 1.0 - 3.0 * t);
-        f.stage.borrow_mut().opening = t;
-    });
-    f.wait(0.45);
-    f.over(0.25, |f, t| f.stage.borrow_mut().opening = 1.0 + t);
-    f.wait(1.0);
-    f.tap_on("Open Test Main · Personal");
-    f.wait(1.0);
-}
-
 fn menu_swaps(f: &mut Film) {
-    f.tap_on("Swaps");
     f.wait(0.8);
     f.flick(pos2(206.0, 640.0), -260.0);
     f.wait(1.0);
-    let field = f.field();
+    let field = f.fields()[0].center();
     f.tap(field);
-    f.type_text("bank");
-    f.stage.borrow_mut().key = Some('\n');
-    f.wait(0.12);
-    f.stage.borrow_mut().key = None;
-    f.keyboard_down();
-    let line = f.find("the Banker line", |l| l.starts_with("Banker, "));
+    f.type_text("ardougne");
+    f.keyboard_done();
+    let line = f.find("the cloak's line", |l| l.starts_with("Ardougne cloak 4, "));
     f.tap(line);
     f.wait(1.0);
-    // Collect becomes the left-click.
-    let from = f.find("Move Collect", |l| l == "Move Collect");
-    let to = f.find("the first option", |l| l == "Move Bank");
+    // Farm Teleport becomes the left-click.
+    let from = f.find("Move Farm Teleport", |l| l == "Move Farm Teleport");
+    let to = f.find("the first option", |l| l == "Move Wear");
     f.drag(from, to - vec2(0.0, 14.0), 0.8);
     f.wait(0.9);
-    f.tap_on("Hide Talk-to in the game's menu");
-    f.wait(1.0);
+    f.find("the new left-click", |l| l == "Move Farm Teleport");
     assert_eq!(f.changes(), [FileKind::EntrySwaps]);
     f.tap_on("Done");
     f.wait(0.7);
@@ -513,20 +486,79 @@ fn bank_tags(f: &mut Film) {
     f.wait(0.6);
 }
 
+/// A tag of its own for melee Slayer gear, laid out as the game's worn equipment screen.
+fn new_tag(f: &mut Film) {
+    f.tap_on("Dismiss notification");
+    f.wait(0.3);
+    f.tap_on("New tag");
+    f.wait(0.7);
+    // The keyboard would cover the panel's second field. The phone scrolls the panel up
+    // above it; here the bars under the panel go behind the keyboard, and it scrolls the rest.
+    const UNDER: f32 = 61.0;
+    let name = f.fields()[0].center();
+    f.tap(name);
+    f.over(0.25, |f, t| {
+        f.stage.borrow_mut().keyboard = t;
+        f.bottom_inset(NAV + UNDER * smooth(t));
+        let at = pos2(206.0, 600.0);
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -6.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown };
+        f.h.input_mut().events.extend([Event::PointerMoved(at), wheel]);
+    });
+    f.h.input_mut().events.push(Event::PointerGone);
+    f.wait(0.3);
+    f.keys("Melee slayer", 0.13);
+    f.wait(0.2);
+    let search = f.fields()[1];
+    assert!(search.bottom() <= SIZE.y - KEYBOARD, "above the keyboard: {search:?}");
+    f.tap(search.center());
+    f.keys("slayer hel", 0.09);
+    f.wait(0.3);
+    f.over(0.22, |f, t| {
+        f.stage.borrow_mut().keyboard = 1.0 - t;
+        f.bottom_inset(NAV + UNDER * (1.0 - smooth(t)));
+    });
+    f.wait(0.3);
+    f.tap_on("Slayer helmet");
+    f.wait(0.8);
+    assert_eq!(super::bank_tests::tags(&f.h).last().unwrap().name.trim_end(), "Melee slayer");
+    for (i, ((c, r), row)) in GEAR.iter().enumerate() {
+        f.tap_on(&format!("Add to row {}, column {}", r + 1, c + 1));
+        f.bottom_inset(KEYBOARD);
+        f.keyboard_up();
+        let field = f.h.ctx.memory(|m| m.focused()).expect("the dialog's box has the focus");
+        for (n, (typed, item)) in row.iter().enumerate() {
+            if n > 0 {
+                f.tap_on("Clear search");
+                f.h.ctx.memory_mut(|m| m.request_focus(field));
+            }
+            // The first item at an easy pace, the rest quicker.
+            f.keys(typed, if i == 0 { 0.12 } else { 0.06 });
+            f.wait(0.15);
+            f.tap_on(item);
+            f.wait(if i == 0 { 0.5 } else { 0.1 });
+        }
+        f.dialog_done();
+        f.wait(0.15);
+    }
+    let tag = super::bank_tests::tags(&f.h).pop().unwrap();
+    assert_eq!(tag.name.trim_end(), "Melee slayer");
+    let db = &app(&f.h).items.db;
+    let laid: Vec<_> = tag.items.iter().map(|it| ((it.col, it.row), db.get(it.id).unwrap().name.as_str())).collect();
+    let want: Vec<_> = GEAR.iter().flat_map(|((c, r), row)| row.iter().enumerate().map(move |(n, (_, item))| ((c + n as i32, *r), *item))).collect();
+    assert_eq!(laid, want);
+    f.wait(1.8);
+}
+
 fn ground_items(f: &mut Film) {
     f.tap_on("Ground items");
     f.wait(0.8);
     f.flick(pos2(206.0, 640.0), -260.0);
     f.wait(0.9);
     f.tap_on("+ Hide items\u{2026}");
-    f.h.state_mut().as_mut().unwrap().safe_area[3] = KEYBOARD;
+    f.bottom_inset(KEYBOARD);
     f.type_text("big bones");
     f.tap_on("Big bones");
     f.wait(0.7);
-    // The app behind has the whole screen again as the dialog closes.
-    let done = f.find("Done", |l| l == "Done");
-    f.tap_then(done, |f| f.h.state_mut().as_mut().unwrap().safe_area[3] = NAV);
-    assert!(f.h.query_by_label("Done").is_none(), "the dialog closed");
-    f.keyboard_down();
+    f.dialog_done();
     f.wait(1.2);
 }
