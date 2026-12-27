@@ -7,7 +7,7 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **Use rustup's cargo, on the GNU host (2026-12-15).** Visual Studio and its Build Tools
   are gone for good. `rustup set default-host x86_64-pc-windows-gnu` makes the pinned
   `1.100.1` resolve to `1.100.1-x86_64-pc-windows-gnu`; `rustup show active-toolchain`
-  in the repo must say so. The README has the setup.
+  in the repo must say so. `docs/building.md` has the setup.
 - **Link with MSYS2's GCC, named by path.** `~/.cargo/config.toml` sets
   `[target.x86_64-pc-windows-gnu] linker = "C:/msys64/mingw64/bin/gcc.exe"`.
   llvm-mingw's `gcc.exe` (also on PATH) is a clang wrapper without `libgcc`, which Rust's
@@ -35,7 +35,7 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **Desktop tests don't compile the Android code.** Moving code out of a module dropped
   an import only `#[cfg(target_os = "android")]` code used, and every desktop test
   still passed. After touching Android paths, run `cargo apk check -p bankstander-android`
-  (the build environment from the README) before committing.
+  (the build environment from `docs/building.md`) before committing.
 - **Commit before building the APK.** The build label is the commit, with `-dirty`
   for uncommitted changes; an APK from a dirty tree can't be traced back.
 

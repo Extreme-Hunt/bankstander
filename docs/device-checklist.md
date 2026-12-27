@@ -35,8 +35,8 @@ it doesn't, write what you saw under the item.
    - [ ] 16 KB-page device or option: ________
    - [ ] Your own phone
 
-   Then roll back once: install the previous build's copy from `dist/` (README ›
-   Install: `adb install -r -d dist/bankstander-<version>-<commit>.apk`), start it, then
+   Then roll back once: install the previous build's copy from `dist/` (building.md ›
+   Install your own build: `adb install -r -d dist/bankstander-<version>-<commit>.apk`), start it, then
    install this build again.
    *Expected:* both installs succeed (same key); Settings' build label names each
    build's version and commit; accounts, settings and drafts are kept.
@@ -206,7 +206,7 @@ it doesn't, write what you saw under the item.
 
 Not yet run on either (the builds are checked on Windows only). On each:
 
-19. **Build and start.** `cargo run -p bankstander` (README › Desktop › Linux / macOS).
+19. **Build and start.** `cargo run -p bankstander` (building.md › Desktop › Linux / macOS).
     *Expected:* the window opens and draws; Choose… opens the desktop's folder picker.
     - [ ] Linux (X11 or Wayland: ________)
     - [ ] macOS
@@ -214,7 +214,7 @@ Not yet run on either (the builds are checked on Windows only). On each:
 20. **Game folder found.** With the official client installed and logged in once
     (Linux: Steam/Proton, Wine, Lutris or Bolt: ________). *Expected:* Settings › Game
     folder "Auto:" names it and the PC accounts are listed; if not, Choose game folder…
-    on it works. Write down the real path for README › Where the app finds the game.
+    on it works. Write down the real path for manual.md › Where the app finds the game.
     - [ ] Linux: found by Auto / chosen (path: ________)
     - [ ] macOS: found by Auto / chosen (path: ________)
 
@@ -227,4 +227,4 @@ Not yet run on either (the builds are checked on Windows only). On each:
 
 ## Record the outcome
 
-Record the outcome in README › Known limits (device, Android, root manager, date).
+Record the outcome in building.md › Not covered by the tests (device, Android, root manager, date).

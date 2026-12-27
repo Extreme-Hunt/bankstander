@@ -10,7 +10,7 @@
 #
 # Usage: packaging/linux/package.sh [--skip-build]
 #
-# Needs: cargo (and a C compiler, see README "Desktop > Linux"), curl and sha256sum (appimagetool
+# Needs: cargo (and a C compiler, see docs/building.md "Desktop > Linux"), curl and sha256sum (appimagetool
 # and its runtime are downloaded once into target/, pinned and checked by SHA-256). Build on an
 # old distro (the release workflow: Ubuntu 22.04, glibc 2.35) so the binary runs on newer ones.
 # DIST defaults to dist/release.

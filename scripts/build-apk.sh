@@ -36,7 +36,7 @@ else
 fi
 
 # shellcheck source=android-env.sh
-source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROOT (see README, Android)." >&2; exit 1; }
+source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROOT (see docs/building.md, Android)." >&2; exit 1; }
 # Git Bash has it; a Linux or macOS machine may not (the APK is read with it below).
 command -v unzip >/dev/null 2>&1 || { echo "unzip is needed to check the APK; install it (e.g. apt install unzip)." >&2; exit 1; }
 
