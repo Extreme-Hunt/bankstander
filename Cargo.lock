@@ -437,8 +437,10 @@ dependencies = [
  "osrs-menus",
  "osrs-sync",
  "rfd",
+ "rustls",
  "serde_json",
  "skrifa",
+ "ureq",
  "winit",
 ]
 

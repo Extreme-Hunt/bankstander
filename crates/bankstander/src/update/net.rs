@@ -1,0 +1,331 @@
+//! The updater's requests, behind [`Web`] so that tests answer them ([`FakeWeb`], a local
+//! server) and never go online, and `App::styled` gets [`Offline`].
+
+use std::io::Write;
+use std::time::Duration;
+
+use super::check::{self, CheckError};
+use super::version::Version;
+
+/// Names the app and its version, and nothing else; with ureq's own headers (host, accept,
+/// accept-encoding) it is all a request says.
+pub(crate) const USER_AGENT: &str = concat!("Bankstander/", env!("CARGO_PKG_VERSION"));
+
+/// Why a request got no body.
+#[derive(Debug)]
+pub(crate) enum NetError {
+    /// No answer: offline, a timeout, a broken connection, a refused URL.
+    Offline(String),
+    /// An answer with this HTTP status, not 2xx (a redirect not followed is one too).
+    Status(u16),
+    /// The body is larger than the cap: its Content-Length, or what was read past the cap.
+    TooBig(u64),
+    /// Writing the body where it goes failed.
+    Write(std::io::Error),
+}
+
+pub(crate) trait Web: Send + Sync {
+    /// The body of `url` into `to`, at most `cap` bytes; `progress(bytes so far)`. Redirects only if `follow`.
+    fn get(&self, url: &str, cap: u64, follow: bool, to: &mut dyn Write, progress: &dyn Fn(u64)) -> Result<u64, NetError>;
+}
+
+/// The real client: https only, 15 s to connect, 30 s per read, rustls with *ring* (as
+/// osrs-items). `agent` follows redirects, `plain` follows none.
+pub(crate) struct HttpWeb {
+    agent: ureq::Agent,
+    plain: ureq::Agent,
+}
+
+impl HttpWeb {
+    pub(crate) fn new() -> HttpWeb {
+        HttpWeb::with(true)
+    }
+
+    /// Plain http too, to talk to a local server in tests.
+    #[cfg(test)]
+    fn for_local_tests() -> HttpWeb {
+        HttpWeb::with(false)
+    }
+
+    fn with(https_only: bool) -> HttpWeb {
+        HttpWeb { agent: agent(https_only, true), plain: agent(https_only, false) }
+    }
+}
+
+impl Web for HttpWeb {
+    fn get(&self, url: &str, cap: u64, follow: bool, to: &mut dyn Write, progress: &dyn Fn(u64)) -> Result<u64, NetError> {
+        let agent = if follow { &self.agent } else { &self.plain };
+        let resp = agent.get(url).call().map_err(|e| NetError::Offline(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(NetError::Status(status));
+        }
+        if let Some(len) = resp.body().content_length().filter(|&len| len > cap) {
+            return Err(NetError::TooBig(len));
+        }
+        let mut body = std::io::Read::take(resp.into_body().into_reader(), cap + 1);
+        let mut buf = [0; 64 << 10];
+        let mut total = 0;
+        loop {
+            let n = match std::io::Read::read(&mut body, &mut buf) {
+                Ok(0) => return Ok(total),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(NetError::Offline(e.to_string())),
+            };
+            total += n as u64;
+            if total > cap {
+                return Err(NetError::TooBig(total));
+            }
+            to.write_all(&buf[..n]).map_err(NetError::Write)?;
+            progress(total);
+        }
+    }
+}
+
+/// A client as osrs-items' (https only but in tests, its timeouts, rustls with *ring*), that
+/// follows redirects or not, and hands every status back rather than as an error.
+fn agent(https_only: bool, follow: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(https_only)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .user_agent(USER_AGENT)
+        .http_status_as_error(false)
+        .max_redirects(if follow { 10 } else { 0 })
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).unversioned_rustls_crypto_provider(ring()).build())
+        .build()
+        .new_agent()
+}
+
+/// rustls's *ring* backend, as osrs-items uses (no C build for Android); classical TLS is
+/// enough for a public answer, and what is installed is checked against the signed list.
+#[allow(deprecated)]
+fn ring() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// No network: every request is [`NetError::Offline`]. What `App::styled` (every UI test)
+/// gets, so that no test goes online.
+pub(crate) struct Offline;
+
+impl Web for Offline {
+    fn get(&self, _: &str, _: u64, _: bool, _: &mut dyn Write, _: &dyn Fn(u64)) -> Result<u64, NetError> {
+        Err(NetError::Offline("no network in this build".into()))
+    }
+}
+
+/// The body of `url`, at most `cap` bytes.
+pub(crate) fn get_vec(web: &dyn Web, url: &str, cap: u64, follow: bool) -> Result<Vec<u8>, NetError> {
+    let mut body = Vec::new();
+    web.get(url, cap, follow, &mut body, &|_| {})?;
+    Ok(body)
+}
+
+/// The newest release's version, from [`check::LATEST_URL`]: no redirect, at most
+/// [`check::MAX_LATEST`]; a 403 or 429 is GitHub refusing.
+pub(crate) fn fetch_latest(web: &dyn Web) -> Result<Version, CheckError> {
+    fetch_latest_from(web, check::LATEST_URL)
+}
+
+fn fetch_latest_from(web: &dyn Web, url: &str) -> Result<Version, CheckError> {
+    let body = get_vec(web, url, check::MAX_LATEST, false).map_err(|e| match e {
+        NetError::Status(code @ (403 | 429)) => CheckError::Refused(code),
+        NetError::Status(code) => CheckError::Answer(format!("GitHub answered HTTP {code}")),
+        NetError::TooBig(_) => CheckError::Answer("GitHub's answer is larger than 1 MiB".into()),
+        NetError::Offline(e) => CheckError::Offline(e),
+        NetError::Write(e) => CheckError::Offline(e.to_string()),
+    })?;
+    check::parse_latest(&body)
+}
+
+/// Answers from a table, and keeps the URLs asked for; a URL not in it is offline.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeWeb {
+    answers: std::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, u16>>>,
+    pub(crate) calls: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(test)]
+impl FakeWeb {
+    /// `url` answers `body`, or the HTTP status `Err(code)`.
+    pub(crate) fn answer(&self, url: &str, answer: Result<Vec<u8>, u16>) {
+        self.answers.lock().unwrap().insert(url.to_owned(), answer);
+    }
+}
+
+#[cfg(test)]
+impl Web for FakeWeb {
+    fn get(&self, url: &str, cap: u64, _follow: bool, to: &mut dyn Write, progress: &dyn Fn(u64)) -> Result<u64, NetError> {
+        self.calls.lock().unwrap().push(url.to_owned());
+        match self.answers.lock().unwrap().get(url) {
+            None => Err(NetError::Offline("no answer for this URL".into())),
+            Some(Err(code)) => Err(NetError::Status(*code)),
+            Some(Ok(body)) if body.len() as u64 > cap => Err(NetError::TooBig(body.len() as u64)),
+            Some(Ok(body)) => {
+                to.write_all(body).map_err(NetError::Write)?;
+                progress(body.len() as u64);
+                Ok(body.len() as u64)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    /// A local server that takes one request, keeps its request line and header lines, and
+    /// answers `response` (then closes the connection).
+    fn serve_once(response: &'static [u8]) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut lines = Vec::new();
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                lines.push(line.trim_end().to_owned());
+                line.clear();
+            }
+            let _ = (&s).write_all(response);
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            lines
+        });
+        (port, server)
+    }
+
+    fn local_latest(port: u16) -> String {
+        let path = check::LATEST_URL.strip_prefix("https://api.github.com").unwrap();
+        format!("http://127.0.0.1:{port}{path}")
+    }
+
+    /// The check asks GitHub's API for the newest release, saying only who it is.
+    #[test]
+    fn the_check_sends_only_the_user_agent_and_ureq_defaults() {
+        assert_eq!(USER_AGENT, format!("Bankstander/{}", env!("CARGO_PKG_VERSION")));
+        let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"tag_name\":\"v9.9.9\"}");
+        let got = fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(port));
+        assert_eq!(got, Ok(Version::parse("9.9.9").unwrap()));
+        let lines = server.join().unwrap();
+        assert_eq!(lines[0], "GET /repos/Extreme-Hunt/bankstander/releases/latest HTTP/1.1");
+        let mut agent = None;
+        for header in &lines[1..] {
+            let (name, value) = header.split_once(':').unwrap();
+            let name = name.to_ascii_lowercase();
+            assert!(["host", "user-agent", "accept", "accept-encoding"].contains(&name.as_str()), "{header}");
+            if name == "user-agent" {
+                agent = Some(value.trim().to_owned());
+            }
+        }
+        assert_eq!(agent.as_deref(), Some(USER_AGENT));
+    }
+
+    /// The real client refuses plain http before connecting.
+    #[test]
+    fn the_client_is_https_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let r = get_vec(&HttpWeb::new(), &format!("http://127.0.0.1:{port}/"), 10, false);
+        assert!(matches!(r, Err(NetError::Offline(_))), "{r:?}");
+        assert!(listener.accept().is_err(), "it connected over plain http");
+    }
+
+    #[test]
+    fn a_body_over_the_cap_is_refused() {
+        let web = HttpWeb::for_local_tests();
+        // Content-Length says so: refused before reading, nothing written.
+        let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n01234567890");
+        let mut to = Vec::new();
+        let r = web.get(&format!("http://127.0.0.1:{port}/"), 10, false, &mut to, &|_| {});
+        assert!(matches!(r, Err(NetError::TooBig(11))), "{r:?}");
+        assert!(to.is_empty());
+        server.join().unwrap();
+        // No Content-Length: refused once a byte past the cap comes.
+        let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n01234567890");
+        let r = get_vec(&web, &format!("http://127.0.0.1:{port}/"), 10, false);
+        assert!(matches!(r, Err(NetError::TooBig(11))), "{r:?}");
+        server.join().unwrap();
+        // Exactly the cap is fine, and progress counts it.
+        let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789");
+        let seen = std::sync::Mutex::new(0);
+        let mut to = Vec::new();
+        let r = web.get(&format!("http://127.0.0.1:{port}/"), 10, false, &mut to, &|n| *seen.lock().unwrap() = n);
+        assert_eq!(r.unwrap(), 10);
+        assert_eq!(to, b"0123456789");
+        assert_eq!(*seen.lock().unwrap(), 10);
+        server.join().unwrap();
+        // The check's own cap.
+        let web = FakeWeb::default();
+        web.answer(check::LATEST_URL, Ok(vec![b' '; check::MAX_LATEST as usize + 1]));
+        assert!(matches!(fetch_latest(&web), Err(CheckError::Answer(_))));
+    }
+
+    #[test]
+    fn the_check_follows_no_redirect() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let to = elsewhere.local_addr().unwrap().port();
+        let response: &'static [u8] =
+            format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{to}/x\r\nContent-Length: 0\r\n\r\n").into_bytes().leak();
+        let (port, server) = serve_once(response);
+        let r = fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(port));
+        assert!(matches!(&r, Err(CheckError::Answer(e)) if e.contains("302")), "{r:?}");
+        server.join().unwrap();
+        assert!(elsewhere.accept().is_err(), "it followed the redirect");
+        // Where `follow` is asked for, it does follow.
+        let (port, server) = serve_once(response);
+        let follower = std::thread::spawn(move || {
+            elsewhere.set_nonblocking(false).unwrap();
+            let (s, _) = elsewhere.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let _ = (&s).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        assert_eq!(get_vec(&HttpWeb::for_local_tests(), &format!("http://127.0.0.1:{port}/"), 10, true).unwrap(), b"ok");
+        server.join().unwrap();
+        follower.join().unwrap();
+    }
+
+    #[test]
+    fn http_403_and_429_are_refused_other_statuses_are_answers_and_io_is_offline() {
+        let web = FakeWeb::default();
+        for (code, want) in [(403, Some(CheckError::Refused(403))), (429, Some(CheckError::Refused(429))), (404, None), (500, None), (304, None)] {
+            web.answer(check::LATEST_URL, Err(code));
+            let got = fetch_latest(&web);
+            match want {
+                Some(want) => assert_eq!(got, Err(want)),
+                None => assert!(matches!(&got, Err(CheckError::Answer(e)) if e.contains(&code.to_string())), "{code}: {got:?}"),
+            }
+        }
+        assert!(matches!(fetch_latest(&FakeWeb::default()), Err(CheckError::Offline(_))));
+        assert!(matches!(fetch_latest(&Offline), Err(CheckError::Offline(_))));
+        assert_eq!(*web.calls.lock().unwrap(), vec![check::LATEST_URL; 5]);
+        // The real client: a status from a server, and a server that closes without answering.
+        let (port, server) = serve_once(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(port)), Err(CheckError::Refused(429)));
+        server.join().unwrap();
+        let (port, server) = serve_once(b"");
+        let r = fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(port));
+        assert!(matches!(r, Err(CheckError::Offline(_))), "{r:?}");
+        server.join().unwrap();
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let r = fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(closed));
+        assert!(matches!(r, Err(CheckError::Offline(_))), "{r:?}");
+    }
+
+    #[test]
+    #[ignore = "downloads from api.github.com"]
+    fn live_github_latest_tag_parses() {
+        let v = fetch_latest(&HttpWeb::new()).unwrap();
+        assert!(v >= Version::parse("0.1.0").unwrap(), "{v}");
+    }
+}

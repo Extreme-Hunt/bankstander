@@ -32,7 +32,10 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# The updater reads GitHub's answer about the newest release.
+# The updater asks GitHub for the newest release (as osrs-items: ureq with rustls and
+# its *ring* backend, passed to the agent explicitly) and reads its answer.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde_json = "1"
 
 [dev-dependencies]
