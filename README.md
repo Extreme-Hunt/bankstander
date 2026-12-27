@@ -569,9 +569,10 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   "…: GitHub's answer had no version"; once a newer version is known, the row keeps saying
   it is out, with **Download**, and a failed check adds "Last check failed: …" under it),
   with **Check for updates**, which asks at once whatever the setting (with the setting off,
-  the answer shows here only, never as the banner). A failed check is quiet (no message) and tried again 5 minutes later, an hour
-  later when GitHub refused (a rate limit). The release page's address is under it, as
-  text to copy, for when the browser can't be opened (a message says why). Nothing is
+  the answer shows here only, never as the banner). A failed check is quiet (no message) and
+  tried again 5 minutes later when there was no answer (offline), an hour later when GitHub
+  answered without a version (a rate limit, an error). The release page's address is under
+  it, as text to copy, for when the browser can't be opened (a message says why). Nothing is
   installed from here yet: Download is how to update.
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
   number of backups to keep (5 or more, digits only), kept in the backups folder's

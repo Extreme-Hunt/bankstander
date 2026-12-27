@@ -350,6 +350,20 @@ mod tests {
         assert!(matches!(r, Err(CheckError::Offline(_))), "{r:?}");
     }
 
+    /// Every answer from GitHub waits an hour, whatever its status or body; only no answer
+    /// is tried again in five minutes.
+    #[test]
+    fn any_answer_waits_an_hour_and_no_answer_five_minutes() {
+        let web = FakeWeb::default();
+        let wait = |web: &FakeWeb| check::retry_after(&fetch_latest(web).unwrap_err());
+        assert_eq!(wait(&web), check::AFTER_FAILURE, "offline");
+        for answer in [Err(302), Err(403), Err(404), Err(429), Err(500), Err(503), Ok(b"<html>".to_vec()), Ok(vec![b' '; check::MAX_LATEST as usize + 1])] {
+            let what = answer.as_ref().map(Vec::len).map_err(|&c| c);
+            web.answer(check::LATEST_URL, answer);
+            assert_eq!(wait(&web), check::AFTER_REFUSED, "{what:?}");
+        }
+    }
+
     #[test]
     #[ignore = "downloads from api.github.com"]
     fn live_github_latest_tag_parses() {

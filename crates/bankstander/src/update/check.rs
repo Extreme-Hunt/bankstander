@@ -15,9 +15,10 @@ pub(crate) const RELEASE_PAGE: &str = "https://github.com/Extreme-Hunt/bankstand
 pub(crate) const MAX_LATEST: u64 = 1 << 20;
 /// The next check, a day after one that worked.
 pub(crate) const AFTER_SUCCESS: Duration = Duration::from_secs(24 * 60 * 60);
-/// ... five minutes after one that failed (this run only).
+/// ... five minutes after one that got no answer (this run only).
 pub(crate) const AFTER_FAILURE: Duration = Duration::from_secs(5 * 60);
-/// ... an hour after GitHub refused (403, 429: a rate limit), so as not to keep it limited.
+/// ... an hour after one GitHub answered without a version (any HTTP status, an unreadable
+/// answer): asking again soon would get the same, and could keep a rate limit on.
 pub(crate) const AFTER_REFUSED: Duration = Duration::from_secs(60 * 60);
 
 /// Why a check found no version.
@@ -63,8 +64,8 @@ pub(crate) fn parse_latest(body: &[u8]) -> Result<Version, CheckError> {
 /// How long to wait after `e` before checking again.
 pub(crate) fn retry_after(e: &CheckError) -> Duration {
     match e {
-        CheckError::Refused(_) => AFTER_REFUSED,
-        CheckError::Offline(_) | CheckError::Answer(_) => AFTER_FAILURE,
+        CheckError::Offline(_) => AFTER_FAILURE,
+        CheckError::Refused(_) | CheckError::Answer(_) => AFTER_REFUSED,
     }
 }
 
@@ -191,11 +192,11 @@ mod tests {
     }
 
     #[test]
-    fn refused_retries_in_an_hour_others_in_five_minutes() {
+    fn only_offline_retries_in_five_minutes_any_answer_in_an_hour() {
         assert_eq!(retry_after(&CheckError::Refused(403)), Duration::from_secs(3600));
         assert_eq!(retry_after(&CheckError::Refused(429)), Duration::from_secs(3600));
         assert_eq!(retry_after(&CheckError::Offline("timed out".into())), Duration::from_secs(300));
-        assert_eq!(retry_after(&CheckError::Answer("no tag".into())), Duration::from_secs(300));
+        assert_eq!(retry_after(&CheckError::Answer("no tag".into())), Duration::from_secs(3600));
         assert_eq!(AFTER_SUCCESS, Duration::from_secs(86_400));
     }
 
