@@ -67,11 +67,11 @@ change sheet and the unsaved-changes guard.
    pulled, offered by Copy settings (a tick "Highlights"), restored from Backups, compared in
    the status and the conflict checks.
 4. **Highlights are shown**: per account, tagged NPCs (by name, with their menu options), tile
-   markers (by world position, grouped by region, with a place name where a small table of
+   markers (on a map of their region, see Decided; with a place name where a small table of
    regions gives one), highlighted items; anything else in the folder listed as kept as is.
 5. **Highlights are edited** (NPC tag-alls and tile markers, the only kinds the game keeps): remove a tag-all or a tile marker; add an NPC tag-all by name
    (menu options filled from the cache's NPC definitions, in slot order);
-   add a tile marker by world position. Unknown entries
+   add or remove a tile marker by tapping it on the map, on the floor shown. Unknown entries
    and unknown files are carried untouched.
 
 ## Non-goals
@@ -140,6 +140,18 @@ The user chose **B**.
   set from before) differ; a set from before leaves the game's Highlights alone.
 - "Keep my changes" (a game change meeting an unsaved edit) merges per entry, as swaps and
   bank tags do: per tag-all line and per tile.
+- Tile markers are shown and marked on a map, like runemarkers.net: the world-map images of
+  mejrs' `layers_osrs` (`https://raw.githubusercontent.com/mejrs/layers_osrs/master/mapsquares/-1/<zoom>/<floor>_<rx>_<ry>.png`,
+  256×256 per region at zoom 2, about 25 KB, one per floor 0–3; upper floors dim the ground
+  and show that floor's rooms), fetched when the map is opened and kept in the app's cache
+  as item icons are, never bundled in the app or the repo (the repository has no licence; the
+  images show Jagex's game world). The map has a floor switch (0–3, each with its count of
+  markers), opens on the floor with most of the region's markers, shows markers on other
+  floors as dashed outlines, and a tap marks or unmarks the tile on the floor shown.
+  Pan, zoom, ‹ › between regions with markers; the list of markers (position and floor)
+  under it, a tap on one moving the map to it. Offline, or for a region with no image, a
+  plain grid with the markers. The request names only the region and floor, and goes in
+  the manual's "What the app sends over the network".
 
 ## Builder's calls (mine, to be checked)
 
@@ -167,4 +179,4 @@ The user chose **B**.
 
 The exact type (e.g. `FileKind` → a kind with `files(&Fs, base) -> Vec<FileName>`), how
 backups list nested sets, how the session holds a set per kind, the draft format change, the
-place-name table, the order of the refactor commits.
+place-name table, the map widget (egui: tiles as textures, pan and zoom), the order of the refactor commits.
