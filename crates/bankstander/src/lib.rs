@@ -30,6 +30,10 @@ mod build_sdk;
 #[cfg(test)]
 mod test_support;
 pub(crate) mod ui;
+// Not wired into the app yet: task 1.7 of docs/plans/2026-12-27-updater.md wires it, and
+// later tasks use the rest (in tests too, so not only outside them).
+#[allow(dead_code)]
+pub(crate) mod update;
 
 pub use app::App;
 pub use icons::Icons;
