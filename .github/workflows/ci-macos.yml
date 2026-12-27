@@ -1,0 +1,47 @@
+# macOS: clippy and the tests, on the same triggers as CI (ci.yml). A workflow of its own:
+# GitHub's macOS runners were often not acquired at all (the job cancelled after 15
+# minutes, four runs in a row on main), and a cancelled job fails its whole run. Here that
+# marks only this workflow; CI's Linux and Windows checks, the ones main requires, are
+# unaffected. A real macOS failure shows here too: rerun a cancelled one
+# (gh run rerun <id> --failed).
+name: CI (macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: clippy and tests (macos)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install
+          rustup component add clippy
+          rustc -vV | grep '^host'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
