@@ -53,8 +53,9 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 ## Open
 
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
-  - [ ] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
-    Updates, Download everywhere
+  - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
+    Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
+    fixed; first shipped in the next release, whose update list is the first signed one)
   - [ ] Phase 2: one-click Update on Windows and Linux
   - [ ] Phase 3: one-click Update on Android
   - [ ] Phase 4 (later, optional): macOS
