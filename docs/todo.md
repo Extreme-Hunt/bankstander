@@ -51,8 +51,6 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
-- [ ] Copy settings from an account whose `current/` folder is open with unsaved edits
-  (Open folder…): the source-side unsaved-edits question looks only at the game folder.
 - [ ] Drafts that don't read (damaged, or an earlier format) are logged as ignored at
   every start and never deleted, unless a new draft of the same source replaces them.
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone
@@ -68,6 +66,8 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Done
 
+- Copy settings from an account whose `current/` copy is open with unsaved edits (Open
+  folder…): the confirm names them and offers Save and copy, as for its game folder (2d4473e).
 - emoji-icon-font's glyph provenance (review 2, Safe-S2), 2026-12-27: the upstream repo
   lists no source per glyph and its own metadata says "license: To be determined", so the
   font is gone: ⏷ and ⌘ come from Noto Sans Symbols 2 (OFL 1.1), and ⚙ from Material
