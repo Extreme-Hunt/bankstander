@@ -39,13 +39,14 @@ fn where_label(kind: FileKind) -> &'static str {
 
 /// Why `kind`'s edits can't be saved, naming the text and where it is, for the person
 /// who typed it (on screen only; the log uses [`error_kind`]). `ground_item` says the text
-/// is a hidden ground item rather than a bank tag, for the preferences file.
-fn error_text(kind: FileKind, e: &FormatError, ground_item: bool) -> String {
-    let place = match kind {
-        FileKind::EntrySwaps => "swap",
-        FileKind::EntrySwapsAlt => "shift-click swap",
-        FileKind::Preferences2 if ground_item => "hidden ground item",
-        FileKind::Preferences2 => "bank tag",
+/// is a hidden or highlighted ground item rather than a bank tag, for the preferences file.
+fn error_text(kind: FileKind, e: &FormatError, ground_item: Option<crate::ground_state::List>) -> String {
+    let place = match (kind, ground_item) {
+        (FileKind::EntrySwaps, _) => "swap",
+        (FileKind::EntrySwapsAlt, _) => "shift-click swap",
+        (FileKind::Preferences2, Some(crate::ground_state::List::Hidden)) => "hidden ground item",
+        (FileKind::Preferences2, Some(crate::ground_state::List::Highlighted)) => "highlighted ground item",
+        (FileKind::Preferences2, None) => "bank tag",
     };
     match e {
         FormatError::Unencodable { text } => match osrs_formats::first_unencodable(text) {
@@ -356,15 +357,16 @@ fn encode_sorted(f: &SwapFile) -> Result<Vec<u8>, FormatError> {
     f.to_bytes()
 }
 
-/// The areas in which `mine` differs from `theirs`: hidden ground items, bank tags (any
-/// other difference), or both. Bank tags if they don't differ at all.
+/// The areas in which `mine` differs from `theirs`: ground items (hidden or highlighted),
+/// bank tags (any other difference), or both. Bank tags if they don't differ at all.
 fn prefs_areas(mine: &Prefs, theirs: &Prefs) -> Vec<Area> {
+    use osrs_formats::{HIDDEN_GROUND_ITEMS, HIGHLIGHTED_GROUND_ITEMS};
     let without_ground = |p: &Prefs| {
         let mut p = p.clone();
-        p.hidden_ground_items_mut().clear();
+        p.tail.retain(|t| t.kind != HIDDEN_GROUND_ITEMS && t.kind != HIGHLIGHTED_GROUND_ITEMS);
         p
     };
-    let ground = mine.hidden_ground_items() != theirs.hidden_ground_items();
+    let ground = mine.hidden_ground_items() != theirs.hidden_ground_items() || mine.highlighted_ground_items() != theirs.highlighted_ground_items();
     let bank = without_ground(mine) != without_ground(theirs);
     match (bank, ground) {
         (false, true) => vec![Area::GroundItems],
@@ -548,7 +550,8 @@ impl Session {
 
     /// [`Self::changes_by_area`], each area with the names that differ from the file as
     /// read: bank tags (added, removed or changed; a renamed tag by both names), swap
-    /// lines (Swaps, Shift-click swaps), hidden ground items (added or removed). A-Z, at
+    /// lines (Swaps, Shift-click swaps), ground items (hidden or highlighted: added,
+    /// removed, or moved from one list to the other, named once). A-Z, at
     /// most [`NAMED`], then "…". Worked out anew each call: for the change sheet, not
     /// for every frame of a screen.
     pub fn changes_named_by_area(&self) -> Vec<(Area, usize, Vec<String>)> {
@@ -570,8 +573,14 @@ impl Session {
                 let theirs = as_read.and_then(|b| Prefs::parse_any_version(b).ok());
                 let (Some(mine), Some(theirs)) = (self.prefs.ok(), theirs) else { return Vec::new() };
                 if area == Area::GroundItems {
-                    let (a, b): (HashSet<&String>, HashSet<&String>) = (mine.hidden_ground_items().iter().collect(), theirs.hidden_ground_items().iter().collect());
-                    a.symmetric_difference(&b).map(|n| n.to_string()).collect()
+                    let lists = [crate::ground_state::List::Hidden, crate::ground_state::List::Highlighted];
+                    lists
+                        .into_iter()
+                        .flat_map(|list| {
+                            let (a, b): (HashSet<&String>, HashSet<&String>) = (list.names(mine).iter().collect(), list.names(&theirs).iter().collect());
+                            a.symmetric_difference(&b).map(|n| n.to_string()).collect::<Vec<_>>()
+                        })
+                        .collect()
                 } else {
                     let tags = |p: &Prefs| osrs_formats::read_tags(p).unwrap_or_default();
                     let (mine, theirs) = (tags(mine), tags(&theirs));
@@ -1056,20 +1065,20 @@ impl Session {
         }
     }
 
-    /// `p`'s bytes, with one rule: an empty hidden ground items section the file as read
-    /// didn't have is left out (hiding an item on a fresh account, then showing it again,
-    /// is no edit; see `Prefs::hidden_ground_items_mut`).
+    /// `p`'s bytes, with one rule: an empty hidden or highlighted ground items section the
+    /// file as read didn't have is left out (hiding or highlighting an item on a fresh
+    /// account, then taking it off again, is no edit; see `Prefs::hidden_ground_items_mut`).
     fn prefs_bytes(&self, p: &Prefs) -> Result<Vec<u8>, FormatError> {
-        use osrs_formats::HIDDEN_GROUND_ITEMS as GROUND;
-        if !p.tail.iter().any(|t| t.kind == GROUND && t.names.is_empty()) {
+        use osrs_formats::{HIDDEN_GROUND_ITEMS, HIGHLIGHTED_GROUND_ITEMS};
+        let ground = |kind: u16| kind == HIDDEN_GROUND_ITEMS || kind == HIGHLIGHTED_GROUND_ITEMS;
+        if !p.tail.iter().any(|t| ground(t.kind) && t.names.is_empty()) {
             return p.to_bytes();
         }
-        let as_read = self.baseline.get(&FileKind::Preferences2).and_then(|b| Prefs::parse_any_version(b).ok());
-        if !as_read.is_some_and(|b| b.tail.iter().all(|t| t.kind != GROUND)) {
+        let Some(as_read) = self.baseline.get(&FileKind::Preferences2).and_then(|b| Prefs::parse_any_version(b).ok()) else {
             return p.to_bytes();
-        }
+        };
         let mut p = p.clone();
-        p.tail.retain(|t| !(t.kind == GROUND && t.names.is_empty()));
+        p.tail.retain(|t| !(ground(t.kind) && t.names.is_empty() && as_read.tail.iter().all(|r| r.kind != t.kind)));
         p.to_bytes()
     }
 
@@ -1190,14 +1199,17 @@ impl Session {
 
     /// Why the edits can't be saved, in plain words naming the text and where (`None` when
     /// they can). Shown to the person who typed the text; never logged. The file says
-    /// where the text is; within preferences2 the area (bank tag or hidden ground item) is
+    /// where the text is; within preferences2 the area (bank tag, hidden or highlighted ground item) is
     /// told by the text, since the format error carries only the text.
     pub fn save_error(&self) -> Option<String> {
         FileKind::ALL.into_iter().find_map(|kind| {
             let e = self.encoded(kind)?.err()?;
             let ground = match (&e, self.prefs.ok()) {
-                (FormatError::Unencodable { text }, Some(p)) => p.tail.iter().any(|t| t.names.contains(text)),
-                _ => false,
+                (FormatError::Unencodable { text }, Some(p)) => {
+                    use crate::ground_state::List;
+                    [List::Hidden, List::Highlighted].into_iter().find(|l| l.names(p).contains(text))
+                }
+                _ => None,
             };
             Some(error_text(kind, &e, ground))
         })
@@ -1816,6 +1828,14 @@ mod tests {
         );
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
+        s.prefs_mut().unwrap().highlighted_ground_items_mut().push("Zz\u{1f600}".into());
+        s.note_edit(Area::GroundItems);
+        assert_eq!(
+            s.save_error().unwrap(),
+            "Can't save: the highlighted ground item \"Zz\u{1f600}\" has a character the game can't store (\u{1f600})"
+        );
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
         edit_swaps(&mut s, "Zz\u{2192}swap");
         assert_eq!(
             s.save_error().unwrap(),
@@ -1988,7 +2008,7 @@ mod tests {
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
         assert_eq!(s.undo(), Some(FileKind::Preferences2));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
-        ground::commit(&mut s, &ground::Op::Add("Zz hidden".into())).unwrap();
+        ground::commit(&mut s, &ground::Op::Add(ground::List::Hidden, "Zz hidden".into())).unwrap();
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
         assert_eq!(s.undo(), Some(FileKind::Preferences2));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
@@ -2109,10 +2129,10 @@ mod tests {
         assert_eq!(commit(&mut s, bank::Op::MoveTag(1, 0)), Some(format!("Moved \"{tag1}\"")));
         assert_eq!(commit(&mut s, bank::Op::AddTag("Zz tag".into(), 257)), None);
         assert_eq!(commit(&mut s, bank::Op::DeleteTag(1)), Some(format!("Deleted tag \"{tag0}\"")));
-        let _ = ground::commit(&mut s, &ground::Op::Add("Zz hidden".into()));
+        let _ = ground::commit(&mut s, &ground::Op::Add(ground::List::Hidden, "Zz hidden".into()));
         assert_eq!(s.take_snack(), None);
         let i = hidden(&s).iter().position(|n| n == "Zz hidden").unwrap();
-        let _ = ground::commit(&mut s, &ground::Op::Remove(i));
+        let _ = ground::commit(&mut s, &ground::Op::Remove(ground::List::Hidden, i));
         assert_eq!(s.take_snack().map(|n| n.text).as_deref(), Some("Removed \"Zz hidden\""));
     }
 
@@ -2309,19 +2329,84 @@ mod tests {
         fresh.extend_from_slice(&[0, 0]);
         let (fs, l) = seeded(&fresh);
         let mut s = Session::load(&fs, &l, game());
-        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), "Bones").unwrap();
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "Bones").unwrap();
         s.note_edit(Area::GroundItems);
         assert_eq!(s.changes(), 1);
-        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), 0);
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, 0);
         s.note_edit(Area::GroundItems);
         assert!(s.dirty().is_empty(), "{:?}", s.dirty());
         assert_eq!(s.changes(), 0);
         assert!(s.encode().unwrap().is_empty());
         // Hidden again: unsaved, and written with the section.
-        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), "Ashes").unwrap();
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "Ashes").unwrap();
         s.note_edit(Area::GroundItems);
         assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);
+    }
+
+    /// A fresh account (no highlighted items section): highlighting an item and taking
+    /// it off again leaves nothing unsaved.
+    #[test]
+    fn highlight_then_unhighlight_ground_item_is_clean() {
+        let mut fresh = vec![5, 0, 2, 0x00, 0x10, 0, 0, 0, 0, 1, 0x02, 0x34, 2];
+        fresh.extend_from_slice(b"Alt\0");
+        fresh.extend_from_slice(&[0, 0]);
+        let (fs, l) = seeded(&fresh);
+        let mut s = Session::load(&fs, &l, game());
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Bones").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, 0);
+        s.note_edit(Area::GroundItems);
+        assert!(s.dirty().is_empty(), "{:?}", s.dirty());
+        assert!(s.encode().unwrap().is_empty());
+        // Both lists made and emptied again: still nothing.
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "Ashes").unwrap();
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Ashes").unwrap();
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, 0);
+        s.note_edit(Area::GroundItems);
+        assert!(s.encode().unwrap().is_empty());
+        // Highlighted again: unsaved, and written with the section.
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Coins").unwrap();
+        s.note_edit(Area::GroundItems);
+        let (_, b) = s.encode().unwrap().pop().unwrap();
+        assert_eq!(Prefs::parse(&b).unwrap().tail, vec![osrs_formats::TailSection { kind: 4, names: vec!["Coins".into()] }]);
+    }
+
+    /// A highlighted item is a Ground items change (not a bank tag one), named on the
+    /// change sheet; a name moved between the lists is named once.
+    #[test]
+    fn highlighted_items_are_ground_item_changes() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Zz shiny").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 1, vec!["Zz shiny".to_string()])]);
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Gold ring").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 2, vec!["Gold ring".to_string(), "Zz shiny".to_string()])]);
+        assert_eq!(s.areas_unsaved(), vec![Area::GroundItems]);
+    }
+
+    /// The game hid and highlighted items while one was highlighted here: Keep my changes
+    /// is clean, and the saved file has all of them.
+    #[test]
+    fn keep_mine_merges_highlighted_items() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Zz mine").unwrap();
+        s.note_edit(Area::GroundItems);
+        game_changes_prefs(&fs, &l, |p| {
+            p.hidden_ground_items_mut().push("Zz hidden by the game".into());
+            p.highlighted_ground_items_mut().push("Zz highlighted by the game".into());
+        });
+        let m = s.merge_from_disk(&fs, &l, FileKind::Preferences2).expect("merged");
+        assert!(m.clean(), "{m:?}");
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)], "the edit is still unsaved");
+        assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
+        let p = Prefs::parse(&fs.get(&game_file(&l, FileKind::Preferences2)).unwrap()).unwrap();
+        assert_eq!(p.highlighted_ground_items(), ["Zz highlighted by the game", "Zz mine"].map(String::from));
+        assert!(p.hidden_ground_items().iter().any(|n| n == "Zz hidden by the game"));
     }
 
     // ---- One commit path (review fixes, task 2) ---------------------------------------

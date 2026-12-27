@@ -17,7 +17,7 @@ use osrs_sync::FileKind;
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::app::count_label;
 use crate::icons::Icons;
-use crate::ground_state::Op;
+use crate::ground_state::{List, Op};
 use crate::session::{Parsed, Session};
 use crate::text_input;
 use crate::ui::layout::{self, Room, READABLE_W};
@@ -238,7 +238,7 @@ impl GroundView {
         for e in self.add.show(ctx, &rows, cut, &mut |id| icons.texture(ctx, db, id)) {
             if let AddEvent::Tapped(i) = e {
                 if rows.get(i).is_some_and(|r| !r.ticked) {
-                    op = Some(Op::Add(names[i].clone()));
+                    op = Some(Op::Add(List::Hidden, names[i].clone()));
                 }
             }
         }
@@ -251,7 +251,7 @@ impl GroundView {
             return;
         }
         let done = crate::ground_state::commit(session, &op);
-        if let (Op::Add(name), Ok(true)) = (op, &done) {
+        if let (Op::Add(_, name), Ok(true)) = (op, &done) {
             // A search that would hide the new name goes.
             if !name.to_lowercase().contains(&self.filter.trim().to_lowercase()) {
                 self.filter.clear();
@@ -290,7 +290,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     let mut op = None;
     if let Some(0) = widgets::choose_option(&resp, || vec![MenuEntry::new("Remove", Some(name))]) {
-        op = Some(Op::Remove(i));
+        op = Some(Op::Remove(List::Hidden, i));
     }
     if !ui.is_rect_visible(rect) {
         return op;
@@ -324,7 +324,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("ground-name-x", i)), pos.x));
     painter.galley(pos, g, theme::TEXT);
     if button.inner.clicked() {
-        op = Some(Op::Remove(i));
+        op = Some(Op::Remove(List::Hidden, i));
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     op
