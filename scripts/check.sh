@@ -106,7 +106,7 @@ if [ -n "${ANDROID_NDK_ROOT:-}" ]; then
     step "cargo apk check -p bankstander-android"
     cargo apk check -p bankstander-android
 else
-    skip "cargo apk check" "no Android NDK; see README, Android > Build"
+    skip "cargo apk check" "no Android NDK; see docs/building.md, Android > Build"
 fi
 
 if [ ${#skipped[@]} -eq 0 ]; then

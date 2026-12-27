@@ -254,9 +254,12 @@ fn copy_confirm_lists_targets() {
     assert!(shown(&h, "Copied to 2 accounts"));
 }
 
-/// Every file in `fs` and its bytes.
+/// Every file in `fs` and its bytes, but for `settings.txt`: opening an account writes it
+/// (the account opened last) about a second later, on a thread, so on a slow machine
+/// between two snapshots.
 fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
     let mut paths = fs.paths();
+    paths.retain(|p| !p.ends_with("/settings.txt"));
     paths.sort();
     paths.into_iter().map(|p| (p.clone(), fs.get(&p))).collect()
 }

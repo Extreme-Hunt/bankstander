@@ -2,7 +2,7 @@
 #
 # Linux runs the whole local gate, scripts/check.sh --strict: the scripts' own tests,
 # clippy, the tests, the root-script tests (in sh and dash), cargo deny and cargo apk check,
-# with the Android NDK, platform and build tools the README names (the runner image has
+# with the Android NDK, platform and build tools docs/building.md names (the runner image has
 # the SDK and a JDK 17; the pinned packages are installed on top). Windows (the GNU host,
 # as the app is built there; the runner image's MinGW-w64 links and runs windres for the
 # exe's icon) runs clippy and the tests. macOS has its own workflow (ci-macos.yml), as its
@@ -49,7 +49,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # README, Android > Build: the same versions as the build PC.
+      # docs/building.md, Android > Build: the same versions as the build PC.
       - name: Android NDK, platform and build tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
@@ -68,7 +68,8 @@ jobs:
 
       # The notices name every crate that ships (not their versions, so an update of a
       # crate leaves them as they are); a pull request that adds or drops one, or changes
-      # a licence, must regenerate them (README, "Third-party notes").
+      # a licence, must regenerate them (docs/building.md, "Notices and
+      # dependencies").
       - name: Third-party notices are current
         run: bash scripts/notices.sh --check
 

@@ -11,12 +11,12 @@
 #
 # The update list names each package with its size and SHA-256, signed (scripts/sign-update.sh)
 # with the key in the secrets UPDATE_KEY (PEM) and UPDATE_KEY_PASSWORD of the environment
-# `release` (README, Release signing), for the app to check an update against. A dry run signs with a
+# `release` (docs/building.md, Release signing), for the app to check an update against. A dry run signs with a
 # throwaway key.
 #
 # The APK is built by scripts/build-apk.sh and signed with the release key, from the secrets
 # ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD of the environment
-# `release`, which only the `release` branch can use (README, Release signing). It
+# `release`, which only the `release` branch can use (docs/building.md, Release signing). It
 # must be signed by the certificate pinned below, the one every installed copy has: a phone
 # only takes an update signed by it. A dry run has no secrets and signs with a throwaway key.
 # Actions are pinned to commit SHAs (the tag they had is in the comment).
@@ -131,7 +131,7 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      # README, Android > Build: the same versions as the build PC (and ci.yml).
+      # docs/building.md, Android > Build: the same versions as the build PC (and ci.yml).
       - name: Android NDK, platform and build tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
@@ -151,7 +151,7 @@ jobs:
           keystore="$RUNNER_TEMP/release.keystore"
           if [ "$ON_RELEASE" = true ]; then
             if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
-              echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (README, Release signing)"
+              echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (docs/building.md, Release signing)"
               exit 1
             fi
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore"
@@ -233,7 +233,7 @@ jobs:
         run: |
           if [ "$ON_RELEASE" = true ]; then
             if [ -z "$UPDATE_KEY" ] || [ -z "$UPDATE_KEY_PASSWORD" ]; then
-              echo "::error::UPDATE_KEY or UPDATE_KEY_PASSWORD is empty in the environment release (README, Release signing)"
+              echo "::error::UPDATE_KEY or UPDATE_KEY_PASSWORD is empty in the environment release (docs/building.md, Release signing)"
               exit 1
             fi
             UPDATE_KEY="$(printf '%s' "$UPDATE_KEY" | tr -d '\r')"

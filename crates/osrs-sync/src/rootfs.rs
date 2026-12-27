@@ -2699,9 +2699,13 @@ mod tests {
         assert!(!fs.game_running().unwrap());
         assert_eq!(shells.load(Ordering::Relaxed), 1, "one shell for all of it");
         // A hang kills the shell; after Check again a fresh one works.
-        let quick = root_fs(sh_shells(name).0, state, Duration::from_millis(500));
+        // Only the hang gets a short timeout: a shell can take over a second to start in
+        // Git Bash.
+        let quick = root_fs(sh_shells(name).0, state, Duration::from_secs(20));
+        quick.shell().timeout = Duration::from_millis(500);
         let e = quick.shell().run("sleep 5").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        quick.shell().timeout = Duration::from_secs(20);
         quick.recheck_root();
         state.set_pick(Some(Pick::Use(NsMode::MountMaster)));
         assert!(quick.is_dir(&p("a b")).unwrap());
