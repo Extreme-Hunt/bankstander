@@ -67,11 +67,11 @@ change sheet and the unsaved-changes guard.
    pulled, offered by Copy settings (a tick "Highlights"), restored from Backups, compared in
    the status and the conflict checks.
 4. **Highlights are shown**: per account, tagged NPCs (by name, with their menu options), tile
-   markers (on a map, see Decided, named by the game's own world-map labels), highlighted
-   items; anything else in the folder listed as kept as is.
+   markers (a list by place, named by the game's own world-map labels; one marker on a map,
+   see Decided), highlighted items; anything else in the folder listed as kept as is.
 5. **Highlights are edited** (NPC tag-alls and tile markers, the only kinds the game keeps): remove a tag-all or a tile marker; add an NPC tag-all by name
    (menu options filled from the cache's NPC definitions, in slot order);
-   add or remove a tile marker by tapping it on the map, on the floor shown. Unknown entries
+   mark, move or remove a tile marker on the map, on the floor shown. Unknown entries
    and unknown files are carried untouched.
 
 ## Non-goals
@@ -148,12 +148,13 @@ The user chose **B**.
   images show Jagex's game world). The map has a floor switch (0–3, each with its count of
   markers), opens on the floor with most of the region's markers, shows markers on other
   floors as dashed outlines, and a tap marks or unmarks the tile on the floor shown.
-  The map is continuous: panning past a region's edge loads the next region's image, so a
-  tile can be marked anywhere, also where there are no markers yet; zoom. Under it,
-  "Marked places": one row per place with markers, named by the nearest of the game's own
-  world-map labels (read from the cache the app downloads; where no label is near, the
-  region's coordinates), with its tile count per floor; a tap moves the map there and to
-  that floor. ‹ › above the map step through the marked places. Offline, or for a region with no image, a
+  Tile markers are first a list, grouped by place: each place named by the nearest of the
+  game's own world-map labels (read from the cache the app downloads; where no label is near,
+  the region's coordinates), each marker as its position and floor; a search over places.
+  A tap on a marker opens the map on it, with Move (then a tap on the tile it should go to,
+  on the floor shown; a move is the old line removed and the new one added) and Remove.
+  "+ Mark a tile…" opens the same map with nothing selected; a tap marks the tile. The map is
+  continuous (panning past a region's edge loads the next region's image) and zooms. Offline, or for a region with no image, a
   plain grid with the markers. The request names only the region and floor, and goes in
   the manual's "What the app sends over the network".
 
