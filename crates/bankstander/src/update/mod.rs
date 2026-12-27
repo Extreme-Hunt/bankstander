@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod check;
 pub(crate) mod net;
+pub(crate) mod signed;
 pub(crate) mod version;
 
 /// The updater's folder (its `state.txt`, and later its downloads), in the app's private

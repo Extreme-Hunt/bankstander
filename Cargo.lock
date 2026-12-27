@@ -424,6 +424,7 @@ name = "bankstander"
 version = "0.1.5"
 dependencies = [
  "android_logger",
+ "base64",
  "chrono",
  "eframe",
  "egui_kittest",
@@ -437,7 +438,9 @@ dependencies = [
  "osrs-menus",
  "osrs-sync",
  "rfd",
+ "ring",
  "rustls",
+ "serde",
  "serde_json",
  "skrifa",
  "ureq",
