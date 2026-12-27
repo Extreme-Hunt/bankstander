@@ -13,7 +13,7 @@ Each Jagex account has its own folder, named `<place>-<account id>` (place `u0`,
 ```
 bankstander/
 ├── sync-folder.md
-├── settings.txt      every setting: removed accounts, Keep backups, each device's own (see README.md)
+├── settings.txt      every setting: removed accounts, Keep backups, each device's own (see docs/manual.md)
 ├── current/          snapshots the app keeps in step with the game's files (not shown in the app)
 │   └── <place>-<id>/     entryswaps.dat  entryswapsalt.dat  preferences2.dat
 │       └── synced.txt    record: file hashes after the last Save, Restore or Copy settings

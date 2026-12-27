@@ -18,7 +18,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 - [x] T7 Verification, docs and DX (the menus check weekly; perf budgets; the gate runs
   the root-script tests under `--strict`; `.gitattributes`; `dist/` APKs; cargo-apk pinned)
 - [x] T8 Copy settings from a phone copy on the desktop (user-approved): 5c8b9de, a114626,
-  21c905f; README "Copy your phone's settings to the PC"
+  21c905f; manual.md "Copy your phone's settings to the PC"
 - [x] Final whole-branch review, and its small findings (I-1 898f072, I-2/M-1/M-2 66fe6d6,
   M-4 21c905f, M-6 8028304)
 
@@ -55,8 +55,8 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   accesskit_unix, whose newest (0.24.2) needs zbus ^5.19. Take the ignore out with the
   eframe / accesskit update that moves to zbus 6.9 or later.
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone
-  (KernelSU Next) and the Windows desktop, and record the outcome in README › Known
-  limits (it says "not yet recorded" until then). Round 3 added device-only checks:
+  (KernelSU Next) and the Windows desktop, and record the outcome in building.md › Not
+  covered by the tests (it says "not yet recorded" until then). Round 3 added device-only checks:
   the durable rename's flush line, the APK rollback from `dist/`, the Interface size
   steps and landscape on the phone, the keyboard's no-suggestions flags, the Licences
   dialog's speed, and the Game folder setting on Windows.

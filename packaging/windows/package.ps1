@@ -11,11 +11,11 @@
                                                      rebuild) replaces it
     bankstander-<version>-windows-x64-portable.zip   bankstander.exe, README, notices
 
-  The exe is built with the GNU toolchain (README, "Desktop > Windows"): it links the MinGW-w64
+  The exe is built with the GNU toolchain (docs/building.md, "Desktop > Windows"): it links the MinGW-w64
   runtime statically, so it needs nothing installed. -SkipBuild packages the exe already in
   target\release.
 
-  Needs: the build's own setup (README), and WiX 5:
+  Needs: the build's own setup (docs/building.md), and WiX 5:
     dotnet tool install --global wix --version 5.0.2
 
 .EXAMPLE
