@@ -285,9 +285,9 @@ APK built before `dist/` existed is not there: check out its commit and rebuild 
 `scripts/check.sh` is the gate, locally and in CI (`.github/workflows/ci.yml` runs
 `--strict` on Linux, with the Android NDK, cargo-apk and cargo-deny, and clippy and the
 tests on Windows, with the GNU host, for every push to `main` and every pull request; `main`
-requires both). `ci-macos.yml` runs clippy and the tests on macOS on the same triggers, but
-is not required: GitHub often has no macOS runner free, and the job is then cancelled (rerun
-it with `gh run rerun <id> --failed`). The gate runs its own
+requires both). On macOS, clippy and the tests run for a release (`release.yml`) and by hand
+(`gh workflow run ci-macos.yml --ref <branch>`), because GitHub often has no macOS runner
+free; the job is then cancelled (rerun it with `gh run rerun <id> --failed`). The gate runs its own
 test first (`scripts/test-check.sh`: which steps run and what the summary says, with a
 stand-in cargo), then clippy (warnings are errors), the tests, the root-script tests (with
 `--strict` or `--full`, or when the staged change touches `rootfs.rs` or `rootshell.rs`;

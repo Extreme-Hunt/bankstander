@@ -1,15 +1,10 @@
-# macOS: clippy and the tests, on the same triggers as CI (ci.yml). A workflow of its own:
-# GitHub's macOS runners were often not acquired at all (the job cancelled after 15
-# minutes, four runs in a row on main), and a cancelled job fails its whole run. Here that
-# marks only this workflow; CI's Linux and Windows checks, the ones main requires, are
-# unaffected. A real macOS failure shows here too: rerun a cancelled one
-# (gh run rerun <id> --failed).
+# macOS: clippy and the tests, only by hand (gh workflow run ci-macos.yml --ref <branch>).
+# GitHub's macOS runners are often not acquired at all (the job is cancelled after 15
+# minutes; rerun it with gh run rerun <id> --failed), so no push or pull request waits for
+# one. A release runs the same checks (release.yml).
 name: CI (macOS)
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
