@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes the key that signs updates of Bankstander. Once, and only by its maker:
 #
-#   bash scripts/update-key.sh
+#   bash scripts/update-key.sh [--replace]
 #
 # The private key (update-key.pem, Ed25519, encrypted) and its random password
 # (update-key.password) go into the signing folder, outside the repo, beside the Android
@@ -20,9 +20,18 @@
 #
 # The public key (32 raw bytes) goes into crates/bankstander/assets/keys/update-ed25519.pub;
 # the app refuses every update that isn't signed with its private key. Needs OpenSSL 3.
+#
+# It also refuses while the repo has a public key: every copy out there trusts that one
+# only, so a new key means no copy can update itself until it is installed by hand. Restore
+# the key and its password from the backup instead; --replace is for a key lost for good.
 set -euo pipefail
 fail() { echo "error: $*" >&2; exit 1; }
-[ $# -eq 0 ] || fail "usage: scripts/update-key.sh"
+replace=0
+case "$*" in
+    "") ;;
+    --replace) replace=1 ;;
+    *) fail "usage: scripts/update-key.sh [--replace]" ;;
+esac
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 data="${BANKSTANDER_DATA_DIR:-}"
@@ -44,6 +53,8 @@ key="$signing/update-key.pem"
 password="$signing/update-key.password"
 public="$repo/crates/bankstander/assets/keys/update-ed25519.pub"
 [ ! -e "$key" ] && [ ! -e "$password" ] || fail "there is a key already in $signing"
+[ ! -e "$public" ] || [ "$replace" = 1 ] ||
+    fail "the repo has an update key already, which every installed copy trusts: restore its private key and password from the backup into $signing; only if they are lost for good, run with --replace (no copy out there can then update itself until it is installed by hand)"
 
 umask 077
 mkdir -p "$signing" "$(dirname "$public")"

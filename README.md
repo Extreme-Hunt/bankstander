@@ -930,8 +930,8 @@ gh secret set UPDATE_KEY_PASSWORD --env release --repo Extreme-Hunt/bankstander 
 
 **Don't run `scripts/update-key.sh` to get the files back.** It makes a NEW key, which
 breaks updating for every installed copy: each one refuses what the new key signs, until
-someone installs a release with the new public key by hand. Use it only if the key is truly
-lost.
+someone installs a release with the new public key by hand. It refuses while the repo has
+a public key; `--replace` is only for a key that is lost for good.
 
 ## Third-party notes
 

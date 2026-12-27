@@ -98,7 +98,7 @@ mkdir -p repo/scripts
 cp "$SCRIPTS/update-key.sh" "$SCRIPTS/sign-update.sh" repo/scripts/
 make_key() {
     BANKSTANDER_DATA_DIR="${DATA:-$WORK/data}" LOCALAPPDATA="$WORK/elsewhere" HOME="$WORK/elsewhere" \
-        XDG_DATA_HOME="$WORK/elsewhere" bash repo/scripts/update-key.sh
+        XDG_DATA_HOME="$WORK/elsewhere" bash repo/scripts/update-key.sh "$@"
 }
 made="$WORK/data/bankstander/signing"
 public=repo/crates/bankstander/assets/keys/update-ed25519.pub
@@ -170,6 +170,18 @@ grep -qF "error: there is a key already" made.log || { cat made.log; fail "it do
 [ "$(cat "$made/update-key.pem" "$made/update-key.password" "$public" | sha256sum)" = "$sum_before" ] ||
     fail "the refused run changed a file"
 say "update-key.sh keeps a key that is there"
+
+# The private key gone (restored from the backup is the way), the repo's public key there.
+mkdir gone && mv "$made/update-key.pem" "$made/update-key.password" gone/
+public_before="$(sha256sum < "$public")"
+if make_key > made.log 2>&1; then fail "update-key.sh replaces the repo's public key"; fi
+grep -qF "error: the repo has an update key already" made.log || { cat made.log; fail "it doesn't say the repo has a key"; }
+[ "$(sha256sum < "$public")" = "$public_before" ] || fail "the refused run changed the public key"
+[ -z "$(ls -A "$made")" ] || fail "the refused run left files in the signing folder"
+make_key --replace > made.log 2>&1 || { cat made.log; fail "update-key.sh --replace"; }
+[ "$(sha256sum < "$public")" != "$public_before" ] || fail "--replace kept the old public key"
+if make_key --other > made.log 2>&1; then fail "it takes an unknown option"; fi
+say "update-key.sh keeps the repo's public key unless told --replace"
 
 # A quote in the folder's name is doubled for PowerShell.
 rm "$public"
