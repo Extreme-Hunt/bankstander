@@ -175,9 +175,25 @@ it doesn't, write what you saw under the item.
     - [ ] No suggestions or autocorrect
     - [ ] Number field numeric
 
+16. **The update banner and Download.** Make the app believe a newer version is out:
+    close it, then
+    `adb shell su -c 'd=/data/user/0/dev.bankstander.app/no_backup; mkdir -p $d/update && printf "checked=%s\nlatest=99.0.0\n" $(date +%s) > $d/update/state.txt && chown -R $(stat -c %u:%g $d) $d/update && restorecon -R $d/update'`
+    (the app's own owner and label, so that it can write the file), and open it (the next
+    real check is a day later). Visit every screen, then tap
+    Download, come back and tap ✕; close and reopen the app.
+    *Expected:* "Bankstander 99.0.0 is out." with Download and ✕ is the last row of the top
+    bar on every screen (Settings too), nothing clipped, both buttons easy to hit;
+    Download opens the release page in the phone's browser (Back returns to the app);
+    ✕ hides the banner, and it stays hidden after the restart; Settings › Updates still
+    says "99.0.0 is out (you have …)" with Download. Afterwards delete the file
+    (`adb shell su -c 'rm /data/user/0/dev.bankstander.app/no_backup/update/state.txt'`).
+    - [ ] Banner on every screen, last row of the top bar
+    - [ ] Download opens the release page
+    - [ ] ✕ hides it for good
+
 ## Desktop (Windows)
 
-16. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
+17. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
     and `Display::ui_scale` in `app.rs`). With Interface size never picked (no
     `pc.ui_scale=` line in the backups folder's `settings.txt`):
     - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
@@ -190,40 +206,57 @@ it doesn't, write what you saw under the item.
     - [ ] Move the window to a second monitor (another scale if you have one): it redraws
       cleanly; the size doesn't change.
 
-17. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
+18. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
     start"). No test compares them: colours, fonts and icons are checked here only.
     *Expected:* nothing clipped, text in the chosen font, icons in place, colours as in
     the app.
     - [ ] Looked at; anything odd: ________
 
-18. **Game folder on Windows** (Settings › Game folder). *Expected:* "Auto:" names
+19. **Game folder on Windows** (Settings › Game folder). *Expected:* "Auto:" names
     `%LOCALAPPDATA%\Jagex\Old School Runescape`; the PC accounts are listed.
     - [ ] Auto names the client's folder; PC accounts listed
     - [ ] Choose game folder… on an empty folder: refused, says why; nothing changes
     - [ ] Choose game folder… on `users\<id>`: the client's folder is used; Use Auto goes back
 
+20. **The update banner and Download on Windows.** Close the app, then in PowerShell
+    `New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\bankstander\update"; Set-Content "$env:LOCALAPPDATA\bankstander\update\state.txt" "checked=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())`nlatest=99.0.0"`,
+    and start it. Click Download, then ✕.
+    *Expected:* "Bankstander 99.0.0 is out." is the last row of the top bar on every
+    screen; Download opens the release page in the default browser, without a console
+    window; ✕ hides the banner for good. Afterwards delete `state.txt`.
+    - [ ] Banner on every screen; Download opens the page; ✕ hides it
+
 ## Desktop (Linux, macOS)
 
 Not yet run on either (the builds are checked on Windows only). On each:
 
-19. **Build and start.** `cargo run -p bankstander` (README › Desktop › Linux / macOS).
+21. **Build and start.** `cargo run -p bankstander` (README › Desktop › Linux / macOS).
     *Expected:* the window opens and draws; Choose… opens the desktop's folder picker.
     - [ ] Linux (X11 or Wayland: ________)
     - [ ] macOS
 
-20. **Game folder found.** With the official client installed and logged in once
+22. **Game folder found.** With the official client installed and logged in once
     (Linux: Steam/Proton, Wine, Lutris or Bolt: ________). *Expected:* Settings › Game
     folder "Auto:" names it and the PC accounts are listed; if not, Choose game folder…
     on it works. Write down the real path for README › Where the app finds the game.
     - [ ] Linux: found by Auto / chosen (path: ________)
     - [ ] macOS: found by Auto / chosen (path: ________)
 
-21. **Writes refused while the client runs.** Start the client, then Back up now and
+23. **Writes refused while the client runs.** Start the client, then Back up now and
     Save on a PC account. *Expected:* "Refused: The game is running; close it first".
     Write down the process name (`ps -eo comm,args | grep -i osclient` on Linux,
     `ps -axo comm,args` on macOS) if it is not refused.
     - [ ] Linux refused (process name: ________)
     - [ ] macOS refused (process name: ________)
+
+24. **Download.** Close the app, write `state.txt` in its folder's `update/`
+    (`~/.local/share/bankstander/update/` on Linux, `~/Library/Application
+    Support/bankstander/update/` on macOS):
+    `printf 'checked=%s\nlatest=99.0.0\n' "$(date +%s)" > <that folder>/state.txt`, start
+    it and click Download in the banner. *Expected:* the release page opens in the
+    default browser (`xdg-open`, `open`). Afterwards delete `state.txt`.
+    - [ ] Linux: the page opens
+    - [ ] macOS: the page opens
 
 ## Record the outcome
 

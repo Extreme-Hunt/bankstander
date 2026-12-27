@@ -1,10 +1,11 @@
 # Todo
 
-Active plan: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
+Active plan: [Self-updater (2026-12-27)](plans/2026-12-27-updater.md), under Open below. The last
+finished one: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
 The findings are in [`reviews/2026-12-17-full-review-3.md`](reviews/2026-12-17-full-review-3.md);
 earlier rulings are in `superpowers/rulings/`. The per-task ledgers (briefs, reports,
 reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
-`superpowers/plans/`.
+`superpowers/plans/` (the updater's in `plans/`).
 
 ## Review round 3 fixes (2026-12-17)
 

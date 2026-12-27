@@ -554,6 +554,24 @@ way the other way round: a PC account's copy goes to the phone's accounts.
 - At start, while the RuneScape fonts aren't built and the offer was never answered, a
   toast offers to build the fonts and game menus (about 3 MB download): **Build** or
   **Not now**; either answer is kept.
+- **Updates**: **Tell me when there is a new version** (on by default; kept in
+  `settings.txt` as `pc.update_notify` / `phone.update_notify`, so each device kind
+  decides). While it is on, once a day (on the phone once the first account read has read
+  the settings) the app asks GitHub for the newest release's number, and nothing else
+  (see "What the app sends over the network"); off, nothing is sent unasked. When a newer
+  version is out, a banner, the last row of the top bar on every screen, says
+  "Bankstander 0.1.7 is out." with **Download**, which opens the release page
+  (`https://github.com/Extreme-Hunt/bankstander/releases/latest`, always that page) in
+  the system's browser, and **✕**, which hides it until a version newer than that one is
+  out. The **Version** row says what the last check found ("Not checked yet", "0.1.5 is the
+  newest (checked 27 Dec 14:02)", "0.1.7 is out (you have 0.1.5)" with **Download**, or
+  "Couldn't check: offline", "…: GitHub refused for now; trying again in an hour",
+  "…: GitHub's answer had no version"), with **Check for updates**, which asks at once
+  whatever the setting (with the setting off, the answer shows here only, never as the
+  banner). A failed check is quiet (no message) and tried again 5 minutes later, an hour
+  later when GitHub refused (a rate limit). The release page's address is under it, as
+  text to copy, for when the browser can't be opened (a message says why). Nothing is
+  installed from here yet: Download is how to update.
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
   number of backups to keep (5 or more, digits only), kept in the backups folder's
   `settings.txt` so the phone and the PC share it. The number counts backups per account,
@@ -598,6 +616,36 @@ the PNGs are committed, never the icons or the RuneScape fonts:
 
 The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never
 committed.
+
+### What the app sends over the network
+
+Only HTTPS GETs of public files, without cookies, an account or anything about you, your
+accounts or your settings; never a plain-http URL. Each request carries ureq's own headers
+(`Host`, `Accept: */*`, `Accept-Encoding: gzip`) and a `User-Agent` naming the app's
+version, and nothing else unless said below:
+
+- **OSRS Wiki** (`oldschool.runescape.wiki`), when the item list isn't cached yet (or its
+  file can't be read) and on Settings › Refresh item list: `GET
+  /api.php?action=bucket&format=json&query=…`, a page of items at a time, the query naming
+  the item infobox's fields (page name, item id, item name), the page size and the
+  page's offset. `User-Agent: bankstander/<version> (OSRS settings editor)`.
+- **RuneLite** (`static.runelite.net`), for an item shown whose icon isn't cached: `GET
+  /cache/item/icon/<item id>.png`, the same User-Agent. An item RuneLite has no icon for
+  is asked about again after a week.
+- **OpenRS2** (`archive.openrs2.org`), when the fonts or the game menus are built
+  (Refresh, Build, Update, the first start's Build) and at the menus' weekly check: `GET
+  /caches.json`, the list of caches (the weekly check adds `If-None-Match` and
+  `If-Modified-Since` from the last list's answer, when it had them), and the cache's
+  files, `GET /caches/runescape/<cache>/archives/<archive>/groups/<group>.dat`, the same
+  User-Agent.
+- **GitHub** (`api.github.com`), once a day while Settings › Updates › "Tell me when there
+  is a new version" is on, and on Check for updates: `GET
+  /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
+  Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
+- **Download** sends nothing from the app: it hands
+  `https://github.com/Extreme-Hunt/bankstander/releases/latest` to the system (Windows
+  Explorer, `xdg-open` on Linux, `open` on macOS, a browser on the phone), whose browser
+  then opens the page as any other.
 
 ### Where the app finds the game
 
@@ -690,11 +738,15 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
   checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).
 - `drafts\`: the drafts of unsaved changes.
+- `update\`: the update check's `state.txt` (when a check last worked, the newest version
+  it found, and the version whose banner was closed). Kept apart from the backups
+  folder, which PCs may share. Deleting it is safe: the next start checks again (if the
+  setting is on) and a closed banner shows again.
 - `log.txt` (see "Install" below).
 
 On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`);
-the drafts, `log.txt` and `settings-start.txt` (the start-up copy above) are in
-`no_backup/` of the app's data folder: never cleared with
+the drafts, `log.txt`, `settings-start.txt` (the start-up copy above) and `update/` are
+in `no_backup/` of the app's data folder: never cleared with
 the cache, and left out of Auto Backup and device transfer.
 
 The bundled fonts (Noto Sans, Noto Emoji, Noto Sans Symbols 2, and Material Icons'
