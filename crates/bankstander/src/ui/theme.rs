@@ -140,14 +140,17 @@ pub const OVERLAY_SIZE: f32 = 12.0;
 /// "Font" is Noto Sans or the RuneScape fonts aren't built, and it is the per-glyph
 /// fallback under the RuneScape faces.
 const NOTO_SANS: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
-/// Symbols neither face has: the ⚙ and ⏷ of the chrome (emoji-icon-font, MIT) and the
-/// emoji the UI draws (Noto Emoji, OFL 1.1). Both are subsets holding only the symbols
-/// the sources use (scripts/subset-fonts.sh), and egui's "◻" for any other character.
-const EMOJI_ICONS: &[u8] = include_bytes!("../../assets/fonts/emoji-icon-font.ttf");
+/// Symbols neither face has: the emoji the UI draws (Noto Emoji, OFL 1.1), the chrome's
+/// ⏷ and macOS's ⌘ (Noto Sans Symbols 2, OFL 1.1), and the chrome's solid ⚙ (Material
+/// Icons' "settings" gear, Apache 2.0; no Noto font has a solid one). Each is a subset
+/// holding only the symbols the sources use (scripts/subset-fonts.sh), and egui's "◻" for
+/// any other character.
 const NOTO_EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf");
+const MATERIAL_ICONS: &[u8] = include_bytes!("../../assets/fonts/MaterialIcons-Regular.ttf");
+const NOTO_SYMBOLS2: &[u8] = include_bytes!("../../assets/fonts/NotoSansSymbols2-Regular.ttf");
 
 /// The plain chain: Noto Sans, then the symbol fonts.
-const PLAIN: [&str; 3] = ["noto_sans", "noto_emoji", "emoji_icons"];
+const PLAIN: [&str; 4] = ["noto_sans", "noto_emoji", "noto_symbols2", "material_icons"];
 
 /// Font units per em of the RuneScape faces (`osrs_fonts`): one unit is one pixel.
 pub const RS_EM_UNITS: f32 = 16.0;
@@ -310,7 +313,10 @@ fn definitions(rs: &RsFonts, choice: FontChoice) -> FontDefinitions {
     let scaled = |scale| FontTweak { scale, ..Default::default() };
     defs.font_data.insert("noto_sans".into(), Arc::new(FontData::from_static(NOTO_SANS)));
     defs.font_data.insert("noto_emoji".into(), Arc::new(FontData::from_static(NOTO_EMOJI).tweak(scaled(0.81))));
-    defs.font_data.insert("emoji_icons".into(), Arc::new(FontData::from_static(EMOJI_ICONS).tweak(scaled(0.90))));
+    defs.font_data.insert("noto_symbols2".into(), Arc::new(FontData::from_static(NOTO_SYMBOLS2)));
+    // The gear as large as egui's default icon font drew it, and as low (a visual shift).
+    let gear = FontTweak { scale: 1.05, y_offset_factor: 0.08, ..Default::default() };
+    defs.font_data.insert("material_icons".into(), Arc::new(FontData::from_static(MATERIAL_ICONS).tweak(gear)));
     let plain: Vec<String> = PLAIN.iter().map(|s| s.to_string()).collect();
     defs.families.insert(FontFamily::Proportional, plain.clone());
     defs.families.insert(FontFamily::Monospace, plain.clone());
@@ -646,7 +652,7 @@ mod tests {
                 assert_eq!(fams[&family(name)], plain, "{case}: {name}");
             }
             let data = ctx.fonts(|f| f.definitions().font_data.keys().cloned().collect::<Vec<_>>());
-            assert_eq!(data, ["emoji_icons", "noto_emoji", "noto_sans"], "{case}: only the bundled fonts");
+            assert_eq!(data, ["material_icons", "noto_emoji", "noto_sans", "noto_symbols2"], "{case}: only the bundled fonts");
             let st = ctx.global_style().text_styles.clone();
             assert_eq!(st[&TextStyle::Body], FontId::new(BODY_SIZE, family("body")), "{case}: sizes as they are");
             assert_eq!(st[&label_style()], FontId::new(LABEL_SIZE, family("label")), "{case}");
@@ -683,7 +689,7 @@ mod tests {
     #[test]
     fn ui_symbols_are_in_the_plain_chain() {
         use skrifa::MetadataProvider;
-        let fonts = [NOTO_SANS, NOTO_EMOJI, EMOJI_ICONS].map(|b| skrifa::FontRef::new(b).unwrap());
+        let fonts = [NOTO_SANS, NOTO_EMOJI, NOTO_SYMBOLS2, MATERIAL_ICONS].map(|b| skrifa::FontRef::new(b).unwrap());
         for c in "…·•×é\u{a0}“”⏷⚙\u{1f600}".chars() {
             let at = fonts.iter().position(|f| f.charmap().map(c).is_some());
             assert!(at.is_some(), "{c:?} is in no font of the chain");

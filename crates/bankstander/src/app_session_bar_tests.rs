@@ -2486,7 +2486,7 @@ fn a_long_name_is_cut_on_line_1_only() {
     assert_eq!(place, "Personal");
     assert_clear_of_undo(&h, &long);
     assert!(same_row(&h, &long, "Undo"), "a live chip stays beside Undo");
-    let name = "a-folder-with-a-very-very-long-name-indeed";
+    let name = "a-folder-with-a-very-very-very-long-name-indeed";
     open_mine(&mut h, &fs, &l, name);
     edit(&mut h);
     show(&mut h, Screen::Bank);

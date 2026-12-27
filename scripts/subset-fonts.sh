@@ -6,7 +6,9 @@
 #   Noto Sans: U+0020-007E, U+00A0-024F (Latin-1 and Latin Extended, for folder paths
 #              and OS messages), the code points of Windows-1252's 0x80-0x9F,
 #              U+2000-206F (punctuation), U+2190-21FF (arrows), and the sources' symbols.
-#   Noto Emoji, emoji-icon-font: the sources' symbols only, and egui's replacement "◻".
+#   Noto Emoji, Noto Sans Symbols 2: the sources' symbols only (and egui's replacement "◻").
+#   Material Icons: its "settings" gear (U+E8B8) only, mapped to U+2699 "⚙" (the gear of
+#              the chrome; no Noto font has a solid one).
 #
 # The sources' symbols: every character above U+007F in crates/bankstander/src/**/*.rs,
 # written as itself or as a \u{...} escape (glyph_coverage.rs reads them the same way).
@@ -46,17 +48,22 @@ replacement = {0x25FB}  # egui draws it for a character no font has
 for name, keep in [
     ("NotoSans-Regular.ttf", latin | used),
     ("NotoEmoji-Regular.ttf", used | replacement),
-    ("emoji-icon-font.ttf", used | replacement),
+    ("NotoSansSymbols2-Regular.ttf", used | replacement),
+    ("MaterialIcons-Regular.ttf", {0xE8B8}),
 ]:
     full, out = os.path.join(fonts, "full", name), os.path.join(fonts, name)
     options = subset.Options()
-    options.layout_features = ["*"]
+    # Material Icons' ligatures spell icon names in letters it does not keep.
+    options.layout_features = [] if name.startswith("Material") else ["*"]
     options.name_IDs = ["*"]  # copyright and licence kept
     options.notdef_outline = True
     font = TTFont(full, recalcTimestamp=False)  # the same bytes on every run
     sub = subset.Subsetter(options)
     sub.populate(unicodes=keep)
     sub.subset(font)
+    if name.startswith("Material"):
+        for table in font["cmap"].tables:
+            table.cmap = {0x2699: table.cmap[0xE8B8]}
     font.save(out)
     print(f"{name}: {len(font.getBestCmap())} code points, {os.path.getsize(full)} -> {os.path.getsize(out)} bytes")
 PY

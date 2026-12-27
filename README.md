@@ -694,7 +694,8 @@ the drafts, `log.txt` and `settings-start.txt` (the start-up copy above) are in
 `no_backup/` of the app's data folder: never cleared with
 the cache, and left out of Auto Backup and device transfer.
 
-The bundled fonts (Noto Sans, Noto Emoji, emoji-icon-font) are subsets, to keep the APK
+The bundled fonts (Noto Sans, Noto Emoji, Noto Sans Symbols 2, and Material Icons'
+gear) are subsets, to keep the APK
 small: each keeps the symbols the app's sources use, and Noto Sans also Latin-1, Latin
 Extended, the game's Windows-1252, punctuation and arrows. Any other character (a Greek
 or Cyrillic folder name, say) shows as "◻". When the sources start using a new symbol,
@@ -883,8 +884,8 @@ this finishes: <job>" and the window closes when it is done.
 ## Third-party notes
 
 `THIRD-PARTY-NOTICES.txt` holds every notice the app must carry: the code derived
-from other projects, the embedded fonts (Noto Sans and Noto Emoji, OFL 1.1, and
-emoji-icon-font, MIT; egui's own default fonts are not built in), the MinGW-w64 runtime that the
+from other projects, the embedded fonts (Noto Sans, Noto Emoji and Noto Sans Symbols 2,
+OFL 1.1, and Material Icons' gear, Apache 2.0; egui's own default fonts are not built in), the MinGW-w64 runtime that the
 GNU toolchain links into the Windows app, and the licences of all the Rust crates the
 Windows, Linux, macOS and Android builds are made from (`about.toml` and `deny.toml`
 list those targets). The app embeds it and shows it under **Licences**

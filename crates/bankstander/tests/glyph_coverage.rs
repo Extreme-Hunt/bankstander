@@ -7,7 +7,8 @@ use std::path::Path;
 
 const NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 const NOTO_EMOJI: &[u8] = include_bytes!("../assets/fonts/NotoEmoji-Regular.ttf");
-const EMOJI_ICONS: &[u8] = include_bytes!("../assets/fonts/emoji-icon-font.ttf");
+const NOTO_SYMBOLS2: &[u8] = include_bytes!("../assets/fonts/NotoSansSymbols2-Regular.ttf");
+const MATERIAL_ICONS: &[u8] = include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf");
 
 /// Characters in the sources that are never drawn as text, which no bundled font had
 /// before the subset either: the icons ui/widgets/ paints (back, undo, more, pencil, and
@@ -57,7 +58,7 @@ fn cp1252() -> Vec<char> {
 
 #[test]
 fn every_symbol_the_ui_uses_has_a_bundled_glyph() {
-    let fonts = [NOTO_SANS, NOTO_EMOJI, EMOJI_ICONS].map(|b| skrifa::FontRef::new(b).unwrap());
+    let fonts = [NOTO_SANS, NOTO_EMOJI, NOTO_SYMBOLS2, MATERIAL_ICONS].map(|b| skrifa::FontRef::new(b).unwrap());
     let mut want = Vec::new();
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut want);
     want.retain(|c| !NOT_DRAWN.contains(c));

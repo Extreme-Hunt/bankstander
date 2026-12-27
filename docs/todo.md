@@ -61,14 +61,16 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   dialog's speed, and the Game folder setting on Windows.
 - [ ] Linux and macOS desktops: built and checked on Windows only (cross `cargo check`
   and clippy); run the checklist's "Desktop (Linux, macOS)" part on a real machine.
-- [ ] A private remote for the repo (review 2, User-S3): the owner's decision; until
-  then the only copy is this PC.
-- [ ] Before any public release: read emoji-icon-font's upstream list of glyph sources
-  and add their notices if any require it (review 2, Safe-S2).
 - [ ] Copy log on the phone: if the phone never answers the clipboard request, the
   button stays off until the app restarts (no timeout).
 
 ## Done
+
+- emoji-icon-font's glyph provenance (review 2, Safe-S2), 2026-12-27: the upstream repo
+  lists no source per glyph and its own metadata says "license: To be determined", so the
+  font is gone: ⏷ and ⌘ come from Noto Sans Symbols 2 (OFL 1.1), and ⚙ from Material
+  Icons' "settings" gear (Apache 2.0), both with their notices. (v0.1.3 still shipped it.)
+- A private remote for the repo: the repo is on GitHub (Extreme-Hunt/bankstander).
 
 Earlier plans, all complete (their plans are in `superpowers/plans/`): review round 2
 fixes (2026-12-17, T1 to T8), the settings unification (2026-12-17), Bankstander

@@ -40,8 +40,9 @@ mod tests {
         assert!(TEXT.contains("Copyright (c) 2019, Hydrox6"), "the herb names' notice");
         assert!(TEXT.contains("SIL OPEN FONT LICENSE Version 1.1"), "Noto Sans' licence");
         assert!(TEXT.contains("Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)"));
-        assert!(TEXT.contains("Copyright (c) 2014 John Slegers"), "emoji-icon-font's licence");
-        for gone in ["Pixelify", "Ubuntu", "- epaint_default_fonts"] {
+        assert!(TEXT.contains("Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)"), "Noto Sans Symbols 2");
+        assert!(TEXT.contains("Material Icons") && TEXT.contains("Apache License"), "Material Icons' gear and its licence");
+        for gone in ["Pixelify", "Ubuntu", "- epaint_default_fonts", "emoji-icon-font"] {
             assert!(!TEXT.contains(gone), "{gone} is not shipped");
         }
         assert!(TEXT.contains("- eframe ("), "the crates are listed (by name, not version)");
