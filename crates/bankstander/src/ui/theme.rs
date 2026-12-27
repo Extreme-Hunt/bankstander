@@ -489,6 +489,9 @@ pub fn apply(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.visuals = v.clone();
         s.spacing.item_spacing = egui::vec2(SPACE_S, SPACE_S);
+        // No overscroll past a list's end (egui 0.38 turns it on; 0.35 had none): a drag
+        // stops at the edge, where hold-to-drag and its auto-scroll expect it.
+        s.spacing.scroll.kinetic.rubber_band = false;
         s.spacing.button_padding = egui::vec2(SPACE_M, SPACE_XS);
         s.spacing.window_margin = egui::Margin::same(SPACE_M as i8);
         s.spacing.menu_margin = egui::Margin::same(SPACE_S as i8);

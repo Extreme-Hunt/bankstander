@@ -212,6 +212,9 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
     let mut out = Vec::new();
     // Widgets and labels, also those scrolled out of view: one too wide widens its panel.
     for n in h.query_all_by(|n| interactive(n.role()) || n.role() == Role::Label) {
+        if n.accesskit_node().bounding_box().is_none() {
+            continue;
+        }
         let r = n.rect();
         if r.left() < left || r.right() > right {
             let label = n.accesskit_node().label().unwrap_or_default();

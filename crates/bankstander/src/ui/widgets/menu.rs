@@ -191,11 +191,13 @@ fn released_still(resp: &Response) -> Option<Pos2> {
     (released && !hold.moved && now - hold.start >= theme::LONG_PRESS).then_some(hold.origin)
 }
 
-/// Shift+F10 pressed while `resp` has the focus: the keyboard's way to open its
-/// [`choose_option`] menu (consumed, so it opens one menu). The keyboard's Menu key is not
-/// read (egui has it as `Key::Menu` since 0.38).
+/// Shift+F10 or the keyboard's Menu key pressed while `resp` has the focus: the keyboard's
+/// way to open its [`choose_option`] menu (consumed, so it opens one menu).
 pub fn menu_key(resp: &Response) -> bool {
-    resp.has_focus() && resp.ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
+    resp.has_focus()
+        && resp.ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+        })
 }
 
 /// The menu of `resp`, opened by a touch as `open` says, headed `heading` (else "Choose

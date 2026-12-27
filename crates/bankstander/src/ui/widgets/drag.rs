@@ -110,7 +110,10 @@ pub fn hold_bars<R>(ui: &mut Ui, hold: DragHold, add: impl FnOnce(&mut Ui) -> R)
     let zero = touch_screen(ui.ctx()) && hold == DragHold::OFF;
     ui.scope(|ui| {
         if zero {
-            ui.spacing_mut().scroll = zero_hold_scroll_style();
+            // Only the bar changes: the scrolling itself (the theme's kinetic settings, no
+            // rubber band) stays as everywhere else.
+            let kinetic = ui.spacing().scroll.kinetic;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { kinetic, ..zero_hold_scroll_style() };
             #[cfg(test)]
             {
                 let pass = ui.ctx().cumulative_pass_nr();

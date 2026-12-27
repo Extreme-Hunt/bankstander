@@ -445,12 +445,15 @@ fn hold_long_arms_after_500_ms() {
 #[test]
 fn hold_zero_scroll_bar_shows_and_scrolls_on_touch() {
     let mut h = Harness::new();
+    let global = h.ctx.global_style().spacing.scroll;
     let offset = Cell::new(0.0);
     let items = RefCell::new(Vec::new());
+    let kinetic = Cell::new(None);
     let frame = |ui: &mut Ui| {
         ui.ctx().set_os(egui::os::OperatingSystem::Android);
         items.borrow_mut().clear();
         let out = hold_bars(ui, test_hold(ui.ctx()), |ui| {
+            kinetic.set(Some(ui.spacing().scroll.kinetic));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for _ in 0..40 {
                     let (_, r) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), drag_sense(ui, Sense::click_and_drag()));
@@ -472,7 +475,9 @@ fn hold_zero_scroll_bar_shows_and_scrolls_on_touch() {
     let style = zero_hold_scroll_style();
     assert!(style.floating && style.floating_allocated_width == 0.0, "takes no width: {style:?}");
     assert!((4.0..=6.0).contains(&style.floating_width) && style.dormant_handle_opacity > 0.0, "slim, shown at rest: {style:?}");
-    assert_eq!(h.ctx.global_style().spacing.scroll, egui::style::ScrollStyle::default(), "only that scroll area's style");
+    assert_eq!(h.ctx.global_style().spacing.scroll, global, "only that scroll area's style");
+    assert_eq!(kinetic.get(), Some(global.kinetic), "its bar changes, not how it scrolls (no rubber band)");
+    assert!(!global.kinetic.rubber_band, "the theme turns egui 0.38's rubber band off");
     // Down the bar at the very edge.
     let from = pos2(h.size.x - 2.0, 30.0);
     h.run(vec![touch_at(from, TouchPhase::Start), Event::PointerMoved(from), button_at(from, true)], 0.05, frame);
