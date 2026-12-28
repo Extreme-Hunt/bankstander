@@ -2,6 +2,7 @@ use crate::accounts::{discover, with_name_of};
 use crate::backup::Origin;
 use crate::versions::{same_version, version_of, Unusable, VersionRule, Versions};
 use crate::fs::{FileInfo, Fs};
+use crate::kind::{Kind, RelName};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::synced::{content_hash, Conflict, Found, Side, Unchecked};
 use chrono::{DateTime, Utc};
@@ -381,10 +382,10 @@ fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str
     true
 }
 
-/// One file synced by a pull, push or save to the game: its kind, the hash of the game
+/// One file synced by a pull, push or save to the game: its name, the hash of the game
 /// file now, and of the copy now (`None`: keep what the record says, a push from another
 /// account's copy).
-type SyncedNow = (FileKind, u64, Option<u64>);
+type SyncedNow = (RelName, u64, Option<u64>);
 
 /// Brings `a`'s sync record in line with the files `done` synced, in one write. An account
 /// without a copy folder gets none (no folder is made for it). A record that can't be
@@ -404,11 +405,12 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
     // aside once as `synced.txt.damaged` (a copy, written before the record is replaced;
     // an older one there is replaced) and a fresh record started, so the account isn't
     // left without one for good (SC-3); one line says so.
-    let mut record = match crate::synced::read_strict(fs, l, a) {
+    let rf = &crate::synced::SYNCED;
+    let mut record = match crate::synced::read_strict(fs, rf, l, a) {
         Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            let path = crate::synced::record_path(l, a);
-            let aside = crate::synced::damaged_path(l, a);
+            let path = crate::synced::record_path(rf, l, a);
+            let aside = crate::synced::damaged_path(rf, l, a);
             if fs.read(&path).and_then(|b| fs.write(&aside, &b)).is_err() {
                 return rep.fail_record(format!("Could not record the sync state of {}: {} can't be read and could not be moved aside; kept as is", a.key(), shown(&path)));
             }
@@ -418,11 +420,11 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
         }
         Err(e) => return failed(rep, &e),
     };
-    for (kind, game, copy) in done {
-        let copy = copy.or_else(|| record.get(kind).and_then(|s| s.copy));
-        record.insert(*kind, crate::synced::Synced { game: *game, copy });
+    for (name, game, copy) in done {
+        let copy = copy.or_else(|| record.get(name).and_then(|s| s.copy));
+        record.insert(name.clone(), crate::synced::Synced { game: *game, copy });
     }
-    if let Err(e) = crate::synced::write(fs, l, a, &record) {
+    if let Err(e) = crate::synced::write(fs, rf, l, a, &record) {
         failed(rep, &e);
     }
 }
@@ -438,12 +440,12 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
 /// edited copy is overwritten).
 pub(crate) struct CopyEdits<'a> {
     /// `None` when the record couldn't be read or is damaged.
-    record: Option<std::collections::HashMap<FileKind, crate::synced::Synced>>,
+    record: Option<crate::synced::Record>,
     dir: &'a Path,
     /// What the set records as having made it.
     origin: Origin,
-    /// The copies of the kinds the operation may write.
-    copies: Vec<(FileKind, PathBuf)>,
+    /// The copies of the kinds the operation may write: each file's name and path.
+    copies: Vec<(RelName, PathBuf)>,
     /// Whether the set was taken (`Some(true)`), or failed.
     taken: Option<bool>,
 }
@@ -452,16 +454,16 @@ impl<'a> CopyEdits<'a> {
     /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`); `kinds` those the
     /// operation may write; `origin` the operation.
     pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, kinds: &[FileKind], origin: Origin) -> Self {
-        let copies = kinds.iter().map(|k| (*k, l.current_path(a, *k))).collect();
-        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, origin, copies, taken: None }
+        let copies = kinds.iter().map(|k| (RelName::of(*k), l.current_path(a, *k))).collect();
+        CopyEdits { record: crate::synced::read_strict(fs, &crate::synced::SYNCED, l, a).ok(), dir, origin, copies, taken: None }
     }
 
-    /// The bytes of `copy`, the copy of `kind`, if it is edited (see [`CopyEdits`]): `None`
-    /// when it isn't, an error when it is but can't be read.
-    fn edited(&self, fs: &dyn Fs, kind: FileKind, copy: &Path) -> io::Result<Option<Vec<u8>>> {
+    /// The bytes of `copy`, the copy named `name`, if it is edited (see [`CopyEdits`]):
+    /// `None` when it isn't, an error when it is but can't be read.
+    fn edited(&self, fs: &dyn Fs, name: &RelName, copy: &Path) -> io::Result<Option<Vec<u8>>> {
         // `None`: no record line with a copy hash, so the app's own copy.
         let synced = match &self.record {
-            Some(r) => r.get(&kind).and_then(|r| r.copy).map(Some),
+            Some(r) => r.get(name).and_then(|r| r.copy).map(Some),
             None => Some(None),
         };
         let Some(h) = synced else { return Ok(None) };
@@ -472,10 +474,10 @@ impl<'a> CopyEdits<'a> {
         }
     }
 
-    /// The `Before` for overwriting `copy`, the copy of `kind`: the set of edited copies
-    /// when it is one of them (or can't be read), else nothing.
-    pub(crate) fn before<'s>(&'s mut self, fs: &dyn Fs, kind: FileKind, copy: &Path) -> Option<Before<'s, 'a>> {
-        match self.edited(fs, kind, copy) {
+    /// The `Before` for overwriting `copy`, the copy named `name`: the set of edited
+    /// copies when it is one of them (or can't be read), else nothing.
+    pub(crate) fn before<'s>(&'s mut self, fs: &dyn Fs, name: &RelName, copy: &Path) -> Option<Before<'s, 'a>> {
+        match self.edited(fs, name, copy) {
             Ok(None) => Some(Before::Nothing),
             _ => Some(Before::Edits(self)),
         }
@@ -489,9 +491,16 @@ impl<'a> CopyEdits<'a> {
         }
         let mut files: Vec<(FileKind, Vec<u8>)> = Vec::new();
         let mut ok = true;
-        for (kind, copy) in &self.copies {
-            match self.edited(fs, *kind, copy) {
-                Ok(Some(d)) => files.push((*kind, d)),
+        for (name, copy) in &self.copies {
+            match self.edited(fs, name, copy) {
+                // Until backup sets hold named files, every copy is one of a game file's.
+                Ok(Some(d)) => match Kind::owning(name).and_then(|k| k.single()) {
+                    Some(kind) => files.push((kind, d)),
+                    None => {
+                        rep.fail(format!("Could not back up {}, so no edited copy was overwritten: not a game file", shown(copy)));
+                        ok = false;
+                    }
+                },
                 Ok(None) => {}
                 Err(e) => {
                     rep.fail(format!("Could not back up {}, so no edited copy was overwritten: {}", shown(copy), why(&e)));
@@ -624,10 +633,10 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         }
         let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-        let Some(before) = edits.before(fs, kind, &dst) else { continue };
+        let Some(before) = edits.before(fs, &RelName::of(kind), &dst) else { continue };
         if put(fs, ends, &dst, &data, &label, &l.sync_dir, before, now, rep, false) {
             let h = content_hash(&data);
-            done.push((kind, h, Some(h)));
+            done.push((RelName::of(kind), h, Some(h)));
         }
     }
     record_synced(fs, l, a, &done, rep);
@@ -798,7 +807,7 @@ fn push_to(
             if put(fs, ends, &dst, &data, &label, &l.sync_dir, Before::Snapshot(&mut snap), now, &mut rep, missing) {
                 // Another account's copy leaves this account's own copy as it was.
                 let h = content_hash(&data);
-                done.push((kind, h, (from == t).then_some(h)));
+                done.push((RelName::of(kind), h, (from == t).then_some(h)));
             }
         }
         record_synced(fs, l, t, &done, &mut rep);
@@ -1004,13 +1013,13 @@ fn distinct(targets: &[AccountId]) -> Vec<&AccountId> {
 /// although they changed since the last sync (see `copy_conflicts`).
 fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, srcs: &Copies, ok: &Versions, found: &mut Found) {
     let Some(base) = t.base(l) else { return };
-    let record = crate::synced::read(fs, l, t);
+    let record = crate::synced::read(fs, &crate::synced::SYNCED, l, t);
     if record.is_empty() {
         return;
     }
     let Ok((data, _)) = push_data(fs, &base, t, from, srcs, ok) else { return };
     for (kind, _, data) in data {
-        let Some(was) = record.get(&kind) else { continue };
+        let Some(was) = record.get(&RelName::of(kind)) else { continue };
         let Some(data) = data else { continue };
         let Ok(Some(game)) = read_checked(fs, &base.join(kind.file_name()), t, kind, found) else { continue };
         if content_hash(&game) == was.game {
@@ -1149,7 +1158,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     let mut done: Vec<SyncedNow> = Vec::new();
     let both = |kind: &FileKind, data: &[u8]| {
         let h = content_hash(data);
-        (*kind, h, Some(h))
+        (RelName::of(*kind), h, Some(h))
     };
     for (kind, from, data) in files {
         let dst = base.join(kind.file_name());
@@ -1164,7 +1173,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
             match fs.is_dir(&l.current_copies(a)) {
                 Ok(true) => {
                     let brought = unchanged(fs, &mirror, data)
-                        || edits.before(fs, *kind, &mirror).is_some_and(|before| write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep));
+                        || edits.before(fs, &RelName::of(*kind), &mirror).is_some_and(|before| write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep));
                     if brought {
                         done.push(both(kind, data));
                     }
@@ -1181,7 +1190,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
         if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, rep)) {
             continue;
         }
-        let Some(before) = edits.before(fs, *kind, &mirror) else { continue };
+        let Some(before) = edits.before(fs, &RelName::of(*kind), &mirror) else { continue };
         if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep) {
             done.push(both(kind, data));
         }
@@ -2922,7 +2931,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn record_of(fs: &MemFs, l: &Layout, a: &AccountId) -> Option<String> {
-        fs.get(&norm(&crate::synced::record_path(l, a))).map(|b| String::from_utf8(b).unwrap())
+        fs.get(&norm(&crate::synced::record_path(&crate::synced::SYNCED, l, a))).map(|b| String::from_utf8(b).unwrap())
     }
 
     /// `a`'s record line for `kind`: (game hash, copy hash or `-`).
@@ -3059,7 +3068,7 @@ pub(crate) mod tests {
         fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited again\n");
         assert_eq!(push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap().failures, 0);
         // An unchanged file refreshes its line too.
-        fs.put(&crate::synced::record_path(&l, &a()).to_string_lossy().replace('\\', "/"), b"");
+        fs.put(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()).to_string_lossy().replace('\\', "/"), b"");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now() + chrono::Duration::minutes(2), &crate::Versions::default()).unwrap();
         assert!(rep.lines.iter().all(|x| x.text.starts_with("Unchanged")), "{:#?}", rep.lines);
         let h = hex(b"1\nedited again\n");
@@ -3093,7 +3102,7 @@ pub(crate) mod tests {
         let swaps = fs.get(&game_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap();
         assert_eq!(recorded(&fs, &l, &pc_a(), FileKind::EntrySwaps), Some((hex(&swaps), "-".into())));
         // A target without a copy folder gets no record, and no folder.
-        fs.remove(&norm(&crate::synced::record_path(&l, &c())));
+        fs.remove(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &c())));
         let mut no_copy = l.clone();
         no_copy.sync_dir = "/elsewhere/bankstander".into();
         let rep = push(&fs, &no_copy, &PushSource::From(b()), &[c()], &FileKind::ALL, now() + chrono::Duration::minutes(3), &crate::Versions::default()).unwrap();
@@ -3105,7 +3114,7 @@ pub(crate) mod tests {
     fn damaged_record_is_kept_and_reported() {
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
-        let record = norm(&crate::synced::record_path(&l, &a()));
+        let record = norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()));
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
         assert!(!copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default(), false).unwrap().conflicts.is_empty(), "a good record warns");
         for junk in [&b"entryswaps.dat 12 34\n"[..], b"garbage", &[0xff, 0x00]] {
@@ -3120,7 +3129,7 @@ pub(crate) mod tests {
         // and says so in one line that doesn't fail the run; the next run has no word to say.
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        let record = norm(&crate::synced::record_path(&l, &a()));
+        let record = norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()));
         let aside = format!("{record}.damaged");
         fs.put(&record, b"garbage");
         let pushed = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
@@ -3128,7 +3137,7 @@ pub(crate) mod tests {
         let said = fail_texts(&pushed);
         assert!(said.iter().any(|t| t.ends_with("synced.txt was damaged: moved aside as synced.txt.damaged; a new record is started")), "{said:#?}");
         assert_eq!(fs.get(&aside).unwrap(), b"garbage", "kept aside");
-        assert!(crate::synced::read_strict(&fs, &l, &a()).is_ok_and(|r| !r.is_empty()), "a fresh record with this run's lines");
+        assert!(crate::synced::read_strict(&fs, &crate::synced::SYNCED, &l, &a()).is_ok_and(|r| !r.is_empty()), "a fresh record with this run's lines");
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps), "the files went");
         let pulled = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(pulled.failures, 0, "said once: {:#?}", pulled.lines);
@@ -3143,6 +3152,28 @@ pub(crate) mod tests {
         let pulled = pull_all(&fs, &l, now()).unwrap();
         assert!(fail_texts(&pulled).iter().any(|t| t.contains("synced.txt can't be read and could not be moved aside")), "{:#?}", pulled.lines);
         assert_eq!(fs.get(&record).unwrap(), b"junk 3");
+    }
+
+    /// A record naming a file synced.txt doesn't know (another file, or one in a folder)
+    /// is damaged: it warns of nothing, and the next run that records moves it aside byte
+    /// for byte and starts a fresh one with only the game files' lines.
+    #[test]
+    fn a_record_naming_another_file_is_damaged_and_moved_aside_unchanged() {
+        for other in ["other.dat", "Tst/x.json"] {
+            let (fs, l) = seeded();
+            assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+            let record = norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()));
+            let good = fs.get(&record).unwrap();
+            let damaged = [good.as_slice(), format!("{other} 0000000000000abc 0000000000000abc\n").as_bytes()].concat();
+            fs.put(&record, &damaged);
+            fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
+            assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default(), false).unwrap().conflicts.is_empty(), "{other}: no warning");
+            let pulled = pull_all(&fs, &l, now()).unwrap();
+            assert_eq!(pulled.record_failures, 1, "{other}: {:#?}", pulled.lines);
+            assert_eq!(fs.get(&format!("{record}.damaged")).unwrap(), damaged, "{other}: moved aside unchanged");
+            let fresh = String::from_utf8(fs.get(&record).unwrap()).unwrap();
+            assert!(!fresh.contains(other) && fresh.lines().count() == 3, "{other}: {fresh}");
+        }
     }
 
     /// A file that can't be read is listed as not checked, never taken for unchanged; the
@@ -3291,7 +3322,7 @@ pub(crate) mod tests {
     fn an_unreadable_record_is_not_written_over() {
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
-        let record = norm(&crate::synced::record_path(&l, &a()));
+        let record = norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()));
         let before = fs.get(&record).unwrap();
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
         fs.fail_reads_under(&record);
@@ -3306,7 +3337,7 @@ pub(crate) mod tests {
     #[test]
     fn record_write_failure_does_not_fail_the_run() {
         let (fs, l) = seeded();
-        fs.fail_writes_under(&norm(&crate::synced::record_path(&l, &a())));
+        fs.fail_writes_under(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a())));
         let rep = pull_all(&fs, &l, now()).unwrap();
         let line = format!("Could not record the sync state of {}: ", a().key());
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&line)), "{:#?}", rep.lines);
@@ -3318,7 +3349,7 @@ pub(crate) mod tests {
     fn synced_record_is_not_a_copy() {
         let (fs, l) = seeded();
         // A folder holding only a record is no account's copies.
-        fs.put(&norm(&crate::synced::record_path(&l, &c())), b"");
+        fs.put(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &c())), b"");
         assert!(!crate::accounts::accounts_with_copies(&fs, &l).contains(&c()));
         // Deleting the copy folder takes the record with it.
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
@@ -3787,7 +3818,7 @@ pub(crate) mod tests {
             assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
             // A copy unlike the game's, so its backup is not the snapshot's ("already there").
             fs.put(&cur_file(&l, &a(), k), &bytes("mine", &a(), k));
-            let record = crate::synced::record_path(&l, &a()).to_string_lossy().replace('\\', "/");
+            let record = crate::synced::record_path(&crate::synced::SYNCED, &l, &a()).to_string_lossy().replace('\\', "/");
             if how == "damaged record" {
                 fs.put(&record, b"not a record");
             } else {
@@ -3819,7 +3850,7 @@ pub(crate) mod tests {
             fs.put(&game_file(&l, &pc_a(), k), &bytes("game", &pc_a(), k));
             fs.put(&cur_file(&l, &a(), k), &bytes("phone", &a(), k));
         }
-        fs.put(&norm(&crate::synced::record_path(&l, &a())), b"phone's record");
+        fs.put(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a())), b"phone's record");
         (fs, l)
     }
 
