@@ -747,7 +747,8 @@ fn toast_restore_writes_only_the_saved_kinds() {
     // It offers the file the save wrote, and sends its whole snapshot along, so the prune
     // after the restore keeps every file of it.
     let d = app(&h).ctl.prompts.restore.as_ref().unwrap();
-    assert_eq!(d.set.files.iter().map(|f| f.kind.single().unwrap()).collect::<Vec<_>>(), [FileKind::EntrySwaps]);
+    assert_eq!(d.ticks.iter().map(|t| t.0).collect::<Vec<_>>(), [osrs_sync::Kind::from(FileKind::EntrySwaps)], "one tick: {:?}", d.ticks);
+    assert!(d.ticks[0].1.starts_with("entryswaps.dat ("), "{:?}", d.ticks);
     assert_eq!(d.whole.files.len(), 3, "the save's whole snapshot");
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
@@ -778,7 +779,7 @@ fn restore_point_never_removes_highlights() {
     wait_idle(&mut h);
     h.run_steps(2);
     let d = app(&h).ctl.prompts.restore.as_ref().unwrap();
-    assert!(!d.set.recorded.contains(&osrs_sync::Kind::Highlights), "the restore point records no Highlights: {:?}", d.set.recorded);
+    assert!(!d.ticks.iter().any(|t| t.0 == osrs_sync::Kind::Highlights || t.1.starts_with("Highlights")), "the restore point offers no Highlights: {:?}", d.ticks);
     assert!(d.whole.recorded.contains(&osrs_sync::Kind::Highlights), "the whole snapshot goes along for the prune");
     press_last(&mut h, "Restore");
     wait_idle(&mut h);

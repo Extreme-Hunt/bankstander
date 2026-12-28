@@ -325,10 +325,6 @@ pub(crate) struct ListedSets {
 /// lacks are removed).
 pub(crate) struct RestoreDialog {
     pub(crate) account: AccountId,
-    /// The files offered (their kinds are `ticks`; kept as offered, which the tests
-    /// check: a restore point's narrowed set).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) set: BackupSet,
     /// The whole set they come from (holding each of them): the restore sends it, so the
     /// prune afterwards keeps every file of it.
     pub(crate) whole: BackupSet,
@@ -746,7 +742,7 @@ impl Controller {
         // A folder kind replaces the target's whole (its files the source lacks go),
         // but only from a source that has some (the library skips one with none).
         for k in kinds.iter().filter(|k| k.single().is_none()) {
-            lines.push(format!("{}: {from}'s replace each target's; a target keeps its own if {from} has none.", copy_words(*k)));
+            lines.push(format!("{} replace each target's (a target keeps its own if {from} has none).", copy_words(*k)));
         }
         lines.push(BACKS_UP.into());
         // By target (the source is in the title): its name, then what it gets, in the
@@ -762,10 +758,9 @@ impl Controller {
 
     /// The confirm before `set` (a backup of `a`'s game files) is put back into the game:
     /// a tick per kind it holds ([`RestoreDialog`]), and that the game's current files are
-    /// backed up first. If `a`
-    /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
-    /// restore" or Cancel.
-    /// `time`: the set's time as the list showed it (`set_time` from elsewhere).
+    /// backed up first. If `a` is open with unsaved edits, the choice is "Save first"
+    /// (then restore), "Discard and restore" or Cancel. `time`: the set's time as the list
+    /// showed it (`set_time` from elsewhere).
     pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, whole: BackupSet, time: &str) {
         let name = self.accounts.label(&a);
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
@@ -778,7 +773,7 @@ impl Controller {
             Some(w) => (w.session.areas_unsaved(), self.describe(&w.session.source, &w.layout, true)),
             None => (Vec::new(), String::new()),
         };
-        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, time, title, ticks, lines, unsaved, shown });
+        self.prompts.restore = Some(RestoreDialog { account: a, whole, time, title, ticks, lines, unsaved, shown });
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see

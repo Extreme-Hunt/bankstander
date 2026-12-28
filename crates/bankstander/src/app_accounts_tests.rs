@@ -2561,7 +2561,7 @@ fn copy_dialog_has_four_ticks() {
     assert_eq!(files, ticks, "four file ticks, Highlights last, once");
     copy_next(&mut h, &["Test Alt · Work"]);
     assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
-    assert!(shown(&h, "Highlights: Test Main · Personal's replace each target's; a target keeps its own if Test Main · Personal has none."), "it says it replaces the target's");
+    assert!(shown(&h, "Highlights replace each target's (a target keeps its own if Test Main · Personal has none)."), "it says it replaces the target's");
     press_label(&mut h, "Files");
     h.run_steps(2);
     assert!(shown(&h, "  Highlights (Highlights/)"), "listed under the target");
