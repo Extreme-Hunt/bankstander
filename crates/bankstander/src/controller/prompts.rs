@@ -348,7 +348,7 @@ impl RestoreDialog {
     /// The areas with unsaved changes in the open account whose files are ticked.
     fn unsaved_ticked(&self) -> Vec<Area> {
         let ticked = self.ticked();
-        self.unsaved.iter().copied().filter(|a| ticked.contains(&a.file().into())).collect()
+        self.unsaved.iter().copied().filter(|a| ticked.contains(&a.kind())).collect()
     }
 
     /// Whether a ticked file has unsaved changes in the open account (R3-UI-6): then
@@ -673,7 +673,7 @@ impl Controller {
             return;
         }
         let mut lines = vec!["Your unsaved changes in it:".to_string()];
-        lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
+        lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.kind() == Kind::File(kind)).map(|(a, n)| format!("  {}: {n}", a.label())));
         match clashes {
             Some(clashes) => {
                 lines.push("You both changed:".into());
@@ -733,9 +733,9 @@ impl Controller {
         let of_source = |w: &Workspace| {
             Self::is_game_of(w, &d.from) || matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from))
         };
-        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|&k| kinds.contains(&k.into())) && of_source(w));
+        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && of_source(w));
         // Named by area: those of the files copied.
-        let unsaved = unsaved.map(|w| area_list(&w.session.areas_unsaved().into_iter().filter(|a| kinds.contains(&a.file().into())).collect::<Vec<_>>()));
+        let unsaved = unsaved.map(|w| area_list(&w.session.areas_unsaved().into_iter().filter(|a| kinds.contains(&a.kind())).collect::<Vec<_>>()));
         if let Some(areas) = &unsaved {
             lines.push(format!("Unsaved changes in {areas} are not included."));
         }

@@ -27,8 +27,19 @@ pub(super) fn files(tags: &[&str], tiles: &[(&str, &[&str])]) -> Vec<(String, Ve
     out
 }
 
-pub(super) fn read_of(files: &[(String, Vec<u8>)]) -> Arc<HighlightsRead> {
-    Arc::new(HighlightsRead::Read(Highlights::from_files(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())))))
+/// A Highlights folder as read: what it reads as, and its files (see
+/// `session::read_highlights`).
+pub(super) type Read = (HighlightsRead, osrs_sync::FileSet);
+
+pub(super) fn read_of(files: &[(String, Vec<u8>)]) -> Read {
+    let set = files.iter().map(|(n, d)| (osrs_sync::RelName::new(&format!("Highlights/{n}")).unwrap(), d.clone())).collect();
+    (HighlightsRead::Read(Highlights::from_files(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())))), set)
+}
+
+/// A folder read as none, or (with `why`) unreadable.
+fn read_none(why: Option<&str>) -> Read {
+    let read = why.map_or(HighlightsRead::Read(Highlights::default()), |why| HighlightsRead::Unreadable(why.into()));
+    (read, osrs_sync::FileSet::new())
 }
 
 const BANKER: &str = "2|Banker|Talk-to||Bank|Collect||||||";
@@ -36,18 +47,18 @@ const BANKER_BARE: &str = "2|Banker|||||||||";
 const GOBLIN: &str = "2|Goblin (level-2)||Attack||||||||";
 
 /// Two regions: (50, 50) with two markers (one upstairs), (45, 51) with one.
-fn sample() -> Arc<HighlightsRead> {
+fn sample() -> Read {
     read_of(&files(&[BANKER, BANKER_BARE, GOBLIN], &[("50_50_thl.json", &["0,3,5", "1,10,0"]), ("45_51_thl.json", &["0,54,18"])]))
 }
 
 /// Puts `read` in the open workspace.
-pub(super) fn set_read(h: &mut AppHarness, read: Arc<HighlightsRead>) {
-    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().highlights = read;
+pub(super) fn set_read(h: &mut AppHarness, read: Read) {
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.reload_highlights(read.0, read.1);
     h.run_steps(2);
 }
 
 /// The app at `size` with `read` open on the Highlights screen.
-fn on_highlights(tag: &str, size: egui::Vec2, read: Arc<HighlightsRead>) -> AppHarness {
+fn on_highlights(tag: &str, size: egui::Vec2, read: Read) -> AppHarness {
     let mut h = harness(tag, size);
     wait_sync_idle(&mut h);
     set_read(&mut h, read);
@@ -225,7 +236,7 @@ fn menus_with_labels() -> Arc<osrs_menus::MenuIndex> {
 }
 
 /// The sample with a marker near no label: (60, 60).
-fn sample_with_far_marker() -> Arc<HighlightsRead> {
+fn sample_with_far_marker() -> Read {
     read_of(&files(&[BANKER], &[("50_50_thl.json", &["0,3,5", "1,10,0"]), ("45_51_thl.json", &["0,54,18"]), ("60_60_thl.json", &["0,0,0"])]))
 }
 
@@ -352,7 +363,7 @@ fn labels_arriving_mid_visit_dont_regroup() {
 
 #[test]
 fn empty_states_both_tabs() {
-    let mut h = on_highlights("hl-empty", PHONE, Arc::new(HighlightsRead::Read(Highlights::default())));
+    let mut h = on_highlights("hl-empty", PHONE, read_none(None));
     assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 0");
     assert!(shows(&h, NO_TAGS));
     let how = painted(&h, NO_TAGS_HOW);
@@ -391,7 +402,7 @@ fn search_no_match_keeps_text() {
 #[test]
 fn unreadable_highlights_says_why() {
     let why = "could not read /data/Highlights: Permission denied";
-    let h = on_highlights("hl-unreadable", PHONE, Arc::new(HighlightsRead::Unreadable(why.into())));
+    let h = on_highlights("hl-unreadable", PHONE, read_none(Some(why)));
     assert!(h.query_by_label_contains("can't be read").is_some_and(|n| text_of(&n).contains(why)), "says it can't be read, and why");
     assert!(!shows(&h, NO_TAGS) && !shows(&h, NO_MARKERS), "never taken for none");
 }
@@ -655,7 +666,7 @@ fn use_tiles(h: &mut AppHarness, tag: &str, fetch: Fetch) {
 }
 
 /// The app at `size` on Tile markers, its map pictures from `fetch`.
-fn on_map(tag: &str, size: egui::Vec2, read: Arc<HighlightsRead>, fetch: Fetch) -> AppHarness {
+fn on_map(tag: &str, size: egui::Vec2, read: Read, fetch: Fetch) -> AppHarness {
     let mut h = on_highlights(tag, size, read);
     use_tiles(&mut h, tag, fetch);
     to_markers(&mut h);
@@ -1011,7 +1022,7 @@ fn far_marker_centres_and_pan_stays_clamped() {
 // ---- Screenshots -----------------------------------------------------------------
 
 /// A fuller folder for the review PNGs: six tags, markers in three regions, a kept file.
-fn shot_read() -> Arc<HighlightsRead> {
+fn shot_read() -> Read {
     let mut fs = files(
         &["2|Testwick Elf|Talk-to|||||||||", BANKER, BANKER_BARE, GOBLIN, "2|Testmarket Clerk|Talk-to|Exchange|History|Sets||||||", "2|Testpond spot|Lure|Bait||||||||"],
         &[("45_51_thl.json", &["0,54,18", "0,55,18", "1,53,25"]), ("48_50_thl.json", &["0,20,51"]), ("50_50_thl.json", &["0,3,5", "1,10,0"])],
@@ -1035,7 +1046,7 @@ fn highlights_screenshots() {
         h.remove_cursor();
         h.run_steps(3);
         save(&mut h, &format!("hl-4.3-markers-{suffix}.png"));
-        set_read(&mut h, Arc::new(HighlightsRead::Read(Highlights::default())));
+        set_read(&mut h, read_none(None));
         let tags = tab_label(&h, "NPC highlights");
         press_label(&mut h, &tags);
         h.remove_cursor();

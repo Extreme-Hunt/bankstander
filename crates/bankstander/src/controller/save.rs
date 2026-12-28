@@ -60,12 +60,12 @@ impl Controller {
                     }
                 }
             }
-            // Its Highlights read again first, with its three files: the reads of them
-            // below cost nothing more.
+            // Its Highlights read again first, with its three files (the reads of them
+            // below cost nothing more), and its Highlights edits rebased on them.
             w.reread_highlights(fs);
             let dirty = w.session.dirty();
             let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
-                w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(k));
+                w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(&Kind::File(*k)));
             if !reloaded.is_empty() {
                 w.session.reload_kinds(fs, &w.layout, &reloaded);
             }

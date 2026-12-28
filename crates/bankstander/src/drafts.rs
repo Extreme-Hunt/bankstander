@@ -617,6 +617,13 @@ impl Keeper {
                 return false;
             }
         };
+        // Highlights edits are unsaved (the guard asks about them) but not drafted yet: the
+        // draft format holds only the three files (format 3, with them, comes later). With
+        // them alone no empty draft is written, and this run's draft of files edited back
+        // goes, as without them; the log says they weren't kept.
+        if s.dirty().contains(&osrs_sync::Kind::Highlights) {
+            log::info!("draft: Highlights changes aren't kept in a draft yet");
+        }
         if files.is_empty() {
             let mut st = self.state();
             self.remove_own(&mut st, &s.source);
@@ -1021,12 +1028,40 @@ pub(crate) mod tests {
             d.to_bytes().unwrap()
         };
         let plain = written(&w, "hl-none");
-        let tags = osrs_formats::Highlights::from_files([("groups_hl.json", br#"{"6":["2|Banker||||||||||"]}"#.as_slice())]);
+        let line = br#"{"6":["2|Banker||||||||||"]}"#;
+        let tags = osrs_formats::Highlights::from_files([("groups_hl.json", line.as_slice())]);
         assert_eq!(tags.tags.len(), 1);
-        w.highlights = Arc::new(crate::session::HighlightsRead::Read(tags));
+        let files = [(osrs_sync::RelName::new("Highlights/groups_hl.json").unwrap(), line.to_vec())].into_iter().collect();
+        w.session.reload_highlights(crate::session::HighlightsRead::Read(tags), files);
         assert_eq!(written(&w, "hl-read"), plain, "with Highlights read");
-        w.highlights = Arc::new(crate::session::HighlightsRead::Unreadable("could not read Highlights".into()));
+        w.session.reload_highlights(crate::session::HighlightsRead::Unreadable("could not read Highlights".into()), osrs_sync::FileSet::new());
         assert_eq!(written(&w, "hl-unreadable"), plain, "with Highlights unreadable");
+    }
+
+    /// Until drafts hold Highlights edits, they are unsaved but never drafted: alone they
+    /// write no (empty) draft and drop this run's draft of files edited back, with a log
+    /// line saying so; beside file edits the draft holds the files only.
+    #[test]
+    fn highlights_edits_are_logged_not_drafted_yet() {
+        crate::test_log::init();
+        let note = "Highlights changes aren't kept in a draft yet";
+        let before = logged_about(note);
+        let k = Keeper::new(scratch("hl-only"));
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        assert!(k.offer(Some(&w), shown, 0.0) != Offer::Idle);
+        k.write_now(&w, shown(&w));
+        assert_eq!(only(&k).files.len(), 1, "the file edit drafted");
+        w.session.undo();
+        assert_eq!(w.session.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(w.session.dirty(), [osrs_sync::Kind::Highlights], "unsaved");
+        k.write_now(&w, shown(&w));
+        assert!(k.load().is_empty(), "no empty draft, and the files' draft edited back went");
+        assert!(logged_about(note) > before, "said in the log");
+        edit(&mut w, "Zz two");
+        k.write_now(&w, shown(&w));
+        let d = only(&k);
+        assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::EntrySwaps], "the files only");
     }
 
     #[test]

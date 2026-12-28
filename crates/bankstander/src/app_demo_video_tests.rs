@@ -404,7 +404,7 @@ impl Film {
         fields
     }
 
-    fn changes(&self) -> Vec<FileKind> {
+    fn changes(&self) -> Vec<osrs_sync::Kind> {
         app(&self.h).ws.as_ref().unwrap().session.dirty()
     }
 
@@ -445,7 +445,7 @@ fn menu_swaps(f: &mut Film) {
     f.drag(from, to - vec2(0.0, 14.0), 0.8);
     f.wait(0.9);
     f.find("the new left-click", |l| l == "Move Farm Teleport");
-    assert_eq!(f.changes(), [FileKind::EntrySwaps]);
+    assert_eq!(f.changes(), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
     f.tap_on("Done");
     f.wait(0.7);
     f.tap_on("Clear Search names");
@@ -482,7 +482,7 @@ fn bank_tags(f: &mut Film) {
         f.drag(from, to, 0.75);
         f.wait(0.6);
     }
-    assert!(f.changes().contains(&FileKind::Preferences2));
+    assert!(f.changes().contains(&osrs_sync::Kind::File(FileKind::Preferences2)));
     f.wait(0.6);
 }
 

@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(v.error, crate::swaps_state::unencodable_note("farm \u{1f331}").map(Refusal::Other), "the same words as Swaps");
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
         v.commit(&mut s, Op::Rename(0, "farming  ".into()), &label);
-        assert_eq!(s.dirty(), [FileKind::Preferences2]);
+        assert_eq!(s.dirty(), [osrs_sync::Kind::File(FileKind::Preferences2)]);
         assert!(v.error.is_none());
         assert_eq!(v.state().unwrap().tags[0].name, "farming  ");
     }
@@ -1138,7 +1138,7 @@ mod tests {
         let free = v.state().unwrap().first_free_cell().unwrap();
         v.commit(&mut s, Op::AddItem(7409), &label);
         assert!(v.error.is_none(), "{:?}", v.error);
-        assert_eq!(s.dirty(), [FileKind::Preferences2]);
+        assert_eq!(s.dirty(), [osrs_sync::Kind::File(FileKind::Preferences2)]);
         let items = &v.state().unwrap().tags[0].items;
         assert_eq!(items.len(), n + 1);
         let added = items.last().unwrap();

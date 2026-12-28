@@ -43,7 +43,7 @@ fn ground_hand_check() {
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Ranarr seed");
     assert_eq!(hidden(&h).len(), 97);
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
 
     // 2. A duplicate changes nothing; a free-typed name not in the item list (a
     // wildcard) is fine.
@@ -142,7 +142,7 @@ fn ground_add_dialog_hides_item_and_wildcard() {
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Rune *");
     assert!(ticked(&h, "Hide \"Rune *\""));
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(ADD_TITLE).is_none(), "closed");

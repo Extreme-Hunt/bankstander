@@ -38,7 +38,7 @@ impl Controller {
         self.prompts.confirm = Some(Confirm {
             title: format!("{shown} has unsaved changes"),
             lines: vec![format!("Unsaved changes in {}.", unsaved_areas(&w.session)), format!("{doing} discards them unless you save first.")],
-            folded: w.session.dirty().iter().map(|k| k.file_name().to_string()).collect(),
+            folded: w.session.dirty().iter().map(|k| k.shown().to_string()).collect(),
             button: "Save first",
             action: save,
             alt: Some(discard),
@@ -181,7 +181,7 @@ impl Controller {
     /// those files alone, and a dirty session is not read again after it.
     fn unsaved_target<'w>(ws: &'w Option<Workspace>, d: &CopyDialog) -> Option<&'w Workspace> {
         let kinds = d.kinds();
-        ws.as_ref().filter(|w| w.session.dirty().iter().any(|&k| kinds.contains(&k.into())) && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
+        ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
     }
 
     /// The game is closed and the change check made (`found`): its confirm, unless a target
@@ -209,7 +209,7 @@ impl Controller {
                 format!("Unsaved changes in {}.", unsaved_areas(&w.session)),
                 "Copying replaces its files. Save first writes your changes to the game (its backup keeps them); Discard drops them.".into(),
             ],
-            folded: w.session.dirty().iter().map(|k| k.file_name().to_string()).collect(),
+            folded: w.session.dirty().iter().map(|k| k.shown().to_string()).collect(),
             button: "Save first",
             action: Action::SaveThenCheckCopy(d.clone()),
             alt: Some(("Discard", Action::DiscardThenCheckCopy(d))),
@@ -369,7 +369,8 @@ impl Controller {
                 let files: Vec<FileKind> = only.iter().filter_map(Kind::single).collect();
                 w.session.reload_kinds(fs, &w.layout, &files);
                 if only.contains(&Kind::Highlights) {
-                    w.highlights = Arc::new(read_highlights(fs, &w.layout, &w.session.source));
+                    let (read, files) = read_highlights(fs, &w.layout, &w.session.source);
+                    w.session.reload_highlights(read, files);
                 }
                 Box::new(w)
             });

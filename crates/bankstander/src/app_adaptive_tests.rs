@@ -155,7 +155,7 @@ fn inspector_adds_without_a_modal() {
     // Last frame's modal layer (`modal_this_frame` is always false between steps).
     assert!(h.ctx.memory(|m| m.top_modal_layer().is_none()), "no modal");
     assert!(toggled(&in_inspector(&h, "Ranarr seed")), "✓: in the open tag now");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert!(app(&h).ws.as_ref().unwrap().session.can_undo(), "the same undoable path");
 }
 
@@ -182,7 +182,7 @@ pub(super) fn drag_from_inspector_to_cell(tag: &str, size: (f32, f32)) {
     let added = items.len() - 1;
     assert_eq!((items[added].id, cells[added]), (257, (4, 0)), "dropped at the cell");
     assert_eq!(cells[occupant], free, "the former occupant went to the first free cell");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert!(h.query_by_label("Undo Added \"Ranarr weed\"").is_some(), "said, with its Undo");
 }
 

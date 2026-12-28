@@ -120,7 +120,7 @@ fn edit_row_remove_removes_that_option() {
     let mut want = before.clone();
     want.remove(2);
     assert_eq!(swaps(&h).lines[i].options, want);
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
     // The eye (hide in the game's menu) sits in the row too.
     let at = button(&h, &format!("Hide {} in the game's menu", want[0])).center();
     tap(&mut h, at, PointerButton::Primary);
@@ -183,7 +183,7 @@ fn available_options_append() {
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport", "Monastery Teleport"]);
     assert!(!has_button(&h, "Monastery Teleport"), "now a row, no longer offered");
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
     // Free text as a last resort.
     tap_on(&mut h, "+ custom", PointerButton::Primary);
     h.run_steps(2);
@@ -352,7 +352,7 @@ fn add_swap_shows_full_menu_and_saves_order() {
     let f = swaps(&h);
     assert_eq!(f.lines.len(), n + 1);
     assert_eq!(last_named(&h, "Ardougne cloak 3"), SwapLine::from_csv("Ardougne cloak 3,Farm Teleport,Wear,Monastery Teleport,Use,Drop"));
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 /// The game menus load in the background: a name picked before they arrive gets its
@@ -562,7 +562,7 @@ fn guided_add_buy_preselects_shop_menu() {
     tap_on(&mut h, "Add swap", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(last_named(&h, "Battlestaff"), SwapLine::from_csv("Battlestaff,Value,Sell 1,Sell 5,Sell 10,Sell 50"));
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 /// A name with a comma (the file's separator) can't be added: the form says why.
@@ -889,7 +889,7 @@ fn hide_is_in_the_menu() {
     tap_on(&mut h, &format!("Hide {}", before[0]), PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options[0], format!("-{}", before[0]));
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 /// The swaps list of chip cards (Medium), too long for its view (so it scrolls).
@@ -1573,7 +1573,7 @@ fn option_menu_moves_an_option_up() {
     let mut want = before.clone();
     want.swap(1, 2);
     assert_eq!(swaps(&h).lines[i].options, want);
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
     let ws = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
     ws.session.undo();
     assert_eq!(swaps(&h).lines[i].options, before, "one undo step puts it back");
@@ -1971,7 +1971,7 @@ fn start_shift_click_swaps_then_save_creates_the_file() {
     h.run_steps(3);
     tap_on(&mut h, "Add swap", PointerButton::Primary);
     h.run_steps(2);
-    assert_eq!(dirty(&h), [FileKind::EntrySwapsAlt]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwapsAlt)]);
     assert!(fs.get(&path).is_none(), "not before Save");
     tap_on(&mut h, "Save", PointerButton::Primary);
     h.run_steps(1);

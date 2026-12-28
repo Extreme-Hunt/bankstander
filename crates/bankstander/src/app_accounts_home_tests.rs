@@ -89,7 +89,7 @@ fn open_card_tap_keeps_edits() {
     assert_eq!(app(&h).screen, Screen::Swaps);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert_eq!(s.revision(), revision, "the same session");
-    assert_eq!(s.dirty(), [FileKind::Preferences2], "the edit is kept");
+    assert_eq!(s.dirty(), [osrs_sync::Kind::File(FileKind::Preferences2)], "the edit is kept");
 }
 
 #[test]

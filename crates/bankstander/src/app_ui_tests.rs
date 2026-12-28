@@ -111,7 +111,7 @@ fn swaps(h: &AppHarness) -> osrs_formats::SwapFile {
     app(h).ws.as_ref().unwrap().session.swaps().ok().unwrap().clone()
 }
 
-fn dirty(h: &AppHarness) -> Vec<FileKind> {
+fn dirty(h: &AppHarness) -> Vec<osrs_sync::Kind> {
     app(h).ws.as_ref().unwrap().session.dirty()
 }
 
@@ -341,7 +341,7 @@ fn secondary_click_on_line_opens_menu_and_deletes_it() {
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_none(), "menu closed");
     assert_eq!(swaps(&h).lines.len(), before.lines.len() - 1);
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn dragging_a_chip_reorders_options() {
     let after = &swaps(&h).lines[i].options;
     assert_eq!(after[0], before[1]);
     assert_eq!(after[1], before[0]);
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 #[test]

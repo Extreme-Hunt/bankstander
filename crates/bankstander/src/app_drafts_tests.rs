@@ -243,7 +243,7 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("opened").session;
     assert_eq!(s.source, main_source());
-    assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "unsaved");
     assert!(hides_unsaved(s));
     assert!(h.query_by_label("• 1 change").is_some(), "the count shows");
     assert!(draft(&h).is_some(), "kept until Save or Discard");
@@ -313,7 +313,7 @@ fn draft_restore_keeps_the_games_newer_settings() {
     let s = &app(&h).ws.as_ref().expect("opened").session;
     assert!(hides_unsaved(s), "the draft's edit");
     assert!(hides(s, "Newer on disk"), "the game's newer change");
-    assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "unsaved");
     assert_eq!(s.original(FileKind::Preferences2), fs.get(&game_file(&l, FileKind::Preferences2)).as_deref(), "measured against the game's file now");
     assert!(draft(&h).is_some(), "kept until Save or Discard");
     press_button(&mut h, "Save");
@@ -363,7 +363,7 @@ fn use_the_games_restores_the_other_files() {
     assert!(has_swap(s, "Zz drafted") && has_swap(s, "Zz the game's"), "the swap file merged");
     assert_eq!(first_tag(s), "Zz theirs", "the game's tag");
     assert!(hides(s, "Newer on disk"));
-    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "only the swaps unsaved");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)], "only the swaps unsaved");
     let kinds: Vec<FileKind> = draft(&h).expect("kept").files.iter().map(|f| f.kind).collect();
     assert_eq!(kinds, vec![FileKind::EntrySwaps], "the dropped edits are gone from the draft too");
 }
@@ -411,7 +411,7 @@ fn draft_restore_asks_on_a_clash() {
     let s = &app(&h).ws.as_ref().expect("opened").session;
     assert_eq!(first_tag(s), "Zz mine", "the draft's");
     assert!(hides_unsaved(s) && hides(s, "Newer on disk"), "the rest of both");
-    assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert!(draft(&h).is_some());
 
     let (mut h, _fs, _l, _d) = restart_with_draft_of("draft-clash-theirs", rename_first_tag, clash);
@@ -440,7 +440,7 @@ fn start_up_says_when_the_source_changed_since() {
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(hides_unsaved(s), "the draft over the newer file");
     assert!(!hides(s, "Newer on disk"), "the whole file, as before");
-    assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
     let _ = (fs, l);
 }
 
@@ -518,7 +518,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().unwrap().session;
-    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "only the file understood now");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)], "only the file understood now");
     assert!(s.locked_reason(FileKind::Preferences2).is_some(), "still locked");
     press_button(&mut h, "Save");
     wait_idle(&mut h);
@@ -689,7 +689,7 @@ fn old_copy_draft_restores_into_the_game() {
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("opened").session;
     assert_eq!(s.source, main_source(), "the account's game");
-    assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "unsaved");
     assert!(hides_unsaved(s));
     assert!(!file_of(&h, &d.source).exists(), "the old copy's draft is gone");
     assert!(draft_file(&h).exists(), "kept as the game's draft until Save or Discard");
@@ -747,7 +747,7 @@ fn a_draft_of_an_accepted_version_is_restored_on_the_phone() {
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("opened").session;
-    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps, FileKind::Preferences2], "both restored");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps), osrs_sync::Kind::File(FileKind::Preferences2)], "both restored");
     assert!(has_swap(s, "Zz drafted"));
 }
 
@@ -767,7 +767,7 @@ fn a_draft_skipped_as_read_only_is_never_deleted() {
         assert!(h.query_by_label("entryswaps.dat is not restored: it is read only (version 2).").is_some(), "{end}: named");
         press_label(&mut h, "Restore");
         wait_idle(&mut h);
-        assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "{end}: the other file restored");
+        assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "{end}: the other file restored");
         // The opened file's version is asked about again: "Not now" keeps it read only.
         press_button(&mut h, "Not now");
         h.run_steps(2);
@@ -803,7 +803,7 @@ fn held_edits_are_applied_once_their_version_is_accepted() {
     let (mut h, _fs, _l, _d) = restart_with("draft-held-continue", dirty_main_v2, |_| {}, |_, _| {}, None, |_| {});
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "held back");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "held back");
     // An edit of another file meanwhile: its undo step outlives the held file going in.
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Undo me".into()));
@@ -813,7 +813,7 @@ fn held_edits_are_applied_once_their_version_is_accepted() {
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(has_swap(s, "Zz drafted"), "the held edits are in the session");
     assert!(s.can_undo(), "the other file's undo step stays");
-    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps, FileKind::Preferences2]);
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps), osrs_sync::Kind::File(FileKind::Preferences2)]);
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz after,Drop")));
     h.run_steps(1);

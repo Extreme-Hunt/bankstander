@@ -1273,7 +1273,7 @@ fn rotation_and_a_new_scale_keep_unsaved_edits() {
         h.run_steps(3);
         let a = app(&h);
         assert_eq!(a.screen, Screen::Bank);
-        assert_eq!(dirty(&h), [FileKind::Preferences2], "unsaved edit kept at {size:?} x{ppp}");
+        assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)], "unsaved edit kept at {size:?} x{ppp}");
         assert_eq!(a.ws.as_ref().unwrap().session.prefs().ok().unwrap(), &before);
         assert_eq!(bank_tag(&h, a.bank.state().unwrap().open), open);
         assert!(overflows(&h, "bank after a config change").is_empty(), "{:?}", overflows(&h, "bank"));

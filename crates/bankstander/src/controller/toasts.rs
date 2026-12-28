@@ -187,7 +187,7 @@ impl Controller {
 
     /// "Reloaded bank tags and ground items: the game changed them": the areas of `kinds`.
     pub(super) fn reloaded_toast(kinds: &[FileKind]) -> Toast {
-        let areas: Vec<String> = session::Area::ALL.into_iter().filter(|a| kinds.contains(&a.file())).map(|a| a.label().to_lowercase()).collect();
+        let areas: Vec<String> = session::Area::ALL.into_iter().filter(|a| a.kind().single().is_some_and(|k| kinds.contains(&k))).map(|a| a.label().to_lowercase()).collect();
         let shown = match areas.split_last() {
             Some((last, [])) => last.clone(),
             Some((last, rest)) => format!("{} and {last}", rest.join(", ")),

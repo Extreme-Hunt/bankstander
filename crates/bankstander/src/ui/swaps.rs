@@ -2206,7 +2206,7 @@ Zaff,Trade,Talk-to
         run(&mut view, &mut s, vec![btn(false), egui::Event::PointerGone]);
         let f = s.swaps().ok().unwrap();
         assert_eq!(f.lines[0].options, ["Talk-to", "Trade"]);
-        assert_eq!(s.dirty(), [FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
     }
 
     /// Lines out of view are not built once their height is known; scrolled into view,

@@ -136,7 +136,7 @@ fn open_and_return_check_cost() {
             let a = h.state_mut().as_mut().unwrap();
             a.ctl.check_disk(&mut a.ws, false);
         });
-        let markers = match &*app(&h).ws.as_ref().unwrap().highlights {
+        let markers = match &*app(&h).ws.as_ref().unwrap().session.highlights() {
             crate::session::HighlightsRead::Read(x) => x.markers.len(),
             crate::session::HighlightsRead::Unreadable(why) => panic!("{why}"),
         };
@@ -211,7 +211,7 @@ fn copy_into_edited_open_copy_cost() {
         assert!(h.query_by_label_contains("Copied to 1 account").is_some(), "the toast");
         if open {
             let w = app(&h).ws.as_ref().unwrap();
-            assert!(matches!(&*w.highlights, crate::session::HighlightsRead::Read(x) if x.markers.len() == 3), "{:?}", w.highlights);
+            assert!(matches!(&*w.session.highlights(), crate::session::HighlightsRead::Read(x) if x.markers.len() == 3), "{:?}", w.session.highlights());
             assert!(!w.session.dirty().is_empty(), "the edits stay");
         }
         got
@@ -395,7 +395,7 @@ const HL_FRAME_SLACK_MS: f64 = 8.0;
 const HL_ROWS_LAID_OUT: usize = 40;
 
 /// `markers` tile markers spread over `files` region files, as the game writes them.
-fn many_markers(markers: usize, files: usize) -> Arc<crate::session::HighlightsRead> {
+fn many_markers(markers: usize, files: usize) -> super::super::highlights_tests::Read {
     let per = markers.div_ceil(files);
     let mut out = Vec::new();
     let mut left = markers;
@@ -411,7 +411,7 @@ fn many_markers(markers: usize, files: usize) -> Arc<crate::session::HighlightsR
 }
 
 /// The Tile markers tab of `read` at the desktop size, settled.
-fn markers_shown(tag: &str, read: Arc<crate::session::HighlightsRead>) -> AppHarness {
+fn markers_shown(tag: &str, read: super::super::highlights_tests::Read) -> AppHarness {
     let mut h = harness(tag, vec2(1280.0, 800.0));
     super::super::bank_tests::wait_sync_idle(&mut h);
     super::super::highlights_tests::set_read(&mut h, read);
@@ -444,7 +444,7 @@ fn marker_rows(h: &AppHarness) -> usize {
 #[test]
 fn five_thousand_markers_within_frame_budget() {
     let read = many_markers(5000, 300);
-    let crate::session::HighlightsRead::Read(hl) = &*read else { unreachable!() };
+    let crate::session::HighlightsRead::Read(hl) = &read.0 else { unreachable!() };
     assert_eq!((hl.markers.len(), hl.kept.len()), (5000, 0), "all read, none kept");
     let mut small = markers_shown("perf-hl-small", many_markers(5, 1));
     let mut big = markers_shown("perf-hl-big", read);

@@ -223,7 +223,7 @@ fn bank_add_dialog_adds_and_ticks() {
     h.run_steps(2);
     assert!(h.query_by_label(&add_title(&h)).is_none(), "closed");
     assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     // Opened again: still marked, as the tag has it.
     tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     let title = add_title(&h);
@@ -778,7 +778,7 @@ fn bank_hand_check() {
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     drag(&mut h, from, to);
     assert_eq!((tags(&h)[0].items[idx].col, tags(&h)[0].items[idx].row), target, "moved");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
 
     // 2. Add Ranarr seed through the add dialog (tap a result: first free cell).
     let free = bank(&h).state().unwrap().first_free_cell().unwrap();
@@ -810,7 +810,7 @@ fn bank_hand_check() {
     crate::swaps_state::sort_lines(&mut sorted);
     assert_eq!(f, sorted, "the new line lands in its A-Z place");
     assert!(h.query_by_label("Withdraw-All, left-click").is_some(), "the new line is shown in the panel");
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps, FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps), osrs_sync::Kind::File(FileKind::Preferences2)]);
 
     // 5. Save (the session bar, one tap).
     let save = centre_of(&h, "Save");
@@ -1078,7 +1078,7 @@ fn dragging_a_tag_reorders_the_strip() {
     let names: Vec<String> = tags(&h).iter().map(|t| t.name.clone()).collect();
     assert_eq!(names[..3], ["bird house", "fishing", "farming "]);
     assert_eq!(tags(&h)[bank(&h).state().unwrap().open].name, "farming ", "the moved tag stays open");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
 }
 
 #[test]
@@ -1155,7 +1155,7 @@ fn alt_arrow_moves_it() {
     assert_eq!(after[k], (0, 3), "moved one cell down");
     assert_eq!(bank(&h).selected_for_test(), Some(k), "still selected");
     assert!(h.query_by_label("Moved \"Magic secateurs\"").is_some(), "Undo toast as for a drag");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     // At the left edge Alt+← moves nothing.
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
     h.run_steps(2);
@@ -1178,7 +1178,7 @@ fn duplicate_menu_adds_copy() {
     assert_eq!(items[..before.len()], before[..], "the others stay put");
     let copy = items.last().unwrap();
     assert_eq!((copy.id, copy.col, copy.row), (MAGIC_SECATEURS, free.0, free.1), "a copy in the first free cell");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     // Removing the copy removes only it.
     let at = bank(&h).cell_center_for_test(free.0, free.1);
     tap(&mut h, at, PointerButton::Secondary);
@@ -1199,7 +1199,7 @@ fn long_hold_then_move_reorders_tags() {
     let names: Vec<String> = tags(&h).iter().map(|t| t.name.clone()).collect();
     assert_eq!(names[..3], ["bird house", "fishing", "farming "]);
     assert!(h.query_by_label("Choose Option").is_none(), "a hold that moves is a drag");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
 }
 
 #[test]
@@ -1306,7 +1306,7 @@ fn renaming_a_tag_that_is_not_open() {
     h.run_steps(2);
     assert!(h.query_by_role(Role::TextInput).is_none(), "rename row closed");
     assert_eq!(tags(&h)[i].name, "Pickpocket");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     let p1 = session_prefs(&h);
     let keys = |p: &Prefs| p.records.iter().map(|r| r.key).collect::<Vec<_>>();
     assert_eq!(keys(&p1), keys(&p0), "same records, same order");
@@ -1403,7 +1403,7 @@ fn locked_entryswaps_keeps_tags_editable() {
     let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     let to = bank(&h).cell_center_for_test(free.0, free.1);
     drag(&mut h, from, to);
-    assert_eq!(dirty(&h), [FileKind::Preferences2], "tags still editable");
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)], "tags still editable");
 }
 
 // ---- One bank swap per kind (2026-12-15) ------------------------------------------
@@ -1937,7 +1937,7 @@ fn tag_menu_moves_a_tag_down() {
     h.get_by_label("Move tag down farming").click();
     h.run_steps(2);
     assert_eq!(names(&h)[..3], ["bird house", "farming ", "fishing"]);
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     let at = tag_centre(&h, "farming");
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
@@ -2080,7 +2080,7 @@ fn items_below_row_10_warn_and_move_up() {
     let mut want = before[0].clone();
     assert_eq!(want.move_up(), 0);
     assert_eq!(tags(&h)[0], want, "into the first free cells");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert!(h.query_by_label(WARN).is_none() && h.query_by_label("Move them up").is_none(), "the warning goes");
     assert!(bank(&h).below_for_test().is_empty());
     ctrl(&mut h, egui::Key::Z);
@@ -2092,7 +2092,7 @@ fn items_below_row_10_warn_and_move_up() {
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
     h.run_steps(2);
     assert_eq!(tags(&h)[0], want, "redone");
-    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert!(h.query_by_label(WARN).is_none() && bank(&h).below_for_test().is_empty(), "the warning goes again");
 }
 

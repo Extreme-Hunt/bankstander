@@ -5,16 +5,20 @@
 //! accounts still moves it, since it copies bytes. A file in a version the formats crate
 //! doesn't know that reads cleanly with the known layout is parsed, but read only until
 //! that version is accepted (see `versions`).
+//!
+//! The `Highlights/` folder beside the files is held as read, with the user's edits as
+//! lines added and removed over it (see `HlEdits`): the view is the read with the edits
+//! applied, and a new reading of the folder rebases the edits on it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
-use osrs_formats::{FormatError, Highlights, Prefs, SwapFile};
-use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Kind, Layout, Refused, Report, SaveTarget, Unusable, Versions};
+use osrs_formats::{FormatError, Highlights, LineEdit, Prefs, SwapFile};
+use osrs_sync::{same_version, save_profile, version_of, FileKind, FileSet, Fs, Kind, Layout, Refused, RelName, Report, SaveTarget, Unusable, Versions};
 
 use crate::swaps_state::sort_lines;
 
@@ -65,10 +69,14 @@ pub enum Area {
     ShiftSwaps,
     BankTags,
     GroundItems,
+    /// NPC tag-alls, in the Highlights folder's `groups_hl.json`.
+    NpcHighlights,
+    /// Tile markers, in the Highlights folder's region files.
+    TileMarkers,
 }
 
 impl Area {
-    pub const ALL: [Area; 4] = [Area::Swaps, Area::ShiftSwaps, Area::BankTags, Area::GroundItems];
+    pub const ALL: [Area; 6] = [Area::Swaps, Area::ShiftSwaps, Area::BankTags, Area::GroundItems, Area::NpcHighlights, Area::TileMarkers];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -76,16 +84,24 @@ impl Area {
             Area::ShiftSwaps => "Shift-click swaps",
             Area::BankTags => "Bank tags",
             Area::GroundItems => "Ground items",
+            Area::NpcHighlights => "NPC highlights",
+            Area::TileMarkers => "Tile markers",
         }
     }
 
-    /// The file this area's edits land in.
-    pub fn file(self) -> FileKind {
+    /// The kind this area's edits land in: a game file, or the Highlights folder.
+    pub fn kind(self) -> Kind {
         match self {
-            Area::Swaps => FileKind::EntrySwaps,
-            Area::ShiftSwaps => FileKind::EntrySwapsAlt,
-            Area::BankTags | Area::GroundItems => FileKind::Preferences2,
+            Area::Swaps => Kind::File(FileKind::EntrySwaps),
+            Area::ShiftSwaps => Kind::File(FileKind::EntrySwapsAlt),
+            Area::BankTags | Area::GroundItems => Kind::File(FileKind::Preferences2),
+            Area::NpcHighlights | Area::TileMarkers => Kind::Highlights,
         }
+    }
+
+    /// Whether this area's edits land in game file `k`.
+    fn in_file(self, k: FileKind) -> bool {
+        self.kind() == Kind::File(k)
     }
 
     /// The area an edit to `kind` is counted in when its source isn't known (a draft).
@@ -138,21 +154,142 @@ pub struct Snack {
     pub text: String,
 }
 
-/// One file's parsed model, as kept by an undo step.
+/// One file's parsed model, or the Highlights edits, as kept by an undo step.
 #[derive(Debug, Clone)]
 enum Model {
     Swaps(Parsed<SwapFile>),
     SwapsAlt(Parsed<SwapFile>),
     Prefs(Parsed<Prefs>),
+    Highlights(HlEdits),
 }
 
 impl Model {
-    fn kind(&self) -> FileKind {
+    fn kind(&self) -> Kind {
         match self {
-            Model::Swaps(_) => FileKind::EntrySwaps,
-            Model::SwapsAlt(_) => FileKind::EntrySwapsAlt,
-            Model::Prefs(_) => FileKind::Preferences2,
+            Model::Swaps(_) => Kind::File(FileKind::EntrySwaps),
+            Model::SwapsAlt(_) => Kind::File(FileKind::EntrySwapsAlt),
+            Model::Prefs(_) => Kind::File(FileKind::Preferences2),
+            Model::Highlights(_) => Kind::Highlights,
         }
+    }
+}
+
+/// The Highlights edits: lines added to and removed from the folder's files, made over
+/// the files as read (the base). Kept netted, so each line has only its last change:
+/// adding a line a pending remove takes out (or another line of the same entry: the same
+/// tag, the same tile) cancels that remove, and removing a pending add cancels the add.
+/// Edited back, it is empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HlEdits {
+    add: BTreeSet<LineEdit>,
+    remove: BTreeSet<LineEdit>,
+    /// Of the lines added, those of a marker moved: where it was (a line removed).
+    moved: BTreeMap<LineEdit, LineEdit>,
+}
+
+/// What makes two Highlights lines one entry (see [`hl_entry`]).
+#[derive(Debug, PartialEq)]
+enum HlEntry {
+    Tag(String, Vec<String>),
+    Tile(u8, i32, i32),
+}
+
+/// The entry line `e` is, as the view reads it: a tag (its name and padded options) or a
+/// tile (its floor and position); `None` for a line of no known shape.
+fn hl_entry(e: &LineEdit) -> Option<HlEntry> {
+    let data = serde_json::to_vec(&serde_json::json!({ "6": [e.line] })).ok()?;
+    let h = Highlights::from_files([(e.file.as_str(), data.as_slice())]);
+    match (h.tags.first(), h.markers.first()) {
+        (Some(t), _) => Some(HlEntry::Tag(t.name.clone(), t.options.clone())),
+        (_, Some(m)) => Some(HlEntry::Tile(m.plane, m.x, m.y)),
+        _ => None,
+    }
+}
+
+impl HlEdits {
+    fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+
+    /// Adds `e`, a marker moved from `from` when given. A pending remove of the same line,
+    /// or of another line of the same entry in that file, is cancelled instead.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn add(&mut self, e: LineEdit, from: Option<LineEdit>) {
+        let entry = hl_entry(&e);
+        let undone = self.remove.iter().find(|r| **r == e || (r.file == e.file && entry.is_some() && hl_entry(r) == entry)).cloned();
+        if let Some(r) = undone {
+            self.remove.remove(&r);
+            self.moved.retain(|_, o| *o != r);
+            return;
+        }
+        if let Some(from) = from.filter(|f| self.remove.contains(f)) {
+            self.moved.insert(e.clone(), from);
+        }
+        self.add.insert(e);
+    }
+
+    /// Removes `e`: a pending add of it is cancelled instead, and where that marker was
+    /// moved from (if it was) returned.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn remove(&mut self, e: LineEdit) -> Option<LineEdit> {
+        if self.add.remove(&e) {
+            return self.moved.remove(&e);
+        }
+        self.remove.insert(e);
+        None
+    }
+
+    /// The files these edits touch, by their own names.
+    fn files(&self) -> BTreeSet<&str> {
+        self.add.iter().chain(&self.remove).map(|e| e.file.as_str()).collect()
+    }
+
+    /// Only the edits of `file`.
+    fn of_file(&self, file: &str) -> HlEdits {
+        let only = |set: &BTreeSet<LineEdit>| set.iter().filter(|e| e.file == file).cloned().collect();
+        HlEdits { add: only(&self.add), remove: only(&self.remove), moved: self.moved.iter().filter(|(a, _)| a.file == file).map(|(a, r)| (a.clone(), r.clone())).collect() }
+    }
+}
+
+/// The name a Highlights file has in the folder, without the folder (`Highlights/x` is
+/// `x`): how the model knows it.
+fn bare(n: &RelName) -> &str {
+    n.as_str().split_once('/').map_or(n.as_str(), |(_, f)| f)
+}
+
+/// The Highlights file `file` (its own name) as the carrying code names it.
+fn hl_rel(file: &str) -> Option<RelName> {
+    let osrs_sync::Shape::Folder { dir, .. } = Kind::Highlights.shape() else { return None };
+    RelName::new(&format!("{dir}/{file}"))
+}
+
+/// `edits` applied to `base` (see `osrs_formats::apply_edits`): the files that change.
+fn hl_apply(base: &FileSet, edits: &HlEdits) -> Result<BTreeMap<String, Vec<u8>>, osrs_formats::EditRefused> {
+    osrs_formats::apply_edits(base.iter().map(|(n, d)| (bare(n), d.as_slice())), &edits.add, &edits.remove)
+}
+
+/// The Highlights as the session shows them, worked out once per change of its base or
+/// edits.
+#[derive(Debug, Clone)]
+struct HlView {
+    /// The base with the edits applied, read.
+    read: Arc<HighlightsRead>,
+    /// The files the edits change, by their own names, with their new bytes.
+    changed: BTreeMap<String, Vec<u8>>,
+}
+
+/// Where a marker is, as the change sheet names it: "2934, 3282 · Ground".
+fn marker_words(m: &osrs_formats::TileMarker) -> String {
+    format!("{}, {} \u{b7} {}", m.x, m.y, osrs_formats::floor_name(m.plane))
+}
+
+/// A tag as the change sheet names it: "Banker · Talk-to · Bank", or the name alone when
+/// it has no options.
+fn tag_words(t: &osrs_formats::TagAll) -> String {
+    if t.options.iter().all(String::is_empty) {
+        t.name.clone()
+    } else {
+        format!("{} \u{b7} {}", t.name, osrs_formats::options_line(&t.options))
     }
 }
 
@@ -194,7 +331,8 @@ impl Editable for Prefs {
     }
 }
 
-/// What undo (or redo) puts back: one file's model and the edit counts of that moment.
+/// What undo (or redo) puts back: one file's model (or the Highlights edits) and the edit
+/// counts of that moment.
 #[derive(Debug, Clone)]
 struct Step {
     model: Model,
@@ -205,9 +343,9 @@ struct Step {
 #[derive(Debug, Clone, Default)]
 struct Dirty {
     /// See [`Session::dirty`].
-    files: Vec<FileKind>,
-    /// The preferences2 areas that differ from the file as read (see `prefs_areas`).
-    prefs_areas: Vec<Area>,
+    kinds: Vec<Kind>,
+    /// See [`Session::areas_unsaved`].
+    areas: Vec<Area>,
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +385,18 @@ pub struct Session {
     history_of: u64,
     /// A read-only file an edit was tried on (see [`Session::tried_read_only`]), until taken.
     tried: Option<FileKind>,
+    /// The `Highlights/` folder beside the files, as read (the base of its edits): its
+    /// files, and what they read as (or why the folder couldn't be read).
+    hl_base: FileSet,
+    hl_read: Arc<HighlightsRead>,
+    /// The Highlights edits made over the base (see [`HlEdits`]).
+    hl_edits: HlEdits,
+    /// The base with the edits, as of the base and edits now; emptied when either changes.
+    hl_view: OnceLock<HlView>,
+    /// Which reading of the Highlights the edits and their undo steps belong to: new on
+    /// load and when the folder is read anew dropping them (`reload_highlights`), the same
+    /// across a rebase (see `keep_history_from`).
+    hl_reading: u64,
 }
 
 /// A three-way merge of a file's edits with the file on disk now (see
@@ -272,10 +422,6 @@ pub struct Workspace {
     /// last written ("Copy 17 Dec 12:58"). `None` for the game's own files, and when no
     /// time is known.
     pub copy_at: Option<DateTime<Utc>>,
-    /// The `Highlights/` folder beside the session's files, as last read: on load, on a
-    /// disk check (coming back, or before a save), and after a run that wrote to it,
-    /// edits or not. Only shown: never in the session, its edits or its draft.
-    pub highlights: Arc<HighlightsRead>,
 }
 
 /// The game's `Highlights/` folder of an open source, as read.
@@ -289,63 +435,67 @@ pub enum HighlightsRead {
 }
 
 impl Workspace {
-    /// `session` with no Highlights read (none): the tests' open sessions.
+    /// `session` as the tests' open sessions hold it.
     #[cfg(test)]
     pub fn new(session: Session, layout: Layout, copy_at: Option<DateTime<Utc>>) -> Workspace {
-        Workspace { session, layout, copy_at, highlights: Arc::new(HighlightsRead::Read(Highlights::default())) }
+        Workspace { session, layout, copy_at }
     }
 
-    /// Reads `source` (see [`Session::load`]) and its Highlights ([`read_highlights`]); a
-    /// folder's file times too, in one batch. An unreadable Highlights never stops its files
-    /// loading.
+    /// Reads `source` (see [`Session::load`], its Highlights included); a folder's file
+    /// times too, in one batch. An unreadable Highlights never stops its files loading.
     pub fn load(fs: &dyn Fs, layout: Layout, source: SaveTarget) -> Workspace {
         let paths = game_paths(&layout, &source);
         let copy_at = match &source {
             SaveTarget::Game(_) => None,
             SaveTarget::Folder { .. } => fs.stat_many(&paths).into_iter().filter_map(|i| i.ok()??.modified).max().map(DateTime::<Utc>::from),
         };
-        // First, its three files read in the same batch: the session's reads that follow
-        // come from the job's memory (`CachedFs`).
-        let highlights = Arc::new(read_highlights_with(fs, &layout, &source, &paths));
-        Workspace { session: Session::load(fs, &layout, source), layout, copy_at, highlights }
+        Workspace { session: Session::load(fs, &layout, source), layout, copy_at }
     }
 
     /// The same session without its undo steps ([`Session::snapshot`]), for a job.
     pub fn snapshot(&self) -> Workspace {
-        Workspace { session: self.session.snapshot(), layout: self.layout.clone(), copy_at: self.copy_at, highlights: self.highlights.clone() }
+        Workspace { session: self.session.snapshot(), layout: self.layout.clone(), copy_at: self.copy_at }
     }
 
     /// Reads its Highlights again ([`read_highlights`]) for a disk check, its three files
-    /// in the same batch: the check's reads of them that follow come from the job's memory
-    /// (`CachedFs`).
-    pub fn reread_highlights(&mut self, fs: &dyn Fs) {
+    /// in the same batch (the check's reads of them that follow come from the job's memory,
+    /// `CachedFs`), and rebases the session's Highlights edits on them
+    /// ([`Session::rebase_highlights`]): the files whose edits no longer apply.
+    pub fn reread_highlights(&mut self, fs: &dyn Fs) -> Vec<String> {
         let paths = game_paths(&self.layout, &self.session.source);
-        self.highlights = Arc::new(read_highlights_with(fs, &self.layout, &self.session.source, &paths));
+        let (read, files) = read_highlights_with(fs, &self.layout, &self.session.source, &paths);
+        self.session.rebase_highlights(read, files)
     }
 }
 
 /// The `Highlights/` folder beside `source`'s files, read: its files listed, then all read
-/// in one batch (on the phone, a root command each; none read without a file). No folder
-/// is none, as is a source this device has no folder for; a folder that can't be listed,
-/// or a file of it that can't be read, is [`HighlightsRead::Unreadable`], never none.
-pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> HighlightsRead {
+/// in one batch (on the phone, a root command each; none read without a file), and what
+/// they read as. No folder is none, as is a source this device has no folder for; a folder
+/// that can't be listed, or a file of it that can't be read, is
+/// [`HighlightsRead::Unreadable`] (with no files), never none.
+pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> (HighlightsRead, FileSet) {
     read_highlights_with(fs, l, source, &[])
 }
 
 /// [`read_highlights`], with `also` read in the same batch and dropped (to be read from a
 /// job's memory next).
-fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[PathBuf]) -> HighlightsRead {
-    let Some(base) = source_dir(l, source) else { return HighlightsRead::Read(Highlights::default()) };
+fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[PathBuf]) -> (HighlightsRead, FileSet) {
+    let Some(base) = source_dir(l, source) else { return (HighlightsRead::Read(Highlights::default()), FileSet::new()) };
     let shape = Kind::Highlights.shape();
     let set = match osrs_sync::read_set_with(fs, &shape, &base, also) {
         Ok((set, _)) => set,
         Err(e) => {
-            let osrs_sync::Shape::Folder { dir, .. } = shape else { return HighlightsRead::Unreadable(e.to_string()) };
-            return HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display()));
+            let osrs_sync::Shape::Folder { dir, .. } = shape else { return (HighlightsRead::Unreadable(e.to_string()), FileSet::new()) };
+            return (HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display())), FileSet::new());
         }
     };
-    // The model knows the files by their own names, without the folder.
-    HighlightsRead::Read(Highlights::from_files(set.iter().map(|(n, d)| (n.as_str().split_once('/').map_or(n.as_str(), |(_, f)| f), d.as_slice()))))
+    (read_of(&set), set)
+}
+
+/// What the Highlights files `set` read as. The model knows the files by their own
+/// names, without the folder.
+fn read_of(set: &FileSet) -> HighlightsRead {
+    HighlightsRead::Read(Highlights::from_files(set.iter().map(|(n, d)| (bare(n), d.as_slice()))))
 }
 
 /// A new revision, never given out before in this run.
@@ -465,6 +615,10 @@ fn ground_names_changed(mine: &Prefs, theirs: &Prefs) -> Vec<String> {
     names
 }
 
+/// The NPC tags' file in the Highlights folder.
+#[cfg_attr(not(test), allow(dead_code))]
+const HL_TAGS: &str = "groups_hl.json";
+
 /// The most names the change sheet gives an area (see `Session::changes_named_by_area`).
 const NAMED: usize = 5;
 
@@ -482,7 +636,11 @@ pub fn areas_changed(kind: FileKind, mine: &[u8], opened: Option<&[u8]>) -> Vec<
 }
 
 impl Session {
+    /// Reads `source`'s three files and its Highlights ([`read_highlights`]; first, with
+    /// the three files in the same batch: the reads of them that follow come from a job's
+    /// memory, `CachedFs`).
     pub fn load(fs: &dyn Fs, l: &Layout, source: SaveTarget) -> Session {
+        let (hl_read, hl_base) = read_highlights_with(fs, l, &source, &game_paths(l, &source));
         let reads: HashMap<FileKind, Result<Option<Vec<u8>>, String>> =
             FileKind::ALL.into_iter().map(|k| (k, read(fs, l, &source, k))).collect();
         let original = reads
@@ -511,6 +669,11 @@ impl Session {
             versions: Versions::default(),
             history_of: revision,
             tried: None,
+            hl_base,
+            hl_read: Arc::new(hl_read),
+            hl_edits: HlEdits::default(),
+            hl_view: OnceLock::new(),
+            hl_reading: revision,
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -544,6 +707,12 @@ impl Session {
             versions: self.versions.clone(),
             history_of: self.revision,
             tried: None,
+            hl_base: self.hl_base.clone(),
+            hl_read: self.hl_read.clone(),
+            hl_edits: self.hl_edits.clone(),
+            // Worked out first, so both show the same view (`highlights`).
+            hl_view: OnceLock::from(self.hl_state().clone()),
+            hl_reading: self.hl_reading,
         }
     }
 
@@ -585,7 +754,8 @@ impl Session {
     /// baseline and original: one that still reads as saved is no longer unsaved; one
     /// edited since stays unsaved against the saved bytes, so even an edit back to the
     /// bytes from before the save is written. A file the read-back couldn't parse is
-    /// left as it was.
+    /// left as it was. The Highlights edits stay as they are, counted as before: a save
+    /// doesn't write them yet.
     pub fn adopt_saved(&mut self, saved: &Session) {
         for k in FileKind::ALL {
             let (Some(Ok(_)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
@@ -599,8 +769,8 @@ impl Session {
         self.clear_undo();
         // What was counted is saved now. A file edited since is still unsaved, but the
         // edits since can't be told apart: each area it differs in counts as one.
-        self.counts.clear();
-        for k in self.dirty() {
+        self.counts.retain(|a, _| a.kind() == Kind::Highlights);
+        for k in self.dirty().into_iter().filter_map(|k| k.single()) {
             let areas = match (k, self.prefs.ok(), saved.prefs.ok()) {
                 (FileKind::Preferences2, Some(mine), Some(theirs)) => prefs_areas(mine, theirs),
                 _ => vec![Area::of_file(k)],
@@ -624,16 +794,14 @@ impl Session {
     }
 
     /// Edits not yet saved, per area (non-zero areas only, in `Area::ALL` order). An area
-    /// whose file encodes to its loaded bytes counts 0: edited back is not an edit. So does
-    /// a preferences2 area that is as read while the other one differs.
+    /// that is as read counts 0 (see [`Self::areas_unsaved`]): edited back is not an edit.
     pub fn changes_by_area(&self) -> Vec<(Area, usize)> {
         let dirty = self.unsaved();
         Area::ALL
             .into_iter()
             .filter_map(|a| {
                 let n = self.counts.get(&a).copied().unwrap_or(0);
-                let differs = dirty.files.contains(&a.file()) && (a.file() != FileKind::Preferences2 || dirty.prefs_areas.contains(&a));
-                (n > 0 && differs).then_some((a, n))
+                (n > 0 && dirty.areas.contains(&a)).then_some((a, n))
             })
             .collect()
     }
@@ -641,7 +809,9 @@ impl Session {
     /// [`Self::changes_by_area`], each area with the names that differ from the file as
     /// read: bank tags (added, removed or changed; a renamed tag by both names), swap
     /// lines (Swaps, Shift-click swaps), ground items (hidden or highlighted: added,
-    /// removed, or moved from one list to the other, named once). A-Z, at
+    /// removed, or moved from one list to the other, named once), NPC highlights ("Tagged
+    /// Banker · Talk-to · Bank", "Untagged …") and tile markers ("Marked 2934, 3282 ·
+    /// Ground", "Removed …", "Moved … to …"; no arrow: the UI fonts have none). A-Z, at
     /// most [`NAMED`], then "…". Worked out anew each call: for the change sheet, not
     /// for every frame of a screen.
     pub fn changes_named_by_area(&self) -> Vec<(Area, usize, Vec<String>)> {
@@ -650,8 +820,9 @@ impl Session {
 
     /// The names `area` differs in from the file as read (see `changes_named_by_area`).
     fn names_changed(&self, area: Area) -> Vec<String> {
-        let as_read = self.baseline.get(&area.file());
+        let as_read = area.kind().single().and_then(|k| self.baseline.get(&k));
         let mut names: Vec<String> = match area {
+            Area::NpcHighlights | Area::TileMarkers => self.highlight_names(area),
             Area::Swaps | Area::ShiftSwaps => {
                 let mine = if area == Area::Swaps { &self.swaps } else { &self.swaps_alt };
                 let theirs = as_read.and_then(|b| SwapFile::parse_any_version(b).ok()).map(|f| f.lines).unwrap_or_default();
@@ -691,11 +862,42 @@ impl Session {
         names
     }
 
+    /// The Highlights entries `area` (NPC highlights or Tile markers) differs in from the
+    /// folder as read (see `changes_named_by_area`). Not sorted.
+    fn highlight_names(&self, area: Area) -> Vec<String> {
+        let (HighlightsRead::Read(base), HighlightsRead::Read(mine)) = (&*self.hl_read, &*self.highlights()) else { return Vec::new() };
+        if area == Area::NpcHighlights {
+            let keys = |h: &Highlights| h.tags.iter().map(|t| t.key.clone()).collect::<HashSet<_>>();
+            let (base_keys, mine_keys) = (keys(base), keys(mine));
+            let tagged = mine.tags.iter().filter(|t| !base_keys.contains(&t.key)).map(|t| format!("Tagged {}", tag_words(t)));
+            let untagged = base.tags.iter().filter(|t| !mine_keys.contains(&t.key)).map(|t| format!("Untagged {}", tag_words(t)));
+            return tagged.chain(untagged).collect();
+        }
+        let keys = |h: &Highlights| h.markers.iter().map(|m| m.key.clone()).collect::<HashSet<_>>();
+        let (base_keys, mine_keys) = (keys(base), keys(mine));
+        let removed: Vec<&osrs_formats::TileMarker> = base.markers.iter().filter(|m| !mine_keys.contains(&m.key)).collect();
+        let mut from: HashSet<&str> = HashSet::new();
+        let mut names = Vec::new();
+        for m in mine.markers.iter().filter(|m| !base_keys.contains(&m.key)) {
+            let origin = self.hl_edits.moved.iter().find(|(a, _)| format!("{}|{}", a.file, a.line) == m.key).map(|(_, o)| format!("{}|{}", o.file, o.line));
+            match origin.and_then(|o| removed.iter().find(|r| r.key == o)) {
+                Some(r) => {
+                    from.insert(&r.key);
+                    names.push(format!("Moved {} to {}", marker_words(r), marker_words(m)));
+                }
+                None => names.push(format!("Marked {}", marker_words(m))),
+            }
+        }
+        names.extend(removed.iter().filter(|r| !from.contains(r.key.as_str())).map(|r| format!("Removed {}", marker_words(r))));
+        names
+    }
+
     /// The areas with unsaved changes: those whose file is unsaved (see [`Self::dirty`]);
-    /// of preferences2, the areas that differ from the file as read. In `Area::ALL` order.
+    /// of preferences2, the areas that differ from the file as read; of the Highlights,
+    /// NPC highlights when `groups_hl.json` changes and Tile markers when a region file
+    /// does. In `Area::ALL` order.
     pub fn areas_unsaved(&self) -> Vec<Area> {
-        let dirty = self.unsaved();
-        Area::ALL.into_iter().filter(|a| dirty.files.contains(&a.file()) && (a.file() != FileKind::Preferences2 || dirty.prefs_areas.contains(a))).collect()
+        self.unsaved().areas.clone()
     }
 
     /// The files whose bytes on disk now differ from what this session read (or that
@@ -716,7 +918,7 @@ impl Session {
         FileKind::ALL
             .into_iter()
             .filter(|&k| match read(fs, l, &self.source, k) {
-                Ok(Some(now)) => Some(&now) != self.original.get(&k) && (dirty.contains(&k) || whole(k, &now)),
+                Ok(Some(now)) => Some(&now) != self.original.get(&k) && (dirty.contains(&Kind::File(k)) || whole(k, &now)),
                 Ok(None) => self.original.contains_key(&k),
                 Err(_) => false,
             })
@@ -767,7 +969,7 @@ impl Session {
             Some(Ok(b)) => self.baseline.insert(k, b),
             _ => self.baseline.remove(&k),
         };
-        self.counts.retain(|a, _| a.file() != k);
+        self.counts.retain(|a, _| !a.in_file(k));
     }
 
     /// A draft's edits of `kind` put back over the file as read now, which the game
@@ -833,8 +1035,8 @@ impl Session {
         self.original.insert(kind, disk.to_vec());
         self.baseline.insert(kind, baseline);
         self.unread.remove(&kind);
-        self.undo.retain(|s| s.model.kind() != kind);
-        self.redo.retain(|s| s.model.kind() != kind);
+        self.undo.retain(|s| s.model.kind() != Kind::File(kind));
+        self.redo.retain(|s| s.model.kind() != Kind::File(kind));
         self.carry_counts(&[kind]);
         self.snack = None;
         self.bump();
@@ -864,10 +1066,12 @@ impl Session {
         self.revision
     }
 
-    /// Resets every file to what was loaded, writing nothing: afterwards nothing is
-    /// dirty. Callers holding view state tied to the models (selections, line numbers)
-    /// must reset it as after a reload.
+    /// Resets every file to what was loaded, and the Highlights to the folder as read,
+    /// writing nothing: afterwards nothing is dirty. Callers holding view state tied to
+    /// the models (selections, line numbers) must reset it as after a reload.
     pub fn discard(&mut self) {
+        self.hl_edits = HlEdits::default();
+        self.hl_view = OnceLock::new();
         for kind in FileKind::ALL {
             // A swaps file that wasn't there (started, or put in from a draft) goes again.
             if kind != FileKind::Preferences2 && !self.original.contains_key(&kind) && self.locked_reason(kind).is_none() {
@@ -904,8 +1108,8 @@ impl Session {
         let kinds: Vec<FileKind> = files.iter().map(|(k, _)| *k).collect();
         // A draft put back is not a step to undo: those files' steps go; the other files'
         // stay (a held file put in mid-session, I2).
-        self.undo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != *k));
-        self.redo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != *k));
+        self.undo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != Kind::File(*k)));
+        self.redo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != Kind::File(*k)));
         self.snack = None;
         let mut bad = Vec::new();
         for (kind, b) in files {
@@ -945,9 +1149,10 @@ impl Session {
     /// gone) take this session's counts of `kinds`: undoing another file's step then
     /// leaves theirs as they are now (as `keep_history_from` does).
     fn carry_counts(&mut self, kinds: &[FileKind]) {
-        let now: Vec<(Area, usize)> = self.counts.iter().filter(|(a, _)| kinds.contains(&a.file())).map(|(a, n)| (*a, *n)).collect();
+        let of = |a: &Area| kinds.iter().any(|&k| a.in_file(k));
+        let now: Vec<(Area, usize)> = self.counts.iter().filter(|(a, _)| of(a)).map(|(a, n)| (*a, *n)).collect();
         for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            s.counts.retain(|a, _| !kinds.contains(&a.file()));
+            s.counts.retain(|a, _| !of(a));
             s.counts.extend(now.iter().copied());
         }
     }
@@ -966,7 +1171,10 @@ impl Session {
     /// `apply_edits` and `merge_draft` (a draft put back), `undo` and `redo`. Each is in this module and
     /// gets a new revision too.
     pub fn commit<M: Editable, E>(&mut self, area: Area, edit: impl FnOnce(&M, &mut M) -> Result<Option<String>, E>) -> Result<bool, E> {
-        let kind = area.file();
+        let Some(kind) = area.kind().single() else {
+            debug_assert!(false, "{area:?} is a Highlights edit");
+            return Ok(false);
+        };
         if self.tried_read_only(kind) {
             return Ok(false);
         }
@@ -981,7 +1189,15 @@ impl Session {
             return Ok(false);
         }
         let was = std::mem::replace(slot, Parsed::Ok(trial));
-        self.undo.push_back(Step { model: M::kept(was, kind).0, counts: self.counts.clone() });
+        self.step_made(M::kept(was, kind).0, area, snack);
+        Ok(true)
+    }
+
+    /// An edit was made in `area`, `was` the model before it: `was` becomes an undo step
+    /// (the steps undone can't be redone after it), `snack` the Undo toast's text, the
+    /// session gets a new revision and the edit is counted.
+    fn step_made(&mut self, was: Model, area: Area, snack: Option<String>) {
+        self.undo.push_back(Step { model: was, counts: self.counts.clone() });
         if self.undo.len() > UNDO_STEPS {
             self.undo.pop_front();
         }
@@ -989,15 +1205,14 @@ impl Session {
         self.snack = snack.map(|text| Snack { text });
         self.bump();
         self.note_edit(area);
-        Ok(true)
     }
 
     /// Test-only: keeps `kind`'s model and counts as an undo step, as `commit` does, for
     /// the tests of undo itself.
     #[cfg(test)]
     fn push_undo(&mut self, kind: FileKind, area: Area, snack: Option<String>) {
-        debug_assert_eq!(area.file(), kind, "{area:?} is not an edit to {kind:?}");
-        self.undo.push_back(Step { model: self.model(kind), counts: self.counts.clone() });
+        debug_assert!(area.in_file(kind), "{area:?} is not an edit to {kind:?}");
+        self.undo.push_back(Step { model: self.model(Kind::File(kind)), counts: self.counts.clone() });
         if self.undo.len() > UNDO_STEPS {
             self.undo.pop_front();
         }
@@ -1005,9 +1220,9 @@ impl Session {
         self.snack = snack.map(|text| Snack { text });
     }
 
-    /// Puts back the file of the last undo step, with the counts of then; returns its kind.
-    /// A new revision, but not an edit: nothing is written.
-    pub fn undo(&mut self) -> Option<FileKind> {
+    /// Puts back the file (or the Highlights edits) of the last undo step, with the counts
+    /// of then; returns its kind. A new revision, but not an edit: nothing is written.
+    pub fn undo(&mut self) -> Option<Kind> {
         let step = self.undo.pop_back()?;
         let kind = step.model.kind();
         let back = self.restore(step);
@@ -1015,8 +1230,8 @@ impl Session {
         Some(kind)
     }
 
-    /// Makes again the edit the last undo took back; returns its file's kind.
-    pub fn redo(&mut self) -> Option<FileKind> {
+    /// Makes again the edit the last undo took back; returns its kind.
+    pub fn redo(&mut self) -> Option<Kind> {
         let step = self.redo.pop()?;
         let kind = step.model.kind();
         let back = self.restore(step);
@@ -1054,12 +1269,13 @@ impl Session {
         self.tried.take()
     }
 
-    /// `kind`'s model as it is now.
-    fn model(&self, kind: FileKind) -> Model {
+    /// `kind`'s model (the Highlights: its edits) as it is now.
+    fn model(&self, kind: Kind) -> Model {
         match kind {
-            FileKind::EntrySwaps => Model::Swaps(self.swaps.clone()),
-            FileKind::EntrySwapsAlt => Model::SwapsAlt(self.swaps_alt.clone()),
-            FileKind::Preferences2 => Model::Prefs(self.prefs.clone()),
+            Kind::File(FileKind::EntrySwaps) => Model::Swaps(self.swaps.clone()),
+            Kind::File(FileKind::EntrySwapsAlt) => Model::SwapsAlt(self.swaps_alt.clone()),
+            Kind::File(FileKind::Preferences2) => Model::Prefs(self.prefs.clone()),
+            Kind::Highlights => Model::Highlights(self.hl_edits.clone()),
         }
     }
 
@@ -1070,6 +1286,10 @@ impl Session {
             Model::Swaps(m) => self.swaps = m,
             Model::SwapsAlt(m) => self.swaps_alt = m,
             Model::Prefs(m) => self.prefs = m,
+            Model::Highlights(e) => {
+                self.hl_edits = e;
+                self.hl_view = OnceLock::new();
+            }
         }
         self.snack = None;
         self.bump();
@@ -1092,6 +1312,143 @@ impl Session {
 
     pub fn prefs(&self) -> &Parsed<Prefs> {
         &self.prefs
+    }
+
+    /// The Highlights as shown: the folder as read with the edits made over it (or why it
+    /// couldn't be read). The same `Arc` until the folder is read again or the edits
+    /// change, so a view keyed on it is worked out once for each.
+    pub fn highlights(&self) -> Arc<HighlightsRead> {
+        self.hl_state().read.clone()
+    }
+
+    /// The Highlights folder as read, the base of the edits: what it reads as, and its
+    /// files (see [`read_highlights`]).
+    pub fn highlights_base(&self) -> (HighlightsRead, FileSet) {
+        ((*self.hl_read).clone(), self.hl_base.clone())
+    }
+
+    /// The Highlights folder as read again (`read`, its `files`; see [`read_highlights`])
+    /// takes the place of the base, and the edits are applied over it: the game's changes
+    /// show, and the user's stay unsaved. An edit the game made too (a tag it added, a
+    /// marker it removed) is no longer one. A file whose edits no longer apply (it no
+    /// longer reads, or would grow past 1 MiB) keeps the base it had, as does the whole
+    /// folder when it can't be read and there are edits: those files are returned, by
+    /// their own names. The undo steps that no longer apply go; the others stay. Not an
+    /// edit, so the revision stays (as when the folder was only shown); nothing changes
+    /// when it reads as before.
+    pub fn rebase_highlights(&mut self, read: HighlightsRead, files: FileSet) -> Vec<String> {
+        if files == self.hl_base && read == *self.hl_read {
+            return Vec::new();
+        }
+        let edited: Vec<String> = self.hl_edits.files().into_iter().map(str::to_string).collect();
+        let mut kept = Vec::new();
+        match read {
+            HighlightsRead::Unreadable(_) if !edited.is_empty() => return edited,
+            HighlightsRead::Unreadable(_) => {
+                self.hl_base = FileSet::new();
+                self.hl_read = Arc::new(read);
+            }
+            HighlightsRead::Read(_) => {
+                let mut base = files;
+                for f in edited {
+                    if hl_apply(&base, &self.hl_edits.of_file(&f)).is_ok() {
+                        continue;
+                    }
+                    if let Some(rel) = hl_rel(&f) {
+                        match self.hl_base.get(&rel) {
+                            Some(old) => base.insert(rel, old.clone()),
+                            None => base.remove(&rel),
+                        };
+                    }
+                    kept.push(f);
+                }
+                self.hl_read = Arc::new(if kept.is_empty() { read } else { read_of(&base) });
+                self.hl_base = base;
+            }
+        }
+        self.prune_highlight_edits();
+        let undo: VecDeque<Step> = self.undo.iter().filter(|s| self.step_applies(s)).cloned().collect();
+        let redo: Vec<Step> = self.redo.iter().filter(|s| self.step_applies(s)).cloned().collect();
+        (self.undo, self.redo) = (undo, redo);
+        self.hl_view = OnceLock::new();
+        self.dirty = OnceLock::new();
+        kept
+    }
+
+    /// The Highlights folder read anew (`read`, its `files`), its edits dropped with their
+    /// undo steps and counts (a restore of it): a new revision.
+    pub fn reload_highlights(&mut self, read: HighlightsRead, files: FileSet) {
+        self.hl_reading = next_revision();
+        self.hl_base = files;
+        self.hl_read = Arc::new(read);
+        self.hl_edits = HlEdits::default();
+        self.hl_view = OnceLock::new();
+        self.undo.retain(|s| s.model.kind() != Kind::Highlights);
+        self.redo.retain(|s| s.model.kind() != Kind::Highlights);
+        self.counts.retain(|a, _| a.kind() != Kind::Highlights);
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            s.counts.retain(|a, _| a.kind() != Kind::Highlights);
+        }
+        self.snack = None;
+        self.bump();
+    }
+
+    /// The Highlights shown and the files the edits change, worked out once per change of
+    /// the base or the edits. Edits that don't apply (none should: each was tried when
+    /// made, and a rebase keeps what they need) show the base alone.
+    fn hl_state(&self) -> &HlView {
+        self.hl_view.get_or_init(|| {
+            let base = || HlView { read: self.hl_read.clone(), changed: BTreeMap::new() };
+            if self.hl_edits.is_empty() {
+                return base();
+            }
+            match hl_apply(&self.hl_base, &self.hl_edits) {
+                Ok(changed) => {
+                    let unchanged = self.hl_base.iter().map(|(n, d)| (bare(n), d.as_slice())).filter(|(n, _)| !changed.contains_key(*n));
+                    let read = Highlights::from_files(unchanged.chain(changed.iter().map(|(n, d)| (n.as_str(), d.as_slice()))));
+                    HlView { read: Arc::new(HighlightsRead::Read(read)), changed }
+                }
+                Err(e) => {
+                    log::warn!("the Highlights edits don't apply, so they aren't shown: {e}");
+                    base()
+                }
+            }
+        })
+    }
+
+    /// Whether Highlights edits `e` apply to the folder as read (none always do).
+    fn hl_applies(&self, e: &HlEdits) -> bool {
+        e.is_empty() || (matches!(*self.hl_read, HighlightsRead::Read(_)) && hl_apply(&self.hl_base, e).is_ok())
+    }
+
+    /// Whether undo step `s` can still be put back: any file's; a Highlights one while its
+    /// edits apply.
+    fn step_applies(&self, s: &Step) -> bool {
+        match &s.model {
+            Model::Highlights(e) => self.hl_applies(e),
+            _ => true,
+        }
+    }
+
+    /// Drops the Highlights edits the folder as read makes moot: a remove of a line it no
+    /// longer has, an add of an entry it has (the game made the same change), so a later
+    /// change of the game's is never undone by them.
+    fn prune_highlight_edits(&mut self) {
+        let HighlightsRead::Read(base) = &*self.hl_read else { return };
+        let has_line = |e: &LineEdit| match osrs_formats::region_of(&e.file) {
+            Some(_) => base.markers.iter().any(|m| m.key == format!("{}|{}", e.file, e.line)),
+            None => base.tags.iter().any(|t| t.line == e.line),
+        };
+        let has_entry = |e: &LineEdit| match hl_entry(e) {
+            Some(HlEntry::Tag(name, options)) => base.tags.iter().any(|t| osrs_formats::same_tag(t, &name, &options)),
+            Some(HlEntry::Tile(plane, x, y)) => base.markers.iter().any(|m| m.key.starts_with(&format!("{}|", e.file)) && (m.plane, m.x, m.y) == (plane, x, y)),
+            None => false,
+        };
+        let e = &mut self.hl_edits;
+        e.remove.retain(has_line);
+        e.add.retain(|a| !has_entry(a));
+        let (add, remove) = (&e.add, &e.remove);
+        e.moved.retain(|a, o| add.contains(a) && remove.contains(o));
     }
 
     /// Test-only: replaces the parsed prefs (e.g. with `Locked`) without marking it changed.
@@ -1190,20 +1547,27 @@ impl Session {
     /// `old`'s undo and redo steps, when this session is `old` read again in a job (its
     /// snapshot, with some files read again or merged): those of the files that read as
     /// `old` read them. A step of a file read again would put back an older reading, so
-    /// it goes; in the steps kept, the counts of those files are this session's. Any other
+    /// it goes; in the steps kept, the counts of those files are this session's. The
+    /// Highlights steps (edits, not files) are kept while they still apply to this
+    /// session's Highlights as read (see [`Self::rebase_highlights`]), unless its
+    /// Highlights were read anew dropping the edits (`reload_highlights`). Any other
     /// session (a fresh read, `old` edited since) takes nothing.
     pub fn keep_history_from(&mut self, old: &Session) {
         if self.history_of != old.revision || self.source != old.source {
             return;
         }
         let same = |k: &FileKind| self.original.get(k) == old.original.get(k) && self.baseline.get(k) == old.baseline.get(k);
-        let kept: HashSet<FileKind> = FileKind::ALL.into_iter().filter(same).collect();
+        let mut kept: HashSet<Kind> = FileKind::ALL.into_iter().filter(same).map(Kind::File).collect();
+        if self.hl_reading == old.hl_reading {
+            kept.insert(Kind::Highlights);
+        }
         let counts = &self.counts;
         let carry = |s: &Step| {
-            kept.contains(&s.model.kind()).then(|| {
+            let applies = kept.contains(&s.model.kind()) && self.step_applies(s);
+            applies.then(|| {
                 let mut s = s.clone();
-                s.counts.retain(|a, _| kept.contains(&a.file()));
-                s.counts.extend(counts.iter().filter(|(a, _)| !kept.contains(&a.file())).map(|(a, n)| (*a, *n)));
+                s.counts.retain(|a, _| kept.contains(&a.kind()));
+                s.counts.extend(counts.iter().filter(|(a, _)| !kept.contains(&a.kind())).map(|(a, n)| (*a, *n)));
                 s
             })
         };
@@ -1251,18 +1615,19 @@ impl Session {
         }
     }
 
-    /// The files with unsaved edits: parsed files that encode differently from the
+    /// The kinds with unsaved edits: parsed files that encode differently from the
     /// baseline, or can't be encoded once edited (as read, such a file holds nothing of
-    /// the user's). Edited back to how it was opened, by hand or by undo, a file is not
-    /// unsaved. Worked out once per revision, so safe every frame.
-    pub fn dirty(&self) -> Vec<FileKind> {
-        self.unsaved().files.clone()
+    /// the user's); the Highlights when its edits change a file of it. Edited back to how
+    /// it was opened, by hand or by undo, a kind is not unsaved. Worked out once per
+    /// revision, so safe every frame.
+    pub fn dirty(&self) -> Vec<Kind> {
+        self.unsaved().kinds.clone()
     }
 
-    /// [`Self::dirty`] and the preferences2 areas that differ, as of this revision.
+    /// [`Self::dirty`] and [`Self::areas_unsaved`], as of this revision.
     fn unsaved(&self) -> &Dirty {
         self.dirty.get_or_init(|| {
-            let edited = |k: FileKind| self.counts.iter().any(|(a, n)| a.file() == k && *n > 0);
+            let edited = |k: FileKind| self.counts.iter().any(|(a, n)| a.in_file(k) && *n > 0);
             let files: Vec<FileKind> = FileKind::ALL
                 .into_iter()
                 .filter(|&k| match self.encoded(k) {
@@ -1281,7 +1646,21 @@ impl Session {
             } else {
                 Vec::new()
             };
-            Dirty { files, prefs_areas }
+            let changed = &self.hl_state().changed;
+            let areas = Area::ALL
+                .into_iter()
+                .filter(|a| match a {
+                    Area::Swaps | Area::ShiftSwaps => a.kind().single().is_some_and(|k| files.contains(&k)),
+                    Area::BankTags | Area::GroundItems => prefs_areas.contains(a),
+                    Area::NpcHighlights => changed.keys().any(|f| osrs_formats::region_of(f).is_none()),
+                    Area::TileMarkers => changed.keys().any(|f| osrs_formats::region_of(f).is_some()),
+                })
+                .collect();
+            let mut kinds: Vec<Kind> = files.into_iter().map(Kind::File).collect();
+            if !changed.is_empty() {
+                kinds.push(Kind::Highlights);
+            }
+            Dirty { kinds, areas }
         })
     }
 
@@ -1349,6 +1728,133 @@ impl Session {
             rep.ok(text);
         }
         Ok(rep)
+    }
+}
+
+/// The Highlights edits the screens make (Task 5.6) and what a save writes of them (Task
+/// 5.4): until those use them, only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+impl Session {
+    /// Whether the Highlights can be edited, folder-wide: not when the folder couldn't be
+    /// read (why, for the user). A file of it may still refuse an edit (see `tag_all`).
+    pub fn highlights_editable(&self) -> Result<(), String> {
+        match &*self.hl_read {
+            HighlightsRead::Unreadable(why) => Err(format!("Highlights can't be changed: {why}")),
+            HighlightsRead::Read(_) => Ok(()),
+        }
+    }
+
+    /// Tags every NPC named `name` with `options` (the menu's option slots in order, up to
+    /// [`osrs_formats::TAG_SLOTS`]), as Tag-all does in the game: one undoable edit,
+    /// counted in NPC highlights. `Ok(false)`, and nothing changes, when it is tagged
+    /// already (the same name and padded options). Refused, with why for the user, when
+    /// the Highlights or `groups_hl.json` can't be edited or the name or an option can't
+    /// be stored.
+    pub fn tag_all(&mut self, name: &str, options: &[impl AsRef<str>]) -> Result<bool, String> {
+        self.highlights_editable()?;
+        let Some(line) = osrs_formats::tag_line(name, options) else {
+            return Err(format!("\"{name}\" can't be tagged: a name or option has a | or a control character, or there are more than {} options", osrs_formats::TAG_SLOTS));
+        };
+        if self.shown_highlights().is_some_and(|h| h.tags.iter().any(|t| osrs_formats::same_tag(t, name, options))) {
+            return Ok(false);
+        }
+        self.edit_highlights(Area::NpcHighlights, None, |e| e.add(LineEdit { file: HL_TAGS.into(), line }, None))
+    }
+
+    /// Takes off the tag whose key (`TagAll::key`) is `key`: one undoable edit, counted in
+    /// NPC highlights, with an Undo toast (`Removed "Banker"`). `Ok(false)` when no tag
+    /// shown has that key.
+    pub fn untag(&mut self, key: &str) -> Result<bool, String> {
+        self.highlights_editable()?;
+        let Some(t) = self.shown_highlights().and_then(|h| h.tags.iter().find(|t| t.key == key).cloned()) else { return Ok(false) };
+        let snack = format!("Removed \"{}\"", t.name);
+        self.edit_highlights(Area::NpcHighlights, Some(snack), |e| {
+            e.remove(LineEdit { file: HL_TAGS.into(), line: t.line });
+        })
+    }
+
+    /// Marks world tile `(x, y)` on floor `plane`: one undoable edit, counted in Tile
+    /// markers. `Ok(false)` when that tile is marked on that floor already. Refused off the
+    /// map, and when the Highlights or the tile's region file can't be edited.
+    pub fn mark_tile(&mut self, x: i32, y: i32, plane: u8) -> Result<bool, String> {
+        self.highlights_editable()?;
+        let Some(e) = osrs_formats::tile_edit(x, y, plane) else { return Err(format!("{x}, {y} is off the map: it can't be marked")) };
+        if self.marked_at(x, y, plane) {
+            return Ok(false);
+        }
+        self.edit_highlights(Area::TileMarkers, None, |edits| edits.add(e, None))
+    }
+
+    /// Takes off the marker whose key (`TileMarker::key`) is `key`: one undoable edit,
+    /// counted in Tile markers, with an Undo toast (`Removed tile 2934, 3282`). `Ok(false)`
+    /// when no marker shown has that key.
+    pub fn unmark(&mut self, key: &str) -> Result<bool, String> {
+        self.highlights_editable()?;
+        let Some((at, m)) = self.marker_edit(key) else { return Ok(false) };
+        let snack = format!("Removed tile {}, {}", m.x, m.y);
+        self.edit_highlights(Area::TileMarkers, Some(snack), |e| {
+            e.remove(at);
+        })
+    }
+
+    /// Moves the marker whose key is `key` to world tile `(x, y)` on floor `plane`: one
+    /// undoable edit and one change (in Tile markers), its old line removed and the new one
+    /// added. `Ok(false)` when no marker shown has that key, or the tile is the marker's
+    /// own or marked already on that floor. Refused as [`Self::mark_tile`] is.
+    pub fn move_marker(&mut self, key: &str, x: i32, y: i32, plane: u8) -> Result<bool, String> {
+        self.highlights_editable()?;
+        let Some((from, _)) = self.marker_edit(key) else { return Ok(false) };
+        let Some(to) = osrs_formats::tile_edit(x, y, plane) else { return Err(format!("{x}, {y} is off the map: a marker can't go there")) };
+        if self.marked_at(x, y, plane) {
+            return Ok(false);
+        }
+        self.edit_highlights(Area::TileMarkers, None, |e| {
+            // A marker added and moved again was moved from where it first was.
+            let origin = e.remove(from.clone()).unwrap_or(from);
+            e.add(to, Some(origin));
+        })
+    }
+
+    /// The Highlights files the edits change, with their new bytes, by the names the
+    /// carrying code gives them (`Highlights/<file>`): what a save writes. None unedited.
+    pub fn highlight_files(&self) -> Vec<(RelName, Vec<u8>)> {
+        self.hl_state().changed.iter().filter_map(|(f, d)| Some((hl_rel(f)?, d.clone()))).collect()
+    }
+
+    /// The Highlights shown, when the folder could be read.
+    fn shown_highlights(&self) -> Option<&Highlights> {
+        match &*self.hl_state().read {
+            HighlightsRead::Read(h) => Some(h),
+            HighlightsRead::Unreadable(_) => None,
+        }
+    }
+
+    /// Whether a marker shown is on world tile `(x, y)` on floor `plane`.
+    fn marked_at(&self, x: i32, y: i32, plane: u8) -> bool {
+        self.shown_highlights().is_some_and(|h| h.markers.iter().any(|m| (m.x, m.y, m.plane) == (x, y, plane)))
+    }
+
+    /// The line of the marker shown whose key is `key`, and the marker.
+    fn marker_edit(&self, key: &str) -> Option<(LineEdit, osrs_formats::TileMarker)> {
+        let m = self.shown_highlights()?.markers.iter().find(|m| m.key == key)?.clone();
+        let (file, _) = key.split_once('|')?;
+        Some((LineEdit { file: file.into(), line: m.line.clone() }, m))
+    }
+
+    /// Makes the edit `f` makes to the Highlights edits, in `area`: unless it changes
+    /// nothing (`Ok(false)`), or the edited files can't take it (refused with why), it is
+    /// one undo step and one change, with `snack` as its Undo toast's text.
+    fn edit_highlights(&mut self, area: Area, snack: Option<String>, f: impl FnOnce(&mut HlEdits)) -> Result<bool, String> {
+        let mut trial = self.hl_edits.clone();
+        f(&mut trial);
+        if trial == self.hl_edits {
+            return Ok(false);
+        }
+        hl_apply(&self.hl_base, &trial).map_err(|e| e.to_string())?;
+        let was = std::mem::replace(&mut self.hl_edits, trial);
+        self.hl_view = OnceLock::new();
+        self.step_made(Model::Highlights(was), area, snack);
+        Ok(true)
     }
 }
 
@@ -1472,7 +1978,7 @@ mod tests {
         s.swaps_mut().unwrap().upsert(new_line());
         let files = s.encode().unwrap();
         assert_eq!(files.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![FileKind::EntrySwaps]);
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         let rep = s.save(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), b"\x06\x00\x00rest of an unknown file");
@@ -1509,14 +2015,14 @@ mod tests {
         fs.put(&game_highlight(&l, "50_50_thl.json"), br#"{"6":["1,3,5"]}"#);
         fs.put(&format!("{SYNC}/current/u0-5555555555555555555/Highlights/51_50_thl.json"), br#"{"6":["0,2,2","0,4,4"]}"#);
         let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
-        let HighlightsRead::Read(h) = &*w.highlights else { panic!("{:?}", w.highlights) };
+        let HighlightsRead::Read(h) = &*w.session.highlights() else { panic!("{:?}", w.session.highlights()) };
         assert_eq!(h.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Banker"]);
         assert_eq!(h.markers.iter().map(|m| (m.x, m.y, m.plane)).collect::<Vec<_>>(), [(3203, 3205, 1)]);
         assert!(h.kept.is_empty(), "every file known by its own name: {:?}", h.kept);
         assert!(w.session.read_any() && w.session.dirty().is_empty(), "the three files read as before");
         let (t, fl) = SaveTarget::for_folder(Path::new(&format!("{SYNC}/current/u0-5555555555555555555")), Some(Path::new(SYNC)), None).unwrap();
         let w = Workspace::load(&fs, fl, t);
-        let HighlightsRead::Read(h) = &*w.highlights else { panic!("{:?}", w.highlights) };
+        let HighlightsRead::Read(h) = &*w.session.highlights() else { panic!("{:?}", w.session.highlights()) };
         assert_eq!((h.tags.len(), h.markers.len()), (0, 2), "the folder's own");
     }
 
@@ -1525,11 +2031,11 @@ mod tests {
     fn missing_folder_reads_empty() {
         let (fs, l) = seeded(PREFS);
         let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
-        assert_eq!(*w.highlights, HighlightsRead::Read(osrs_formats::Highlights::default()));
-        assert_eq!(read_highlights(&fs, &l, &SaveTarget::Game(AccountId::fixture(Place::U0))), HighlightsRead::Read(osrs_formats::Highlights::default()));
+        assert_eq!(*w.session.highlights(), HighlightsRead::Read(osrs_formats::Highlights::default()));
+        assert_eq!(read_highlights(&fs, &l, &SaveTarget::Game(AccountId::fixture(Place::U0))).0, HighlightsRead::Read(osrs_formats::Highlights::default()));
         // A game target this device has no folder for (the PC client's, on the phone).
         let pc = SaveTarget::Game(AccountId::new(Place::Pc, "1"));
-        assert_eq!(read_highlights(&fs, &l, &pc), HighlightsRead::Read(osrs_formats::Highlights::default()));
+        assert_eq!(read_highlights(&fs, &l, &pc).0, HighlightsRead::Read(osrs_formats::Highlights::default()));
     }
 
     /// A `Highlights/` that can't be listed is unreadable, with why, never "none"; and it
@@ -1540,7 +2046,7 @@ mod tests {
         fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":[]}"#);
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let w = Workspace::load(&fs, l, SaveTarget::Game(AccountId::fixture(Place::U0)));
-        let HighlightsRead::Unreadable(why) = &*w.highlights else { panic!("read as {:?}", w.highlights) };
+        let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
         assert!(why.contains("Highlights") && why.contains("listing blocked"), "{why}");
         for k in FileKind::ALL {
             assert!(w.session.original(k).is_some(), "{k:?} loaded");
@@ -1558,7 +2064,7 @@ mod tests {
         fs.put(&game_highlight(&l, "50_50_thl.json"), br#"{"6":["0,1,1"]}"#);
         fs.vanish_on_read(&game_highlight(&l, "groups_hl.json"));
         let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
-        let HighlightsRead::Unreadable(why) = &*w.highlights else { panic!("read as {:?}", w.highlights) };
+        let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
         assert!(why.contains("groups_hl.json"), "{why}");
         assert!(FileKind::ALL.into_iter().all(|k| w.session.original(k).is_some()), "the three files loaded");
     }
@@ -1605,7 +2111,7 @@ mod tests {
         assert!(rep.lines.iter().any(|x| x.text == "Missing, not written: entryswapsalt.dat"), "{:?}", rep.lines);
 
         assert!(add(&mut s));
-        assert_eq!((s.dirty(), s.changes()), (vec![FileKind::EntrySwapsAlt], 1));
+        assert_eq!((s.dirty(), s.changes()), (vec![osrs_sync::Kind::File(FileKind::EntrySwapsAlt)], 1));
         assert!(s.undo().is_some());
         assert!(s.dirty().is_empty(), "no line again");
         assert!(add(&mut s));
@@ -1650,7 +2156,7 @@ mod tests {
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         s.swaps_mut().unwrap().upsert(new_line());
         let expected = s.swaps.ok().unwrap().to_bytes().unwrap();
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         let rep = s.save(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
@@ -1709,7 +2215,7 @@ mod tests {
             assert!(rep.lines.iter().any(|x| x.text == "Unchanged: entryswaps.dat"), "{:?}", rep.lines);
             // A real edit is dirty and saved.
             s.swaps_mut().unwrap().upsert(new_line());
-            assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+            assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
             let rep = s.save(&fs, &l, now()).unwrap();
             assert_eq!(rep.failures, 0, "{:?}", rep.lines);
             assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), raw);
@@ -1790,7 +2296,7 @@ mod tests {
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
         let saved = Session::load(&fs, &l, src);
         s.adopt_saved(&saved);
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         assert_eq!(s.encode().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![FileKind::EntrySwaps]);
         assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Saved"));
     }
@@ -1807,7 +2313,7 @@ mod tests {
         s.prefs_mut().unwrap().hidden_ground_items_mut().push("Later".into());
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
         s.adopt_saved(&Session::load(&fs, &l, src.clone()));
-        assert_eq!(s.dirty(), vec![FileKind::Preferences2], "edited since the snapshot");
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "edited since the snapshot");
         // Back to the bytes from before the save.
         let items = s.prefs_mut().unwrap().hidden_ground_items_mut();
         items.retain(|n| n != "Saved" && n != "Later");
@@ -1842,7 +2348,7 @@ mod tests {
         let mut s = Session::load(&fs, &l, src);
         let bad = s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice())).chain([(FileKind::Preferences2, &b"\x06junk"[..])]));
         assert_eq!(bad, vec![FileKind::Preferences2]);
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         assert_eq!(s.encode().unwrap(), files, "saved as the draft holds them");
     }
 
@@ -1861,9 +2367,9 @@ mod tests {
         });
         assert!(s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice()))).is_empty());
         assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::ShiftSwaps, 1)]);
-        assert_eq!(s.undo(), Some(FileKind::EntrySwapsAlt));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwapsAlt)));
         assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1)], "the held edit still counts");
-        assert_eq!(s.redo(), Some(FileKind::EntrySwapsAlt));
+        assert_eq!(s.redo(), Some(osrs_sync::Kind::File(FileKind::EntrySwapsAlt)));
         assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::ShiftSwaps, 1)]);
     }
 
@@ -2009,7 +2515,7 @@ mod tests {
         assert!(s.encode().is_err(), "can't be written");
         assert!(s.dirty().is_empty(), "not edited");
         s.note_edit(Area::Swaps);
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "edited");
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)], "edited");
     }
 
     #[test]
@@ -2083,7 +2589,7 @@ mod tests {
         s.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
         assert_ne!(s.revision(), rev);
         assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1)]);
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         assert!(s.prefs().ok().unwrap().hidden_ground_items().contains(&"Zz game wrote".to_string()));
         assert!(s.changed_on_disk(&fs, &l).is_empty());
     }
@@ -2110,7 +2616,7 @@ mod tests {
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
         edit_ground(&mut s, "Zz ground");
-        assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
         s.prefs_mut().unwrap().hidden_ground_items_mut().pop();
         s.note_edit(Area::GroundItems);
         assert!(s.dirty().is_empty(), "{:?}", s.dirty());
@@ -2132,12 +2638,12 @@ mod tests {
         assert_eq!(s.changes(), 2);
         assert!(s.can_undo() && !s.can_redo());
         let rev = s.revision();
-        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert_ne!(s.revision(), rev, "views and drafts see the change");
         assert_eq!(s.changes(), 1, "the count as it was");
         assert!(hidden(&s).contains(&"Zz one".to_string()) && !hidden(&s).contains(&"Zz two".to_string()));
         assert!(s.can_redo());
-        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
         assert!(s.dirty().is_empty(), "back to the file as opened");
         assert_eq!(s.changes(), 0);
@@ -2156,17 +2662,17 @@ mod tests {
             let before = bytes(&s, kind);
             swaps::apply_edit(&mut s, alt, &swaps::Edit::Delete(0));
             assert_ne!(bytes(&s, kind), before);
-            assert_eq!(s.undo(), Some(kind), "alt: {alt}");
+            assert_eq!(s.undo(), Some(Kind::File(kind)), "alt: {alt}");
             assert_eq!(bytes(&s, kind), before, "alt: {alt}");
         }
         let before = bytes(&s, FileKind::Preferences2);
         bank_op(&mut s, bank::Op::RemoveItem(0)).unwrap();
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
-        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
         ground::commit(&mut s, &ground::Op::Add(ground::List::Hidden, "Zz hidden".into())).unwrap();
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
-        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
         assert!(s.dirty().is_empty() && s.changes() == 0);
     }
@@ -2180,7 +2686,7 @@ mod tests {
         assert!(s.redo().is_none(), "nothing undone yet");
         s.undo();
         let rev = s.revision();
-        assert_eq!(s.redo(), Some(FileKind::Preferences2));
+        assert_eq!(s.redo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert_ne!(s.revision(), rev);
         assert_eq!(bytes(&s, FileKind::Preferences2), after);
         assert_eq!(s.changes(), 1, "the count from before the undo");
@@ -2373,7 +2879,7 @@ mod tests {
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
         s.adopt_saved(&Session::load(&fs, &l, game()));
         assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1), (Area::GroundItems, 1)]);
-        assert_eq!(s.dirty(), vec![FileKind::Preferences2], "the swaps are saved");
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the swaps are saved");
     }
 
     // ---- Keep my changes: a three-way merge with the file on disk -------------------------
@@ -2496,7 +3002,7 @@ mod tests {
         // Hidden again: unsaved, and written with the section.
         crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "Ashes").unwrap();
         s.note_edit(Area::GroundItems);
-        assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);
     }
 
@@ -2619,7 +3125,7 @@ mod tests {
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
         assert_eq!(s.take_snack().map(|x| x.text).as_deref(), Some("Hid \"Zz committed\""));
         assert!(hidden(&s).contains(&"Zz committed".to_string()));
-        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
         assert!(!hidden(&s).contains(&"Zz committed".to_string()), "undo puts back the model as it was");
         assert!(s.dirty().is_empty());
         // The swaps files too, each its own area.
@@ -2628,7 +3134,7 @@ mod tests {
             Ok::<_, ()>(None)
         })
         .unwrap();
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwapsAlt]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwapsAlt)]);
         assert_eq!(s.changes_by_area(), vec![(Area::ShiftSwaps, 1)]);
     }
 
@@ -2728,7 +3234,7 @@ mod tests {
         edit_ground(&mut s, "Zz mine");
         game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
         assert!(s.merge_from_disk(&fs, &l, FileKind::Preferences2).unwrap().clean());
-        assert_eq!(s.undo(), Some(FileKind::EntrySwaps), "the swaps step stays; the prefs one went");
+        assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)), "the swaps step stays; the prefs one went");
         assert_eq!(s.undo(), None);
     }
 
@@ -2782,7 +3288,7 @@ mod tests {
         assert_eq!(s.read_only(FileKind::EntrySwaps), None);
         assert_eq!(s.read_only(FileKind::Preferences2), Some("6".into()), "per file kind");
         crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         let r = s.commit(Area::GroundItems, |_, p: &mut Prefs| -> Result<Option<String>, ()> {
             p.hidden_ground_items_mut().push("Bones".into());
             Ok(None)
@@ -2904,7 +3410,7 @@ mod tests {
         assert_eq!(s.apply_edits([(FileKind::EntrySwaps, &edited[..])]), vec![FileKind::EntrySwaps], "read only");
         s.set_versions(&accepted(&[(Format::Swaps, "2")]));
         assert!(s.apply_edits([(FileKind::EntrySwaps, &edited[..])]).is_empty());
-        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         // A missing file may take a draft in a version accepted, not in one that isn't.
         assert_eq!(s.apply_edits([(FileKind::EntrySwapsAlt, &b"3\nA,x\n"[..])]), vec![FileKind::EntrySwapsAlt]);
         assert!(s.apply_edits([(FileKind::EntrySwapsAlt, &b"2\nA,x\n"[..])]).is_empty());
@@ -2997,7 +3503,7 @@ mod tests {
         game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
         new.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
         new.keep_history_from(&old);
-        assert_eq!(new.undo(), Some(FileKind::EntrySwaps), "the swaps step came over");
+        assert_eq!(new.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)), "the swaps step came over");
         assert_eq!(new.undo(), None, "the reloaded file's step did not");
         assert_eq!(new.changes(), 0);
         // A fresh read of the same files is another reading: nothing comes over.
@@ -3016,19 +3522,334 @@ mod tests {
         undoable_ground(&mut old, "Zz one");
         crate::test_support::edit_swaps(&mut old, false, |f| f.upsert(new_line()));
         assert_eq!(old.changes(), 2);
-        assert_eq!(old.undo(), Some(FileKind::EntrySwaps));
+        assert_eq!(old.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)));
         let mut new = old.snapshot();
         game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
         new.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
         new.keep_history_from(&old);
         assert!(new.can_redo(), "the swaps redo came over");
-        assert_eq!(new.redo(), Some(FileKind::EntrySwaps));
+        assert_eq!(new.redo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)));
         assert_eq!(new.changes(), 1, "the swaps edit is back");
         undoable_ground(&mut new, "Zz two");
         assert_eq!(new.changes(), 2, "one swaps edit and the one new ground edit: {:?}", new.changes_by_area());
-        assert_eq!(new.undo(), Some(FileKind::Preferences2));
-        assert_eq!(new.undo(), Some(FileKind::EntrySwaps));
+        assert_eq!(new.undo(), Some(osrs_sync::Kind::File(FileKind::Preferences2)));
+        assert_eq!(new.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)));
         assert_eq!(new.undo(), None, "the reloaded file's old step did not come over");
         assert_eq!(new.changes(), 0);
+    }
+
+    // ---- Highlights edits ----------------------------------------------------------
+
+    const CLERK: &str = "2|Testwick Clerk|Talk-to||Bank|||||||";
+    const CLERK_BARE: &str = "2|Testwick Clerk|Talk-to||Bank";
+    const ELF: &str = "2|Testmoor Elf|||||||||";
+
+    /// A Highlights file holding `lines` under "6", as the game writes it.
+    fn hl_file(lines: &[&str]) -> String {
+        serde_json::json!({ "6": lines }).to_string()
+    }
+
+    /// The u0 fixtures with `files` in the game folder's `Highlights/`, opened.
+    fn hl_session(files: &[(&str, String)]) -> (MemFs, Layout, Session) {
+        let (fs, l) = seeded(PREFS);
+        for (n, d) in files {
+            fs.put(&game_highlight(&l, n), d.as_bytes());
+        }
+        let s = Session::load(&fs, &l, game());
+        (fs, l, s)
+    }
+
+    /// `s`'s Highlights read again from `fs` and its edits rebased on them.
+    fn rebase_from(s: &mut Session, fs: &MemFs, l: &Layout) -> Vec<String> {
+        let (read, files) = read_highlights(fs, l, &s.source);
+        s.rebase_highlights(read, files)
+    }
+
+    fn shown(s: &Session) -> Highlights {
+        match &*s.highlights() {
+            HighlightsRead::Read(h) => h.clone(),
+            HighlightsRead::Unreadable(why) => panic!("unreadable: {why}"),
+        }
+    }
+
+    fn tag_lines(s: &Session) -> Vec<String> {
+        shown(s).tags.into_iter().map(|t| t.line).collect()
+    }
+
+    fn marked(s: &Session) -> Vec<(i32, i32, u8)> {
+        shown(s).markers.into_iter().map(|m| (m.x, m.y, m.plane)).collect()
+    }
+
+    fn marker_key(s: &Session, x: i32, y: i32) -> String {
+        shown(s).markers.into_iter().find(|m| (m.x, m.y) == (x, y)).unwrap().key
+    }
+
+    /// The new bytes of Highlights file `name` a save would write, read as its "6" lines.
+    fn written_lines(s: &Session, name: &str) -> Option<Vec<String>> {
+        let (_, data) = s.highlight_files().into_iter().find(|(n, _)| n.as_str() == format!("Highlights/{name}"))?;
+        let v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        Some(v["6"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect())
+    }
+
+    #[test]
+    fn tag_undo_redo_counts() {
+        let (_, _, mut s) = hl_session(&[]);
+        assert_eq!(s.highlights_editable(), Ok(()));
+        let rev = s.revision();
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_ne!(s.revision(), rev, "an edit is a new revision");
+        assert_eq!(tag_lines(&s), [CLERK]);
+        assert_eq!((s.changes(), s.dirty(), s.areas_unsaved()), (1, vec![Kind::Highlights], vec![Area::NpcHighlights]));
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [CLERK], "a new file in the game's shape");
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank", ""]), Ok(false), "tagged already: padded alike");
+        assert_eq!(s.changes(), 1);
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert!(tag_lines(&s).is_empty());
+        assert_eq!((s.changes(), s.dirty()), (0, Vec::new()));
+        assert!(s.highlight_files().is_empty());
+        assert_eq!(s.redo(), Some(Kind::Highlights));
+        assert_eq!((tag_lines(&s), s.changes()), (vec![CLERK.to_string()], 1));
+        // Undo steps of files and of the Highlights are one stack.
+        crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(SwapLine::from_csv("Zz hl,Drop")));
+        assert_eq!(s.changes(), 2);
+        assert_eq!(s.undo(), Some(Kind::File(FileKind::EntrySwaps)));
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(s.changes(), 0);
+    }
+
+    #[test]
+    fn edited_back_is_no_change() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", hl_file(&[CLERK_BARE, ELF])), ("50_50_thl.json", hl_file(&["1,3,5"]))]);
+        assert_eq!(s.tag_all("Zz New", &["Attack"]), Ok(true));
+        let key = shown(&s).tags.iter().find(|t| t.name == "Zz New").unwrap().key.clone();
+        assert_eq!(s.untag(&key), Ok(true));
+        assert_eq!((s.changes(), s.dirty()), (0, Vec::new()), "tagged then untagged");
+        // A tag as read (its line unpadded), untagged, then tagged again: its own line
+        // stays where it was, not a padded one at the end.
+        assert_eq!(s.untag(CLERK_BARE), Ok(true));
+        assert_eq!(s.areas_unsaved(), [Area::NpcHighlights]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!((s.changes(), s.dirty()), (0, Vec::new()));
+        assert_eq!(tag_lines(&s), [CLERK_BARE, ELF]);
+        assert!(s.highlight_files().is_empty());
+        assert_eq!(s.mark_tile(3204, 3205, 1), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3204, 3205)), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        assert_eq!(s.mark_tile(3203, 3205, 1), Ok(true));
+        assert_eq!((s.changes(), s.dirty(), s.highlight_files()), (0, Vec::new(), Vec::new()), "marked back");
+        assert_eq!(s.untag("2|Nobody|||||||||"), Ok(false), "no such tag");
+    }
+
+    #[test]
+    fn move_is_one_step_one_change() {
+        let (_, _, mut s) = hl_session(&[("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))]);
+        let key = marker_key(&s, 3203, 3205);
+        assert_eq!(s.move_marker(&key, 2934, 3282, 0), Ok(true));
+        assert_eq!(s.changes(), 1);
+        assert_eq!(marked(&s), [(2934, 3282, 0), (3209, 3209, 0)]);
+        assert_eq!(written_lines(&s, "45_51_thl.json").unwrap(), ["0,54,18"]);
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), ["0,9,9"]);
+        assert_eq!(s.changes_named_by_area(), [(Area::TileMarkers, 1, vec!["Moved 3203, 3205 \u{b7} Floor 1 to 2934, 3282 \u{b7} Ground".to_string()])]);
+        // Onto a marked tile, or its own: nothing.
+        let moved = marker_key(&s, 2934, 3282);
+        assert_eq!(s.move_marker(&moved, 3209, 3209, 0), Ok(false));
+        assert_eq!(s.move_marker(&moved, 2934, 3282, 0), Ok(false));
+        // Moved on again: still one move from where it was.
+        assert_eq!(s.move_marker(&moved, 2935, 3282, 0), Ok(true));
+        assert_eq!(s.changes_named_by_area(), [(Area::TileMarkers, 2, vec!["Moved 3203, 3205 \u{b7} Floor 1 to 2935, 3282 \u{b7} Ground".to_string()])]);
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(marked(&s), [(2934, 3282, 0), (3209, 3209, 0)], "one step back");
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!((marked(&s), s.changes()), (vec![(3203, 3205, 1), (3209, 3209, 0)], 0));
+        // Moved there and back: no change.
+        assert_eq!(s.move_marker(&key, 2934, 3282, 0), Ok(true));
+        assert_eq!(s.move_marker(&marker_key(&s, 2934, 3282), 3203, 3205, 1), Ok(true));
+        assert_eq!((s.changes(), s.dirty(), s.highlight_files()), (0, Vec::new(), Vec::new()));
+        assert_eq!(s.move_marker("50_50_thl.json|9,9,9", 1, 1, 0), Ok(false), "no such marker");
+    }
+
+    #[test]
+    fn discard_drops_highlight_edits() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        let before = s.highlights();
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        assert_eq!(s.untag(ELF), Ok(true));
+        edit_swaps(&mut s, "Zz discard");
+        s.discard();
+        assert_eq!((s.dirty(), s.changes(), s.can_undo()), (Vec::new(), 0, false));
+        assert_eq!(*s.highlights(), *before);
+        assert!(s.highlight_files().is_empty());
+    }
+
+    #[test]
+    fn dirty_includes_highlights() {
+        let (_, _, mut s) = hl_session(&[]);
+        let view = s.highlights();
+        assert!(Arc::ptr_eq(&view, &s.highlights()), "the same view until it changes");
+        edit_swaps(&mut s, "Zz swap");
+        assert!(Arc::ptr_eq(&view, &s.highlights()), "a file's edit leaves the Highlights view as it is");
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert!(!Arc::ptr_eq(&view, &s.highlights()));
+        assert!(Arc::ptr_eq(&s.highlights(), &s.highlights()));
+        assert_eq!(s.dirty(), [Kind::File(FileKind::EntrySwaps), Kind::Highlights]);
+        assert_eq!(s.areas_unsaved(), [Area::Swaps, Area::TileMarkers]);
+        assert_eq!(s.changes_by_area(), [(Area::Swaps, 1), (Area::TileMarkers, 1)]);
+        assert_eq!(s.encode().unwrap().len(), 1, "the file edits encode as before");
+    }
+
+    #[test]
+    fn unreadable_refuses_edits() {
+        let (fs, l) = seeded(PREFS);
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF]).as_bytes());
+        fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
+        let mut s = Session::load(&fs, &l, game());
+        let why = s.highlights_editable().unwrap_err();
+        assert!(why.starts_with("Highlights can't be changed: ") && why.contains("listing blocked"), "{why}");
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Err(why.clone()));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Err(why));
+        assert_eq!((s.dirty(), s.changes(), s.can_undo()), (Vec::new(), 0, false));
+    }
+
+    #[test]
+    fn edit_into_unparsable_file_refused() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", "{\"6\":[".into()), ("45_51_thl.json", hl_file(&["0,1,1"])), ("50_50_thl.json", "x".repeat(5))]);
+        assert_eq!(s.highlights_editable(), Ok(()), "the folder reads");
+        let why = s.tag_all("Testwick Clerk", &["Talk-to"]).unwrap_err();
+        assert!(why.starts_with("groups_hl.json can't be edited: it couldn't be read"), "{why}");
+        let why = s.mark_tile(3203, 3205, 1).unwrap_err();
+        assert!(why.starts_with("50_50_thl.json can't be edited"), "{why}");
+        assert_eq!((s.dirty(), s.changes(), s.can_undo()), (Vec::new(), 0, false), "nothing made");
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true), "another file still takes edits");
+        assert!(s.mark_tile(-1, 5, 0).unwrap_err().contains("off the map"));
+        assert!(s.tag_all("Zz|bar", &["Talk-to"]).unwrap_err().contains("can't be tagged"));
+    }
+
+    #[test]
+    fn rebase_keeps_edits_over_game_changes() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5"]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        let rev = s.revision();
+        // The game tags another NPC and marks a tile elsewhere meanwhile.
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, "2|Zz Game|Attack||||||||"]).as_bytes());
+        fs.put(&game_highlight(&l, "45_51_thl.json"), hl_file(&["0,54,18"]).as_bytes());
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!(s.revision(), rev, "not an edit");
+        assert_eq!(tag_lines(&s), [ELF, "2|Zz Game|Attack||||||||", CLERK]);
+        assert_eq!(marked(&s), [(2934, 3282, 0)]);
+        assert_eq!(s.changes(), 2);
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF, "2|Zz Game|Attack||||||||", CLERK], "over the game's");
+        assert_eq!(written_lines(&s, "45_51_thl.json"), None, "the game's own file isn't written");
+        assert!(rebase_from(&mut s, &fs, &l).is_empty(), "read as before: nothing");
+        // The game makes one of the same changes: no longer one of the user's.
+        fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&[]).as_bytes());
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!((s.changes(), s.areas_unsaved()), (1, vec![Area::NpcHighlights]));
+        // A file the edits are in that no longer reads keeps the base it had.
+        fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
+        assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
+        assert_eq!(tag_lines(&s), [ELF, "2|Zz Game|Attack||||||||", CLERK], "the edit still shows, over what was read");
+        assert_eq!(s.changes(), 1);
+        // An unreadable folder with edits: everything kept.
+        fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
+        assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
+        assert_eq!((s.highlights_editable(), s.changes()), (Ok(()), 1));
+    }
+
+    /// The game rewriting a file in another order (as it does on closing) changes nothing:
+    /// no edit, nothing to save, and only edited files are written.
+    #[test]
+    fn reordered_file_is_no_change() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF, CLERK])), ("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))]);
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[CLERK, ELF]).as_bytes());
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!((s.dirty(), s.changes(), s.highlight_files()), (Vec::new(), 0, Vec::new()));
+        assert_eq!(s.mark_tile(3210, 3205, 0), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, CLERK]).as_bytes());
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.changes(), 1);
+        assert_eq!(s.highlight_files().into_iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), ["Highlights/50_50_thl.json"]);
+    }
+
+    #[test]
+    fn undo_survives_rebase() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, "2|Zz Game|Attack||||||||"]).as_bytes());
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(tag_lines(&s), [ELF, "2|Zz Game|Attack||||||||"], "the game's change stays");
+        assert_eq!((s.changes(), marked(&s)), (0, Vec::new()));
+        assert_eq!(s.redo(), Some(Kind::Highlights));
+        assert_eq!(tag_lines(&s), [ELF, "2|Zz Game|Attack||||||||", CLERK]);
+        // A step that no longer applies (its file stopped reading) goes; the others stay.
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
+        assert!(rebase_from(&mut s, &fs, &l).is_empty(), "no edit in it now");
+        assert!(!s.can_redo(), "its redo went");
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(s.undo(), None);
+    }
+
+    #[test]
+    fn changes_named_tags_with_options_tiles_with_floor() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.untag(ELF), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3209, 3209)), Ok(true));
+        assert_eq!(s.take_snack().map(|x| x.text), Some("Removed tile 3209, 3209".to_string()));
+        assert_eq!(s.move_marker(&marker_key(&s, 3203, 3205), 3204, 3205, 2), Ok(true));
+        let named = s.changes_named_by_area();
+        let dot = "\u{b7}";
+        assert_eq!(
+            named,
+            [
+                (Area::NpcHighlights, 2, vec![format!("Tagged Testwick Clerk {dot} Talk-to {dot} Bank"), "Untagged Testmoor Elf".to_string()]),
+                (
+                    Area::TileMarkers,
+                    3,
+                    vec![
+                        format!("Marked 2934, 3282 {dot} Ground"),
+                        format!("Moved 3203, 3205 {dot} Floor 1 to 3204, 3205 {dot} Floor 2"),
+                        format!("Removed 3209, 3209 {dot} Ground"),
+                    ]
+                ),
+            ]
+        );
+        assert_eq!(s.untag(&shown(&s).tags[0].key), Ok(true));
+        assert_eq!(s.take_snack().map(|x| x.text), Some("Removed \"Testwick Clerk\"".to_string()));
+    }
+
+    #[test]
+    fn snapshot_and_keep_history_keep_highlight_steps() {
+        let (fs, l, mut s) = hl_session(&[]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        let snap = s.snapshot();
+        assert_eq!((snap.dirty(), snap.changes(), snap.highlight_files()), (s.dirty(), 1, s.highlight_files()));
+        assert!(Arc::ptr_eq(&snap.highlights(), &s.highlights()), "the same view");
+        // A disk check's reading of it (its snapshot, the Highlights read again) takes the
+        // Highlights steps over.
+        let mut new = snap;
+        fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&["0,1,1"]).as_bytes());
+        rebase_from(&mut new, &fs, &l);
+        new.keep_history_from(&s);
+        assert_eq!(new.undo(), Some(Kind::Highlights));
+        assert_eq!((new.changes(), tag_lines(&new), marked(&new)), (0, Vec::new(), vec![(3201, 3201, 0)]));
+        assert_eq!(new.redo(), Some(Kind::Highlights));
+        assert_eq!(new.changes(), 1);
+        // Read anew dropping the edits (a restore of the Highlights): their steps don't
+        // come over, the files' do.
+        crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(SwapLine::from_csv("Zz kept,Drop")));
+        let mut restored = s.snapshot();
+        let (read, files) = read_highlights(&fs, &l, &restored.source);
+        restored.reload_highlights(read, files);
+        restored.keep_history_from(&s);
+        assert_eq!((restored.changes(), restored.dirty()), (1, vec![Kind::File(FileKind::EntrySwaps)]));
+        assert_eq!(restored.undo(), Some(Kind::File(FileKind::EntrySwaps)));
+        assert_eq!(restored.undo(), None, "the Highlights step went with its edits");
     }
 }

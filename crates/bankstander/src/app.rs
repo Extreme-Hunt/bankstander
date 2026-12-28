@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use osrs_items::ItemDb;
-use osrs_sync::FileKind;
+use osrs_sync::{FileKind, Kind};
 use osrs_menus::MenuIndex;
 
 use crate::background::{panic_for_log, spawn, Repaint, PANIC_TEXT_LOGGED};
@@ -716,12 +716,14 @@ impl App {
         let moved = lines(&w.session) != before;
         match kind {
             // The ground items keep nothing of the file between frames.
-            FileKind::Preferences2 => self.bank.refresh(&w.session),
-            FileKind::EntrySwaps => {
+            Kind::File(FileKind::Preferences2) => self.bank.refresh(&w.session),
+            Kind::File(FileKind::EntrySwaps) => {
                 self.swaps_view.undone(moved);
                 self.bank.swaps_undone(moved);
             }
-            FileKind::EntrySwapsAlt => self.swaps_view.undone(moved),
+            Kind::File(FileKind::EntrySwapsAlt) => self.swaps_view.undone(moved),
+            // The Highlights screen sees a new view (`Session::highlights`).
+            Kind::Highlights => {}
         }
     }
 
@@ -906,6 +908,7 @@ impl App {
                     }
                     Area::BankTags => Screen::Bank,
                     Area::GroundItems => Screen::Ground,
+                    Area::NpcHighlights | Area::TileMarkers => Screen::Highlights,
                 }
             }
             SheetTap::Close => {}
@@ -1490,7 +1493,7 @@ impl App {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &self.ws {
                         let built = self.menus.index.is_some();
-                        self.highlights.ui(ui, &self.room, &w.highlights, built, self.menus.labels(), &mut self.map_tiles);
+                        self.highlights.ui(ui, &self.room, &w.session.highlights(), built, self.menus.labels(), &mut self.map_tiles);
                     }
                 });
             }

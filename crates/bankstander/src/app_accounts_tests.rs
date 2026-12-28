@@ -2213,7 +2213,7 @@ fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
 
 /// The open account's Highlights as read, by NPC name and marker count (`None`: unreadable).
 pub(super) fn open_highlights(h: &AppHarness) -> Option<(Vec<String>, usize)> {
-    match &*app(h).ws.as_ref().unwrap().highlights {
+    match &*app(h).ws.as_ref().unwrap().session.highlights() {
         crate::session::HighlightsRead::Read(x) => Some((x.tags.iter().map(|t| t.name.clone()).collect(), x.markers.len())),
         crate::session::HighlightsRead::Unreadable(_) => None,
     }

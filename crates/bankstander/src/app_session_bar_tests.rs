@@ -327,7 +327,7 @@ fn a_disk_check_keeps_undo() {
     wait_idle(&mut h);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "reloaded");
-    assert_eq!(s.undo(), Some(FileKind::EntrySwaps), "the edit can still be undone");
+    assert_eq!(s.undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)), "the edit can still be undone");
     assert_eq!(s.changes(), 0, "undone");
 }
 
@@ -382,6 +382,38 @@ fn return_check_edited_meanwhile_still_takes_highlights() {
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert_eq!(s.changes(), 1, "the edit stays");
     assert!(!s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "the check itself dropped");
+}
+
+/// The quiet check on coming back rebases the Highlights edits on what the game wrote,
+/// whether the session was edited meanwhile or not: the game's new tag shows beside the
+/// user's, which stays unsaved and undoable.
+#[test]
+fn return_check_rebases_highlight_edits() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-check-hl-rebase", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    assert_eq!(session_mut(&mut h).tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    let dir = game_file(&l, FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+    fs.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Zz Game||||||||||"]}"#);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    let names = |h: &AppHarness| super::accounts_tests::open_highlights(h).unwrap().0;
+    assert_eq!(names(&h), ["Zz Game", "Testwick Clerk"], "the game's, then the user's");
+    assert_eq!((session_mut(&mut h).changes(), session_mut(&mut h).dirty()), (1, vec![osrs_sync::Kind::Highlights]));
+    // Edited (a file) while the check ran: the Highlights it read are still rebased on.
+    fs.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Zz Game||||||||||","2|Zz Later||||||||||"]}"#);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| {
+        f.lines.remove(0);
+    });
+    wait_idle(&mut h);
+    assert_eq!(names(&h), ["Zz Game", "Zz Later", "Testwick Clerk"]);
+    assert_eq!(session_mut(&mut h).changes(), 2);
+    assert_eq!(session_mut(&mut h).undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)));
+    assert_eq!(session_mut(&mut h).undo(), Some(osrs_sync::Kind::Highlights));
+    assert_eq!(names(&h), ["Zz Game", "Zz Later"]);
 }
 
 /// The strip shows on every screen and in every mode of one, on the phone, in landscape
@@ -723,7 +755,7 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "restored");
     assert!(hides_unsaved_test(&h), "the untouched file's edit stays");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2]);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.original(FileKind::EntrySwaps), Some(original.as_slice()), "the restored file read again");
     // Edits in both; only the swaps ticked: asked, and Discard keeps the bank edit.
     edit(&mut h);
@@ -736,7 +768,7 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     press_last(&mut h, "Discard and restore");
     wait_idle(&mut h);
     assert!(hides_unsaved_test(&h), "the bank edit stays");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "only the swaps' edit is gone");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "only the swaps' edit is gone");
     // The draft follows at once: the discarded swaps edit is not offered after a crash.
     let file = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&app(&h).ws.as_ref().unwrap().session.source));
     let d = crate::drafts::Draft::parse(&std::fs::read(&file).expect("a draft")).unwrap();
@@ -1095,7 +1127,7 @@ fn coming_back_keeps_save_ready() {
     assert!(h.query_by_label("Checking the game's files…").is_none(), "no job strip");
     wait_idle(&mut h);
     assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "read again from the game");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::EntrySwaps], "the swaps edit is kept");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)], "the swaps edit is kept");
     assert!(h.query_by_label("Reloaded bank tags and ground items: the game changed them").is_some(), "the toast");
 }
 
@@ -1332,7 +1364,7 @@ fn focus_regain_reloads_unedited_file() {
     assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "read again from the game");
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "From the game"));
-    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "the swaps edit is kept");
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)], "the swaps edit is kept");
     let toast = h.query_by_label_contains("Reloaded ").expect("the toast");
     let text = toast.value().unwrap_or_default();
     assert!(text.starts_with("Reloaded"), "{text:?}");
@@ -1351,7 +1383,7 @@ fn focus_regain_keeps_edited_file() {
     game_writes_prefs(&fs, &l, "From the game");
     leave_and_come_back(&mut h);
     assert_eq!(open_prefs(&h), before, "not read again");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the edit stays");
     assert!(!modal_open(&h), "nothing asked yet");
     assert!(h.query_by_label_contains("Reloaded ").is_none(), "no toast");
 }
@@ -1390,7 +1422,7 @@ fn save_conflict_offers_keep_or_use_game() {
     wait_idle(&mut h);
     assert!(!modal_open(&h));
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the edit stays");
     // "Keep my changes": my tag over the game's, the game's version backed up first.
     press_button(&mut h, "Save");
     wait_idle(&mut h);
@@ -1498,7 +1530,7 @@ fn keep_mine_is_refused_when_the_game_started_meanwhile() {
     assert_eq!(app(&h).ctl.run_lines_for_test(0), ["Refused: The game is running; close it first"]);
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "nothing written");
     assert_eq!(open_prefs(&h), open, "nothing merged into the session");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the edit stays");
 }
 
 /// The game's file went away: the dialog says so, not that it goes into a backup.
@@ -1616,7 +1648,7 @@ fn save_first_then_open_asks_when_the_game_changed_the_file() {
     assert!(!modal_open(&h));
     assert_eq!(open_source(&h), SaveTarget::Game(main_id()), "still open");
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
-    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the edit stays");
     // Use the game's: nothing written, the other account opens.
     let (mut h, fs, l, theirs) = save_first_then_open_alt("bar-open-conflict-use-game");
     let backups = prefs_backups(&fs, &l).len();
@@ -1890,7 +1922,7 @@ fn undo_to_baseline_disables_save() {
     h.run_steps(2);
     assert!(button_enabled(&h, "Save"));
     assert!(h.query_by_label("• 1 change").is_some());
-    assert_eq!(session_mut(&mut h).undo(), Some(FileKind::EntrySwaps));
+    assert_eq!(session_mut(&mut h).undo(), Some(osrs_sync::Kind::File(FileKind::EntrySwaps)));
     h.run_steps(2);
     assert!(!button_enabled(&h, "Save"), "nothing to save");
     assert!(h.query_by_label_contains("• ").is_none(), "no count");
@@ -2005,7 +2037,7 @@ fn ctrl_z_and_ctrl_shift_z() {
     h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
     h.run_steps(3);
     assert_eq!(swaps(&h), after, "redone");
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(dirty(&h), [osrs_sync::Kind::File(FileKind::EntrySwaps)]);
 }
 
 #[test]

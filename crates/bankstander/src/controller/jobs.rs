@@ -321,8 +321,9 @@ pub(crate) struct Reread {
     pub(crate) ws: Option<Box<Workspace>>,
     /// Whether the run wrote any of its three files (else only its Highlights).
     pub(crate) files: bool,
-    /// Its Highlights read again, edits or not.
-    pub(crate) highlights: Arc<HighlightsRead>,
+    /// Its Highlights read again, edits or not (what they read as, and the files): its
+    /// Highlights edits are rebased on them.
+    pub(crate) highlights: (HighlightsRead, FileSet),
 }
 
 /// The open session as a copy starts, to read it again afterwards if the run
@@ -349,8 +350,8 @@ impl OpenAtStart {
         let files = written_kinds(rep, &self.source, &self.layout).iter().any(|k| k.single().is_some());
         let ws = (files && self.clean).then(|| Box::new(Workspace::load(fs, self.layout.clone(), self.source.clone())));
         let highlights = match &ws {
-            Some(w) => w.highlights.clone(),
-            None => Arc::new(read_highlights(fs, &self.layout, &self.source)),
+            Some(w) => w.session.highlights_base(),
+            None => read_highlights(fs, &self.layout, &self.source),
         };
         Some(Reread { source: self.source, revision: self.revision, ws, files, highlights })
     }
