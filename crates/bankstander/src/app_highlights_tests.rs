@@ -1210,7 +1210,7 @@ fn x_and_hold_remove_with_undo_toast() {
     assert!(!marker_at(&h, 3210, 3200, 1), "removed");
     assert_eq!(tab_label(&h, "Tile markers"), "Tile markers \u{b7} 2");
     assert!(h.query_by_role_and_label(Role::Button, "Undo Removed tile 3210, 3200").is_some(), "its Undo toast");
-    assert!(!app(&h).highlights.selected_for_test().is_some(), "the hold selected nothing");
+    assert!(app(&h).highlights.selected_for_test().is_none(), "the hold selected nothing");
 }
 
 /// The marker selected goes with Delete (desktop).
@@ -1328,7 +1328,7 @@ fn move_one_change_back_cancels_first() {
     let t = tile_off_middle(&h, OPEN_PPT, 0.0);
     assert_eq!(t, Tile { x: 3211, y: 3200 });
     tap_map(&mut h, OPEN_PPT, 0.0);
-    assert!(disabled(&h, CANCEL) == false);
+    assert!(!disabled(&h, CANCEL));
     press_button(&mut h, &move_label(t));
     h.run_steps(2);
     assert!(marker_at(&h, 3211, 3200, 1) && !marker_at(&h, 3210, 3200, 1), "moved, on its floor");
