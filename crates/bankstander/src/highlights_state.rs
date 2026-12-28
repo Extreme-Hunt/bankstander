@@ -42,15 +42,11 @@ impl LabelIndex {
         LabelIndex { labels, buckets }
     }
 
-    /// The name of the label nearest the tile at `x`, `y` within [`LABEL_RADIUS`]: one on
+    /// The label nearest the tile at `x`, `y` within [`LABEL_RADIUS`] (its name names the
+    /// tile's place): one on
     /// `plane` if any is that near, else one on any floor. Equally near, the name first
     /// in order wins.
-    pub fn nearest(&self, x: u32, y: u32, plane: u8) -> Option<&str> {
-        self.nearest_label(x, y, plane).map(|l| l.name.as_str())
-    }
-
-    /// The label [`LabelIndex::nearest`] names the tile by.
-    pub fn nearest_label(&self, x: u32, y: u32, plane: u8) -> Option<&MapLabel> {
+    pub fn nearest(&self, x: u32, y: u32, plane: u8) -> Option<&MapLabel> {
         let r = LABEL_RADIUS;
         let mut same: Option<(u64, &str, usize)> = None;
         let mut any: Option<(u64, &str, usize)> = None;
@@ -122,7 +118,7 @@ fn around(m: &TileMarker) -> PlaceKey {
 pub fn group_markers(markers: &[TileMarker], labels: Option<&LabelIndex>) -> Vec<Place> {
     let mut by_key: BTreeMap<PlaceKey, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
-        let near = labels.and_then(|l| l.nearest_label(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
+        let near = labels.and_then(|l| l.nearest(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
         let key = near.map_or_else(|| around(m), |l| PlaceKey::Label(l.name.clone(), l.x, l.y, l.plane));
         by_key.entry(key).or_default().push(i);
     }
@@ -225,45 +221,45 @@ mod tests {
     #[test]
     fn nearest_within_radius_else_none() {
         let ix = LabelIndex::new(&[label("Testville", 0, 3200, 3200, 0), label("Testmoor", 0, 3300, 3200, 1)]);
-        assert_eq!(ix.nearest(3200, 3200, 0), Some("Testville"), "on it");
-        assert_eq!(ix.nearest(3240, 3210, 0), Some("Testville"), "the nearer of two");
-        assert_eq!(ix.nearest(3260, 3200, 0), Some("Testmoor"), "a medium label names too");
+        assert_eq!(ix.nearest(3200, 3200, 0).map(|l| l.name.as_str()), Some("Testville"), "on it");
+        assert_eq!(ix.nearest(3240, 3210, 0).map(|l| l.name.as_str()), Some("Testville"), "the nearer of two");
+        assert_eq!(ix.nearest(3260, 3200, 0).map(|l| l.name.as_str()), Some("Testmoor"), "a medium label names too");
         // 48 tiles straight-line: 48 west names, 34 west and 34 south (48.08) doesn't.
-        assert_eq!(ix.nearest(3152, 3200, 0), Some("Testville"));
-        assert_eq!(ix.nearest(3151, 3200, 0), None);
-        assert_eq!(ix.nearest(3166, 3166, 0), None);
+        assert_eq!(ix.nearest(3152, 3200, 0).map(|l| l.name.as_str()), Some("Testville"));
+        assert_eq!(ix.nearest(3151, 3200, 0).map(|l| l.name.as_str()), None);
+        assert_eq!(ix.nearest(3166, 3166, 0).map(|l| l.name.as_str()), None);
         // Across a region's edge (3200 is region 50's first tile; 3190 is region 49's).
         let edge = LabelIndex::new(&[label("Testford", 0, 3191, 3263, 0)]);
-        assert_eq!(edge.nearest(3230, 3270, 0), Some("Testford"));
+        assert_eq!(edge.nearest(3230, 3270, 0).map(|l| l.name.as_str()), Some("Testford"));
         // Near the world's edge, nothing wraps.
         let corner = LabelIndex::new(&[label("Testcorner", 0, 0, 0, 0)]);
-        assert_eq!(corner.nearest(10, 10, 0), Some("Testcorner"));
-        assert_eq!(LabelIndex::new(&[]).nearest(3200, 3200, 0), None);
-        assert_eq!(LabelIndex::new(&[label(" ", 0, 3200, 3200, 0)]).nearest(3200, 3200, 0), None, "a blank name names nothing");
+        assert_eq!(corner.nearest(10, 10, 0).map(|l| l.name.as_str()), Some("Testcorner"));
+        assert_eq!(LabelIndex::new(&[]).nearest(3200, 3200, 0).map(|l| l.name.as_str()), None);
+        assert_eq!(LabelIndex::new(&[label(" ", 0, 3200, 3200, 0)]).nearest(3200, 3200, 0).map(|l| l.name.as_str()), None, "a blank name names nothing");
     }
 
     #[test]
     fn nearest_prefers_same_floor() {
         let ix = LabelIndex::new(&[label("Testville", 0, 3200, 3200, 0), label("Testville Tower", 1, 3230, 3200, 0)]);
-        assert_eq!(ix.nearest(3201, 3200, 1), Some("Testville Tower"), "upstairs, the farther label upstairs");
-        assert_eq!(ix.nearest(3229, 3200, 0), Some("Testville"), "downstairs, the label downstairs");
+        assert_eq!(ix.nearest(3201, 3200, 1).map(|l| l.name.as_str()), Some("Testville Tower"), "upstairs, the farther label upstairs");
+        assert_eq!(ix.nearest(3229, 3200, 0).map(|l| l.name.as_str()), Some("Testville"), "downstairs, the label downstairs");
         // No label on the marker's floor near: the nearest on any floor.
-        assert_eq!(ix.nearest(3195, 3200, 2), Some("Testville"));
-        assert_eq!(ix.nearest(3240, 3200, 3), Some("Testville Tower"));
+        assert_eq!(ix.nearest(3195, 3200, 2).map(|l| l.name.as_str()), Some("Testville"));
+        assert_eq!(ix.nearest(3240, 3200, 3).map(|l| l.name.as_str()), Some("Testville Tower"));
     }
 
     #[test]
     fn large_labels_never_names() {
         let ix = LabelIndex::new(&[label("Kingdom of Testia", 0, 3200, 3200, LABEL_LARGE), label("Testville", 0, 3240, 3200, 0)]);
-        assert_eq!(ix.nearest(3200, 3200, 0), Some("Testville"), "the large label on the tile is passed over");
-        assert_eq!(ix.nearest(3160, 3200, 0), None, "and never names, even alone");
+        assert_eq!(ix.nearest(3200, 3200, 0).map(|l| l.name.as_str()), Some("Testville"), "the large label on the tile is passed over");
+        assert_eq!(ix.nearest(3160, 3200, 0).map(|l| l.name.as_str()), None, "and never names, even alone");
     }
 
     #[test]
     fn nearest_tie_breaks_by_name() {
         // Equally near (10 tiles), in either order given: the name first in order.
         for labels in [[label("Testwick", 0, 3210, 3200, 0), label("Testbury", 0, 3190, 3200, 0)], [label("Testbury", 0, 3200, 3190, 0), label("Testwick", 0, 3200, 3210, 0)]] {
-            assert_eq!(LabelIndex::new(&labels).nearest(3200, 3200, 0), Some("Testbury"));
+            assert_eq!(LabelIndex::new(&labels).nearest(3200, 3200, 0).map(|l| l.name.as_str()), Some("Testbury"));
         }
     }
 
