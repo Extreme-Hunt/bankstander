@@ -2,7 +2,7 @@ use crate::accounts::{discover, with_name_of};
 use crate::backup::Origin;
 use crate::versions::{same_version, version_of, Unusable, VersionRule, Versions};
 use crate::fs::{FileInfo, Fs};
-use crate::kind::{Kind, RelName};
+use crate::kind::RelName;
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::synced::{content_hash, Conflict, Found, Side, Unchecked};
 use chrono::{DateTime, Utc};
@@ -489,18 +489,11 @@ impl<'a> CopyEdits<'a> {
         if let Some(t) = self.taken {
             return t;
         }
-        let mut files: Vec<(FileKind, Vec<u8>)> = Vec::new();
+        let mut files: Vec<(RelName, Vec<u8>)> = Vec::new();
         let mut ok = true;
         for (name, copy) in &self.copies {
             match self.edited(fs, name, copy) {
-                // Until backup sets hold named files, every copy is one of a game file's.
-                Ok(Some(d)) => match Kind::owning(name).and_then(|k| k.single()) {
-                    Some(kind) => files.push((kind, d)),
-                    None => {
-                        rep.fail(format!("Could not back up {}, so no edited copy was overwritten: not a game file", shown(copy)));
-                        ok = false;
-                    }
-                },
+                Ok(Some(d)) => files.push((name.clone(), d)),
                 Ok(None) => {}
                 Err(e) => {
                     rep.fail(format!("Could not back up {}, so no edited copy was overwritten: {}", shown(copy), why(&e)));
@@ -509,7 +502,7 @@ impl<'a> CopyEdits<'a> {
             }
         }
         if ok {
-            let set: Vec<(FileKind, &[u8])> = files.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+            let set: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
             match crate::backup::back_up(fs, self.dir, &set, now, &self.origin) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, base)),
                 Err(e) => {
@@ -1083,7 +1076,7 @@ fn save_files(
                 over.extend(disk.map(|d| (*kind, d)));
                 writes.push((data, dst, name));
             }
-            let set: Vec<(FileKind, &[u8])> = over.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+            let set: Vec<(RelName, &[u8])> = over.iter().map(|(k, d)| (RelName::of(*k), d.as_slice())).collect();
             match crate::backup::back_up(fs, backup_dir, &set, now, &Origin::Save) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
                 Err(e) => {
@@ -2753,8 +2746,8 @@ pub(crate) mod tests {
         let sets = crate::backup::list_backups(&fs, &l, &b());
         let shape: Vec<(u32, usize)> = sets.iter().map(|s| (s.round, s.files.len())).collect();
         assert_eq!(shape, [(2, 3), (1, 3)]);
-        assert_eq!(fs.get(&norm(&sets[1].files[0].1)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "the game's");
-        assert_eq!(fs.get(&norm(&sets[0].files[0].1)).unwrap(), bytes("next", &b(), FileKind::EntrySwaps), "the copy's");
+        assert_eq!(fs.get(&norm(&sets[1].files[0].path)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "the game's");
+        assert_eq!(fs.get(&norm(&sets[0].files[0].path)).unwrap(), bytes("next", &b(), FileKind::EntrySwaps), "the copy's");
     }
 
     /// `n` old backups of `a`'s entryswaps.dat, one a day from 1 November 2026 (10:00).
@@ -2806,7 +2799,7 @@ pub(crate) mod tests {
         let made = format!("{}2026-12-03_10-00-00Z/entryswaps.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&old[2..], std::slice::from_ref(&made)].concat(), "the 2 oldest went");
         assert_eq!(swaps_backups(&fs, &b()).len(), 5);
-        let at = |p: &String| crate::backup::parse_backup_path(Path::new(p)).unwrap().1;
+        let at = |p: &String| crate::backup::parse_backup_path(Path::new(p)).unwrap().2;
         let got = pruned(&rep);
         assert!(got.contains(&(a(), 2, at(&old[0]), at(&old[1]))), "{got:#?}");
         assert!(got.contains(&(b(), 3, at(&b_old[0]), at(&b_old[2]))), "{got:#?}");
@@ -2896,7 +2889,7 @@ pub(crate) mod tests {
         fs.put(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&a())), &bytes("game", &a(), FileKind::EntrySwaps));
         assert_eq!(push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap().failures, 0);
         let sets = crate::backup::list_backups(&fs, &l, &a());
-        let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();
+        let kinds: Vec<FileKind> = sets[0].files.iter().filter_map(|f| f.kind.single()).collect();
         assert_eq!(kinds, FileKind::ALL, "the push's set");
         let rep = crate::restore_to_game(&fs, &l, &a(), &sets[0], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2914,7 +2907,7 @@ pub(crate) mod tests {
         let old = old_backups(&fs, &a(), 6);
         keep_last(&fs, &l, 5);
         let oldest = crate::backup::list_backups(&fs, &l, &a()).pop().unwrap();
-        assert_eq!(norm(&oldest.files[0].1), old[0]);
+        assert_eq!(norm(&oldest.files[0].path), old[0]);
         let rep = crate::restore_to_game(&fs, &l, &a(), &oldest, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(fs.get(&old[0]).is_some(), "its own set stays");
@@ -3567,7 +3560,7 @@ pub(crate) mod tests {
     fn sets_of(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<Vec<(FileKind, Vec<u8>)>> {
         crate::backup::list_backups(fs, l, a)
             .into_iter()
-            .map(|s| s.files.iter().map(|(k, p, _)| (*k, fs.get(&norm(p)).unwrap())).collect())
+            .map(|s| s.files.iter().map(|f| (f.kind.single().unwrap(), fs.get(&norm(&f.path)).unwrap())).collect())
             .collect()
     }
 
@@ -3606,7 +3599,7 @@ pub(crate) mod tests {
         let before = game_now(&fs, &l, &a());
         crate::restore::tests::put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
         let mut set = crate::restore::tests::set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
-        set.files.retain(|f| f.0 == FileKind::EntrySwaps);
+        set.files.retain(|f| f.kind == FileKind::EntrySwaps.into());
         let rep = crate::restore::restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));

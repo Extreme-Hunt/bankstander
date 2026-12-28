@@ -7,9 +7,9 @@ use crate::report::{shown, why, End, Refused, Report};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
-/// Checks that `set` is a set of `a`'s own backups: each file in a set's folder directly
-/// in `osrs_backups/<key>/` (see `backup::parse_backup_folder`), named as the game file
-/// of its kind, one per kind, at least one. The files may be of different sets: a save's
+/// Checks that `set` is a set of `a`'s own backups: each file at its name in a set's
+/// folder directly in `osrs_backups/<key>/` (see `backup::parse_backup_path`), a file of
+/// its kind, each name once, at least one. The files may be of different sets: a save's
 /// restore point mixes the backups it made with one already there (older) for a file
 /// whose bytes it held.
 fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
@@ -17,16 +17,21 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
     if set.files.is_empty() {
         return Err(Refused::BadPath(dir));
     }
-    for (i, (kind, path, _)) in set.files.iter().enumerate() {
-        let parsed = crate::backup::parse_backup_path(path);
-        let ok = path.parent().and_then(Path::parent) == Some(dir.as_path())
-            && parsed.is_some_and(|(k, _, _)| k == *kind)
-            && !set.files[..i].iter().any(|f| f.0 == *kind);
+    for (i, f) in set.files.iter().enumerate() {
+        let folder = crate::backup::set_folder_of(&f.path, &f.name);
+        let ok = folder.as_deref().and_then(Path::parent) == Some(dir.as_path())
+            && crate::backup::parse_backup_path(&f.path).is_some_and(|(k, n, _, _)| k == f.kind && n == f.name)
+            && !set.files[..i].iter().any(|g| g.name == f.name);
         if !ok {
-            return Err(Refused::BadPath(path.clone()));
+            return Err(Refused::BadPath(f.path.clone()));
         }
     }
     Ok(())
+}
+
+/// The game files of `set` whose kind is in `only` (each with where its backup is).
+fn game_files<'a>(set: &'a BackupSet, only: &'a [FileKind]) -> impl Iterator<Item = (FileKind, &'a PathBuf)> + 'a {
+    set.files.iter().filter_map(move |f| f.kind.single().filter(|k| only.contains(k)).map(|k| (k, &f.path)))
 }
 
 /// Restores `set`, backups of `a`'s game files, into `a`'s game folder: the set's bytes
@@ -47,7 +52,7 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// file). Backup retention prunes afterwards, keeping the set it restored from however
 /// old.
 pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
-    let all: Vec<FileKind> = set.files.iter().map(|f| f.0).collect();
+    let all: Vec<FileKind> = set.files.iter().filter_map(|f| f.kind.single()).collect();
     restore_kinds_to_game(fs, l, a, set, &all, now, ok)
 }
 
@@ -62,23 +67,23 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
         return Ok(rep);
     }
     check_set(l, a, set)?;
-    if !set.files.iter().any(|f| only.contains(&f.0)) {
+    if game_files(set, only).next().is_none() {
         return Err(Refused::CheckFailed("No file of the backup set was chosen; nothing restored".into()));
     }
     let mut read = Vec::new();
-    for (kind, src, _) in set.files.iter().filter(|f| only.contains(&f.0)) {
+    for (kind, src) in game_files(set, only) {
         match fs.read(src) {
-            Ok(d) => match looks_damaged_at_rest(*kind, &d) {
+            Ok(d) => match looks_damaged_at_rest(kind, &d) {
                 Some(how) => {
                     rep.fail(format!("{} looks damaged ({how}); nothing restored", shown(src)));
                     return Ok(rep);
                 }
-                None => match ok.check(*kind, &d) {
+                None => match ok.check(kind, &d) {
                     Err(u) => {
                         rep.fail(format!("{} {}; nothing restored", shown(src), unusable_text(&u)));
                         return Ok(rep);
                     }
-                    Ok(()) => read.push((*kind, src, d)),
+                    Ok(()) => read.push((kind, src, d)),
                 },
             },
             Err(e) => {
@@ -103,7 +108,7 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
     }
     let files: Vec<GameFile> = read.iter().map(|(k, src, d)| (*k, End::File(src.to_path_buf()), d.as_slice())).collect();
     write_to_game(fs, l, a, &files, now, crate::versions::VersionRule::MayChange, &crate::backup::Origin::Restore(set.at), &mut rep)?;
-    let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
+    let source: Vec<PathBuf> = set.files.iter().map(|f| f.path.clone()).collect();
     crate::retention::after_keeping(fs, l, &mut rep, &source);
     Ok(rep)
 }
@@ -172,7 +177,7 @@ pub(crate) mod tests {
         let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = game(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
-        let p = shown(&set.files.iter().find(|f| f.0 == k).unwrap().1);
+        let p = shown(&set.files.iter().find(|f| f.kind == k.into()).unwrap().path);
         assert_eq!(fail_texts(&rep), [format!("{p} is version 6, not accepted for editing yet; nothing restored")]);
         assert_eq!(game(&fs), before, "nothing restored");
         // Accepted: restored over the game's version 5.
@@ -243,10 +248,10 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&format!("{dir}2026-12-03_10-00-00Z/entryswaps.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
         assert!(fs.get(&format!("{dir}2026-12-03_10-00-00Z_2/entryswaps.dat")).is_none(), "no backup of the copy");
         // The report names the backup as the source of each game file.
-        let from_set = |x: &ReportLine| matches!(&x.subject, Some(Subject::Copied { from: End::File(p), to: End::Game { .. } }) if set.files.iter().any(|f| f.1 == *p));
+        let from_set = |x: &ReportLine| matches!(&x.subject, Some(Subject::Copied { from: End::File(p), to: End::Game { .. } }) if set.files.iter().any(|f| f.path == *p));
         assert_eq!(rep.lines.iter().filter(|x| from_set(x)).count(), 2, "{:#?}", rep.lines);
         // The set it restored from is kept.
-        for (_, p, _) in &set.files {
+        for p in set.files.iter().map(|f| &f.path) {
             assert!(fs.get(&p.to_string_lossy().replace('\\', "/")).is_some());
         }
     }
@@ -312,6 +317,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// The set check goes by name: files from two sets of different names pass (a save's
+    /// restore point), one name twice (from two sets) is refused, and so is a file whose
+    /// path isn't its name in a set's folder of the account's own.
+    #[test]
+    fn the_set_check_goes_by_name() {
+        let (fs, l) = seeded();
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "one");
+        put_set(&fs, &a(), "2026-12-02_12-00-00Z", "two");
+        let (old, new) = (set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z"), set_at(&fs, &l, &a(), "2026-12-02_12-00-00Z"));
+        let mut mixed = new.clone();
+        mixed.files[1] = old.files[1].clone();
+        assert_eq!(check_set(&l, &a(), &mixed), Ok(()));
+        let mut twice = new.clone();
+        twice.files[1] = old.files[0].clone();
+        assert_eq!(check_set(&l, &a(), &twice), Err(Refused::BadPath(old.files[0].path.clone())));
+        let mut renamed = new.clone();
+        renamed.files[0].name = crate::kind::RelName::of(FileKind::EntrySwapsAlt);
+        assert_eq!(check_set(&l, &a(), &renamed), Err(Refused::BadPath(new.files[0].path.clone())), "a name its path doesn't end in");
+        let mut nested = new.clone();
+        nested.files[0].path = l.backup_dir_for(&a()).join("2026-12-02_12-00-00Z").join("sub").join("entryswaps.dat");
+        assert_eq!(check_set(&l, &a(), &nested), Err(Refused::BadPath(nested.files[0].path.clone())), "one folder too deep");
+    }
+
     #[test]
     fn restore_refuses_files_from_elsewhere() {
         let (fs, l) = seeded();
@@ -321,7 +349,7 @@ pub(crate) mod tests {
         let before = snapshot(&fs);
         let with = |p: PathBuf| {
             let mut s = good.clone();
-            s.files[0].1 = p;
+            s.files[0].path = p;
             s
         };
         let other = l.backup_dir_for(&c()).join("2026-12-01_12-00-00Z/entryswaps.dat");
@@ -398,8 +426,8 @@ pub(crate) mod tests {
         put_set(&fs, &a(), "2026-12-02_12-00-00Z", "newer");
         let mut set = set_at(&fs, &l, &a(), "2026-12-02_12-00-00Z");
         let older = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
-        let prefs = set.files.iter().position(|f| f.0 == FileKind::Preferences2).unwrap();
-        set.files[prefs] = older.files.iter().find(|f| f.0 == FileKind::Preferences2).unwrap().clone();
+        let prefs = set.files.iter().position(|f| f.kind == FileKind::Preferences2.into()).unwrap();
+        set.files[prefs] = older.files.iter().find(|f| f.kind == FileKind::Preferences2.into()).unwrap().clone();
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("newer", &a(), FileKind::EntrySwaps));

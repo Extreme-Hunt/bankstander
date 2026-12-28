@@ -46,7 +46,7 @@ pub(crate) fn running_text(title: &str) -> String {
 pub(super) fn backed_up_text(rep: &Report) -> String {
     let made = rep.lines.iter().filter(|l| matches!(l.subject, Some(Subject::Backup(_)))).count();
     let there = rep.lines.iter().find_map(|l| match &l.subject {
-        Some(Subject::BackupThere(p)) => osrs_sync::parse_backup_path(p).map(|b| b.1),
+        Some(Subject::BackupThere(p)) => osrs_sync::parse_backup_path(p).map(|b| b.2),
         _ => None,
     });
     let text = match there {

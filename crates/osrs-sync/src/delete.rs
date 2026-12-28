@@ -90,12 +90,22 @@ impl BackupsToDelete {
 }
 
 /// What a delete of the backups folder `dir` would remove and keep (see
-/// [`BackupsToDelete`]): one listing of it and its folders, strict (an entry that can't
-/// be checked fails it).
+/// [`BackupsToDelete`]): one listing of it and its folders (and the folders of
+/// folder-shaped kinds in them, `Fs::list_set_tree`), strict (an entry that can't be
+/// checked fails it).
 pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDelete> {
+    backups_to_delete_in(fs, &crate::backup::catalog(), dir)
+}
+
+/// [`backups_to_delete`], of the kinds `cat`. A kind's subfolder in the app's own folder
+/// goes (before that folder) once its files do: all of them in a temporary folder, the
+/// kinds' files in a set's, where another file keeps it (and the set's folder, counted as
+/// kept).
+fn backups_to_delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, dir: &Path) -> std::io::Result<BackupsToDelete> {
+    use crate::backup::{set_file, tree_path};
     let mut out = BackupsToDelete::default();
-    for (e, kids) in fs.list_entries_deep(dir)? {
-        if !crate::backup::own_folder(&e, &kids) {
+    for (e, kids) in fs.list_set_tree(dir, &crate::backup::subfolders(cat))? {
+        if !crate::backup::own_folder(cat, &e, &kids) {
             match e.kind {
                 EntryKind::Dir => out.kept_folders += 1,
                 _ => out.kept_files += 1,
@@ -103,8 +113,12 @@ pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDe
             continue;
         }
         let folder = dir.join(&e.name);
+        let (subs, files): (Vec<_>, Vec<_>) = kids.iter().partition(|k| k.kind == EntryKind::Dir);
+        // Each subfolder's own entries (`<sub>/<name>`).
+        let in_sub = |s: &str| files.iter().filter(move |k| k.name.split_once('/').is_some_and(|(d, _)| d == s)).collect::<Vec<_>>();
         if crate::backup::is_temp(&e) {
-            out.files.extend(kids.iter().map(|k| folder.join(&k.name)));
+            out.files.extend(files.iter().map(|k| tree_path(&folder, &k.name)));
+            out.folders.extend(subs.iter().map(|s| folder.join(&s.name)));
             out.folders.push(folder);
             continue;
         }
@@ -113,8 +127,10 @@ pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDe
         if let Some((at, _)) = crate::backup::parse_backup_folder(&e.name) {
             out.sets.push(at);
         }
-        out.files.extend(kids.iter().filter(|k| crate::backup::set_file(&k.name)).map(|k| folder.join(&k.name)));
-        if kids.iter().all(|k| crate::backup::set_file(&k.name)) {
+        out.files.extend(files.iter().filter(|k| set_file(cat, &k.name)).map(|k| tree_path(&folder, &k.name)));
+        let emptied: Vec<&str> = subs.iter().map(|s| s.name.as_str()).filter(|s| in_sub(s).iter().all(|k| set_file(cat, &k.name))).collect();
+        out.folders.extend(emptied.iter().map(|s| folder.join(s)));
+        if files.iter().all(|k| set_file(cat, &k.name)) && emptied.len() == subs.len() {
             out.folders.push(folder);
         } else {
             out.kept_folders += 1;
@@ -826,6 +842,58 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(!rep.lines[0].text.contains("kept"), "{:#?}", rep.lines);
         assert!(under(&fs, &bk).is_empty() && !fs.is_dir(Path::new(&bk)).unwrap(), "osrs_backups/<key>/ is gone");
+    }
+
+    /// With a folder-shaped kind, Delete… takes a set's files in that kind's folder too,
+    /// then that folder before the set's; another file in it (or a folder in it, or a folder
+    /// of another name in the set) keeps the set's folder, counted as kept. A leftover
+    /// temporary folder goes whole, its kind's folder too.
+    #[test]
+    fn delete_takes_a_kinds_folder_in_a_set() {
+        fn json(n: &str) -> bool {
+            n.ends_with(".json")
+        }
+        let cat = vec![(FileKind::EntrySwaps.into(), crate::kind::Shape::One("entryswaps.dat")), (FileKind::Preferences2.into(), crate::kind::Shape::Folder { dir: "Tst", accepts: json })];
+        let fs = MemFs::new();
+        let bk = "/bk";
+        for f in [
+            "2026-12-01_10-00-00Z/entryswaps.dat",
+            "2026-12-01_10-00-00Z/Tst/a.json",
+            "2026-12-01_10-00-00Z/.complete",
+            "2026-12-02_10-00-00Z/Tst/a.json",
+            "2026-12-02_10-00-00Z/Tst/notes.txt",
+            "2026-12-03_10-00-00Z/Tst/a.json",
+            "2026-12-03_10-00-00Z/Tst/deeper/x.json",
+            "2026-12-04_10-00-00Z/Tst/a.json",
+            "2026-12-04_10-00-00Z/mine/x.txt",
+            ".2026-12-05_10-00-00Z.osrs-tmp/Tst/a.json",
+            ".2026-12-05_10-00-00Z.osrs-tmp/Tst/b.json.osrs-tmp.1",
+        ] {
+            fs.put(&format!("{bk}/{f}"), b"x");
+        }
+        let plan = backups_to_delete_in(&fs, &cat, Path::new(bk)).unwrap();
+        let t = |n: &str| crate::backup::parse_backup_folder(n).unwrap().0;
+        assert_eq!(plan.sets, vec![t("2026-12-01_10-00-00Z"), t("2026-12-02_10-00-00Z")]);
+        assert_eq!((plan.kept_files, plan.kept_folders), (0, 3), "{plan:?}");
+        let shown = |v: &[PathBuf]| v.iter().map(|p| norm(p)).collect::<Vec<_>>();
+        let mut files = shown(&plan.files);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "/bk/.2026-12-05_10-00-00Z.osrs-tmp/Tst/a.json",
+                "/bk/.2026-12-05_10-00-00Z.osrs-tmp/Tst/b.json.osrs-tmp.1",
+                "/bk/2026-12-01_10-00-00Z/.complete",
+                "/bk/2026-12-01_10-00-00Z/Tst/a.json",
+                "/bk/2026-12-01_10-00-00Z/entryswaps.dat",
+                "/bk/2026-12-02_10-00-00Z/Tst/a.json",
+            ]
+        );
+        // Each kind's folder just before its own folder.
+        assert_eq!(shown(&plan.folders), ["/bk/.2026-12-05_10-00-00Z.osrs-tmp/Tst", "/bk/.2026-12-05_10-00-00Z.osrs-tmp", "/bk/2026-12-01_10-00-00Z/Tst", "/bk/2026-12-01_10-00-00Z"]);
+        // The app's own kinds have no folder: a set holding one is not the app's, as ever.
+        let own = backups_to_delete(&fs, Path::new(bk)).unwrap();
+        assert_eq!((own.sets.len(), own.kept_files, own.kept_folders), (0, 0, 5), "{own:?}");
     }
 
     #[test]

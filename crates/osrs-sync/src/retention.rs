@@ -5,8 +5,9 @@
 //! one-file backups never push out the last backup of another file. The choice is the `keep_backups` line of the settings file in the sync folder
 //! (`settings`), so the phone and the PC share it.
 //!
-//! Pruning deletes only the game files of a set's folder (`backup::parse_backup_path`)
-//! directly in an account's `osrs_backups/<key>/` folder, then that folder once it is
+//! Pruning deletes only the files of a set's folder (`backup::parse_backup_path`: a
+//! kind's, in a kind's subfolder for a folder-shaped one) directly in an account's
+//! `osrs_backups/<key>/` folder, then those subfolders and that folder once they are
 //! empty: never another name, a temporary folder, the old flat files, or anything
 //! elsewhere. A set holding a backup the running
 //! operation made or named is never deleted, and when such a set is not among the newest
@@ -20,7 +21,8 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::fs::{Entry, EntryKind, Fs};
-use crate::layout::{AccountId, FileKind, Layout};
+use crate::kind::{Kind, RelName};
+use crate::layout::{AccountId, Layout};
 use crate::report::{log_safe, why, Refused, Report, ReportLine, Subject};
 use crate::settings;
 
@@ -115,12 +117,13 @@ pub(crate) fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
     settings::update(fs, l, |d| d.set(KEY, &[keep.text()])).map(|_| ())
 }
 
-/// One backup file: whose, of which file, when (and its `_N` round), where, and the
-/// names of its set's origin markers (which go with the set).
+/// One backup file: whose, of which kind and its name in the set, when (and its `_N`
+/// round), where, and the names of its set's origin markers (which go with the set).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backup {
     pub account: AccountId,
-    pub kind: FileKind,
+    pub kind: Kind,
+    pub name: RelName,
     pub at: DateTime<Utc>,
     pub round: u32,
     pub path: PathBuf,
@@ -133,20 +136,20 @@ pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backu
     let mut out = Vec::new();
     for a in accounts {
         for set in crate::backup::list_backups(fs, l, a) {
-            for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, markers: set.markers.clone() });
+            for f in set.files {
+                out.push(Backup { account: a.clone(), kind: f.kind, name: f.name, at: set.at, round: set.round, path: f.path, markers: set.markers.clone() });
             }
         }
     }
     out
 }
 
-fn kind_order(k: FileKind) -> usize {
-    FileKind::ALL.iter().position(|x| *x == k).unwrap_or(usize::MAX)
+fn kind_order(k: Kind) -> usize {
+    k.order()
 }
 
 /// One account's backups in sets: by instant and round, oldest first, each set's files
-/// in `FileKind::ALL` order (then path), without repeats.
+/// in kind order (then path), without repeats.
 type Sets<'a> = BTreeMap<(DateTime<Utc>, u32), Vec<&'a Backup>>;
 
 /// `backups` by account key, each account's in sets (see [`Sets`]).
@@ -170,7 +173,7 @@ fn sets_by_account(backups: &[Backup]) -> BTreeMap<String, Sets<'_>> {
 /// named), or it is the newest set holding a file kind (preferences2, entryswaps, …): that
 /// set stays whole. So a run of one-file backups (a copy edit's) never removes the last
 /// backup of another file (I-1). Forever deletes none. The result is by account key, then
-/// set, newest first, each set's files in `FileKind::ALL` order.
+/// set, newest first, each set's files in kind order.
 pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
     let Keep::Last(n) = keep else { return Vec::new() };
     // Never below the minimum, whatever the caller built.
@@ -191,17 +194,22 @@ pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>
     doomed
 }
 
-/// Whether `b` may be deleted: a file in a set's folder directly in its account's
-/// `osrs_backups/<key>/`, in a known sync folder, whose path parses as exactly this
-/// backup.
-fn deletable(l: &Layout, b: &Backup) -> bool {
+/// Whether `b` may be deleted: a file at its name in a set's folder directly in its
+/// account's `osrs_backups/<key>/`, in a known sync folder, whose path parses as exactly
+/// this backup (a file of one of `cat`'s kinds).
+fn deletable(cat: &crate::backup::Catalog, l: &Layout, b: &Backup) -> bool {
     if !l.has_sync_dir() {
         return false;
     }
     let dir = l.backup_dir_for(&b.account);
-    b.path.parent().and_then(Path::parent) == Some(dir.as_path())
+    set_folder(b).as_deref().and_then(Path::parent) == Some(dir.as_path())
         && dir.parent() == Some(l.backups_root().as_path())
-        && crate::backup::parse_backup_path(&b.path) == Some((b.kind, b.at, b.round))
+        && crate::backup::parse_backup_path_in(cat, &b.path) == Some((b.kind, b.name.clone(), b.at, b.round))
+}
+
+/// The folder of `b`'s set (see `backup::set_folder_of`).
+fn set_folder(b: &Backup) -> Option<PathBuf> {
+    crate::backup::set_folder_of(&b.path, &b.name)
 }
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
@@ -213,12 +221,17 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 /// is still there), and a failed line per file or folder that could not be (counted in
 /// `prune_failures` too, so that it never makes the operation before the prune fail).
 pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
+    delete_in(fs, &crate::backup::catalog(), l, doomed, rep)
+}
+
+/// [`delete`], of the kinds `cat`.
+fn delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, doomed: &[Backup], rep: &mut Report) {
     // Per account and set: how many of its files are doomed, and how many went.
     let mut sets: BTreeMap<(AccountId, DateTime<Utc>, u32), (usize, usize)> = BTreeMap::new();
     let mut go: Vec<&Backup> = Vec::new();
     for b in doomed {
         sets.entry((b.account.clone(), b.at, b.round)).or_default().0 += 1;
-        if deletable(l, b) {
+        if deletable(cat, l, b) {
             go.push(b);
         } else {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
@@ -230,7 +243,7 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
     // neither), so its folder can go: what becomes of a mark is not said.
     let mut paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
     let mut marks: Vec<PathBuf> =
-        go.iter().filter_map(|b| b.path.parent().map(|d| std::iter::once(crate::fs::SET_COMPLETE).chain(b.markers.iter().map(String::as_str)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
+        go.iter().filter_map(|b| set_folder(b).map(|d| std::iter::once(crate::fs::SET_COMPLETE).chain(b.markers.iter().map(String::as_str)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
     marks.sort();
     marks.dedup();
     paths.extend(marks);
@@ -240,9 +253,24 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
             Err(e) => rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e))),
         }
     }
-    // The folders of the sets whose files all went, in one batch too.
+    // The folders of the sets whose files all went, in one batch too; a folder-shaped
+    // kind's subfolders in a batch before, and a set whose subfolder stays (another file
+    // in it) keeps its folder, unasked.
     let whole = |b: &&Backup| sets.get(&(b.account.clone(), b.at, b.round)).is_some_and(|(d, w)| *w > 0 && w == d);
-    let mut folders: Vec<PathBuf> = doomed.iter().filter(whole).filter(|b| deletable(l, b)).filter_map(|b| b.path.parent().map(Path::to_path_buf)).collect();
+    let gone_whole: Vec<&Backup> = doomed.iter().filter(whole).filter(|b| deletable(cat, l, b)).collect();
+    let mut subs: Vec<PathBuf> = gone_whole.iter().filter(|b| b.name.as_str().contains('/')).filter_map(|b| b.path.parent().map(Path::to_path_buf)).collect();
+    subs.sort();
+    subs.dedup();
+    let mut stays: Vec<PathBuf> = Vec::new();
+    if !subs.is_empty() {
+        for (dir, r) in subs.iter().zip(fs.remove_empty_dirs(&subs)) {
+            if let Err(e) = r {
+                rep.fail_prune(format!("Could not delete the old backup folder {}: {}", dir.display(), why(&e)));
+                stays.extend(dir.parent().map(Path::to_path_buf));
+            }
+        }
+    }
+    let mut folders: Vec<PathBuf> = gone_whole.iter().filter_map(|b| set_folder(b)).filter(|f| !stays.contains(f)).collect();
     folders.sort();
     folders.dedup();
     for (dir, r) in folders.iter().zip(fs.remove_empty_dirs(&folders)) {
@@ -381,9 +409,10 @@ fn entries_strict(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<Entry>> {
     }
 }
 
-/// [`entries_strict`] of both levels ([`Fs::list_entries_deep`]).
+/// [`entries_strict`] of an account's backups folder as a set tree
+/// ([`Fs::list_set_tree`], of every kind).
 fn entries_deep_strict(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
-    match fs.list_entries_deep(dir) {
+    match fs.list_set_tree(dir, &crate::backup::subfolders(&crate::backup::catalog())) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         r => r,
     }
@@ -418,8 +447,8 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
     for a in accounts {
         let dir = l.backup_dir_for(&a);
         for set in crate::backup::grouped(&dir, entries_deep_strict(fs, &dir).map_err(unreadable)?) {
-            for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, markers: set.markers.clone() });
+            for f in set.files {
+                out.push(Backup { account: a.clone(), kind: f.kind, name: f.name, at: set.at, round: set.round, path: f.path, markers: set.markers.clone() });
             }
         }
     }
@@ -492,6 +521,7 @@ mod tests {
     use super::*;
     use crate::accounts::tests::{a, b, c, layout, norm};
     use crate::fs::MemFs;
+    use crate::layout::FileKind;
     use chrono::NaiveDate;
 
     fn at(day: u32, h: u32) -> DateTime<Utc> {
@@ -506,7 +536,7 @@ mod tests {
 
     fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: DateTime<Utc>, round: u32) -> Backup {
         let (folder, file) = name(kind, t, round).split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
-        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file), markers: Vec::new() }
+        Backup { account: acct.clone(), kind: kind.into(), name: RelName::of(kind), at: t, round, path: l.backup_dir_for(acct).join(folder).join(file), markers: Vec::new() }
     }
 
     /// `n` backups of `kind` for `acct`, one a day from 1 November, put in `fs`.
@@ -518,6 +548,84 @@ mod tests {
                 b
             })
             .collect()
+    }
+
+    fn json(n: &str) -> bool {
+        n.ends_with(".json")
+    }
+
+    /// A made-up catalog: entryswaps.dat, and a folder-shaped kind `Tst/*.json` (labelled
+    /// as preferences2's kind).
+    fn tst_catalog() -> Vec<(Kind, crate::kind::Shape)> {
+        vec![(FileKind::EntrySwaps.into(), crate::kind::Shape::One("entryswaps.dat")), (FileKind::Preferences2.into(), crate::kind::Shape::Folder { dir: "Tst", accepts: json })]
+    }
+
+    /// The backup of `name` (of `kind`) in `acct`'s set made at `t`.
+    fn named(l: &Layout, acct: &AccountId, kind: Kind, name: &str, t: DateTime<Utc>) -> Backup {
+        let name = RelName::new(name).unwrap();
+        let folder = l.backup_dir_for(acct).join(t.format("%Y-%m-%d_%H-%M-%SZ").to_string());
+        Backup { account: acct.clone(), kind, path: name.path_in(&folder), name, at: t, round: 1, markers: Vec::new() }
+    }
+
+    /// The newest set holding a kind stays, however many files of that kind it holds; an
+    /// older set of that kind goes whole even with a name no newer set holds.
+    #[test]
+    fn the_newest_set_of_each_kind_stays_with_many_files_a_kind() {
+        let l = layout();
+        let [es, tst] = [tst_catalog()[0].0, tst_catalog()[1].0];
+        // Day 1: two files of the folder kind; day 2: one of it and entryswaps; days 3-8:
+        // entryswaps.
+        let mut all = vec![
+            named(&l, &a(), tst, "Tst/a.json", at(1, 10)),
+            named(&l, &a(), tst, "Tst/b.json", at(1, 10)),
+            named(&l, &a(), es, "entryswaps.dat", at(2, 10)),
+            named(&l, &a(), tst, "Tst/a.json", at(2, 10)),
+        ];
+        for d in 3..=8 {
+            all.push(named(&l, &a(), es, "entryswaps.dat", at(d, 10)));
+        }
+        let doomed = plan(&all, Keep::Last(5), &BTreeSet::new());
+        let gone: Vec<(u32, String)> = doomed.iter().map(|b| (chrono::Datelike::day(&b.at), b.name.to_string())).collect();
+        // Day 2 is the newest set holding the folder kind: it stays. Day 1 goes whole,
+        // though no newer set holds a `Tst/b.json`: a kind is kept, not each name.
+        assert_eq!(gone, [(3, "entryswaps.dat".to_string()), (1, "Tst/a.json".to_string()), (1, "Tst/b.json".to_string())]);
+    }
+
+    /// A set of a folder-shaped kind is pruned whole: its files (in the kind's folder), its
+    /// marks, the kind's folder, then the set's folder. Another file in the kind's folder
+    /// keeps both, and the set is not counted as deleted.
+    #[test]
+    fn a_folder_shaped_set_is_pruned_whole() {
+        let (fs, l) = (MemFs::new(), layout());
+        let cat = tst_catalog();
+        let [es, tst] = [cat[0].0, cat[1].0];
+        let mut doomed = Vec::new();
+        for (d, stray) in [(1, false), (2, true)] {
+            let set = [named(&l, &a(), es, "entryswaps.dat", at(d, 10)), named(&l, &a(), tst, "Tst/a.json", at(d, 10)), named(&l, &a(), tst, "Tst/b.json", at(d, 10))];
+            for b in &set {
+                fs.put(&norm(&b.path), b"x");
+            }
+            let folder = norm(&crate::backup::set_folder_of(&set[0].path, &set[0].name).unwrap());
+            fs.put(&format!("{folder}/{}", crate::fs::SET_COMPLETE), b"");
+            if stray {
+                fs.put(&format!("{folder}/Tst/notes.txt"), b"mine");
+            }
+            doomed.extend(set);
+        }
+        let mut rep = Report::default();
+        delete_in(&fs, &cat, &l, &doomed, &mut rep);
+        let bk = norm(&l.backup_dir_for(&a()));
+        assert_eq!(rep.prune_failures, 1, "{:#?}", rep.lines);
+        let mut left: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&bk)).collect();
+        left.sort();
+        assert_eq!(left, [format!("{bk}/2026-11-02_10-00-00Z/Tst/notes.txt")]);
+        assert!(!fs.is_dir(Path::new(&format!("{bk}/2026-11-01_10-00-00Z"))).unwrap(), "gone, its folder too");
+        let pruned: Vec<usize> = rep.lines.iter().filter_map(|x| if let Some(Subject::Pruned { count, .. }) = x.subject { Some(count) } else { None }).collect();
+        assert_eq!(pruned, [2], "both sets' files went");
+        // With the app's own kinds, a file in a subfolder is no backup file: refused.
+        let mut rep = Report::default();
+        delete(&fs, &l, &[named(&l, &a(), tst, "Tst/a.json", at(3, 10))], &mut rep);
+        assert_eq!(rep.prune_failures, 1, "{:#?}", rep.lines);
     }
 
     /// "Keep backups" saved as `text`, as the settings file's only line.

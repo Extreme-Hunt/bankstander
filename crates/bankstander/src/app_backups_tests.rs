@@ -30,7 +30,7 @@ fn game_now(fs: &MemFs, l: &Layout) -> Vec<(FileKind, Vec<u8>)> {
 
 /// A set's files: each kind with its bytes.
 fn set_files(fs: &MemFs, s: &BackupSet) -> Vec<(FileKind, Vec<u8>)> {
-    s.files.iter().map(|(k, p, _)| (*k, fs.get(&p.to_string_lossy().replace('\\', "/")).unwrap())).collect()
+    s.files.iter().map(|f| (f.kind.single().unwrap(), fs.get(&f.path.to_string_lossy().replace('\\', "/")).unwrap())).collect()
 }
 
 /// The Restore buttons of the open Backups list, newest first.
@@ -108,7 +108,7 @@ fn backups_rows_show_origin_and_same_as_now() {
     let s = sets(&fs, &l);
     let time = crate::controller::when_stamp(s[0].at, chrono::Utc::now(), &chrono::Local, false);
     assert!(h.query_by_label(&format!("{time} · Back up now")).is_some(), "row 1 says what made it");
-    for (k, _, size) in &s[0].files {
+    for (k, size) in s[0].files.iter().map(|f| (f.kind.single().unwrap(), &f.size)) {
         let line = format!("{} ({}) · same as now", k.file_name(), crate::controller::size_text(*size));
         assert!(h.query_by_label(&line).is_some(), "{line}");
     }
@@ -286,7 +286,7 @@ fn restore_puts_back_only_the_ticked_files() {
     press_label(&mut h, &rows[0]);
     h.run_steps(3);
     let set = &sets(&fs, &l)[0];
-    let ticks: Vec<String> = set.files.iter().map(|(k, _, n)| format!("{} ({})", k.file_name(), crate::controller::size_text(*n))).collect();
+    let ticks: Vec<String> = set.files.iter().map(|f| (f.kind.single().unwrap(), &f.size)).map(|(k, n)| format!("{} ({})", k.file_name(), crate::controller::size_text(*n))).collect();
     for t in &ticks {
         let n = h.get_by_role_and_label(Role::CheckBox, t);
         assert_eq!(n.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "{t}: ticked at first");
@@ -357,7 +357,7 @@ fn the_list_and_a_restore_work_by_set_folder() {
     assert_eq!(set_files(&fs, &s[0]), changed, "of every game file as it was");
     let folder = s[0].dir.file_name().unwrap().to_string_lossy().into_owned();
     assert!(osrs_sync::parse_backup_folder(&folder).is_some(), "{folder}");
-    for (k, p, _) in &s[0].files {
+    for (k, p) in s[0].files.iter().map(|f| (f.kind.single().unwrap(), &f.path)) {
         assert_eq!(p, &s[0].dir.join(k.file_name()), "the game's own file name");
     }
     for p in &others {
@@ -395,7 +395,7 @@ fn a_partial_restore_keeps_the_whole_set() {
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(sets(&fs, &l).len(), 6, "the restore's own snapshot, and the set restored from");
-    for (k, p, _) in &oldest.files {
+    for (k, p) in oldest.files.iter().map(|f| (f.kind.single().unwrap(), &f.path)) {
         assert!(fs.get(&p.to_string_lossy().replace('\\', "/")).is_some(), "{k:?} of the set restored from is kept");
     }
 }

@@ -455,11 +455,11 @@ pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
             _ => None,
         })
         .collect();
-    let kind_of = |p: &PathBuf| osrs_sync::parse_backup_path(p).map(|b| b.0);
+    let name_of = |p: &PathBuf| osrs_sync::parse_backup_path(p).map(|b| b.1);
     rep.lines
         .iter()
         .filter_map(|x| match &x.subject {
-            Some(Subject::Backup(p) | Subject::BackupThere(p)) if kind_of(p).is_some_and(|k| written.iter().any(|w| w == k.file_name())) => Some(p.clone()),
+            Some(Subject::Backup(p) | Subject::BackupThere(p)) if name_of(p).is_some_and(|n| written.iter().any(|w| w == n.as_str())) => Some(p.clone()),
             _ => None,
         })
         .collect()

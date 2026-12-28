@@ -333,7 +333,7 @@ mod tests {
         let set = osrs_sync::list_backups(&fs, &l, &AccountId::fixture(Place::U0)).remove(0);
         let folder = set.dir.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(osrs_sync::parse_backup_folder(&folder).map(|f| f.0), Some(at()), "{line}");
-        let names: Vec<String> = set.files.iter().map(|f| format!("{folder}/{}", f.0.file_name())).collect();
+        let names: Vec<String> = set.files.iter().map(|f| format!("{folder}/{}", f.name)).collect();
         assert_eq!(line, format!("Back up: backups {}", names.join(", ")));
         assert_eq!(run_log_line(&run("Back up Test Main · Personal", Err(Refused::GameRunning.into()))), "Back up: refused (game running)");
     }

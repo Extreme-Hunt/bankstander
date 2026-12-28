@@ -519,12 +519,12 @@ impl Controller {
     pub(super) fn on_save_backup_listed(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, account: AccountId, backups: Vec<PathBuf>, sets: Vec<BackupSet>) -> bool {
         // Each backup from whichever set holds it (one "already there" is older than
         // those the save made), as one set named by the newest of them.
-        let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.1 == *p).cloned()).collect();
-        let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.1))).max_by_key(|s| (s.at, s.round));
+        let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.path == *p).cloned()).collect();
+        let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.path))).max_by_key(|s| (s.at, s.round));
         let set = newest.filter(|_| files.len() == backups.len()).map(|whole| {
             let mut set = whole.clone();
             set.files = files;
-            set.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
+            set.files.sort_by_key(|f| (f.kind.order(), f.name.clone()));
             // A snapshot holds them all: it goes along whole, so the prune keeps all of it.
             // Backups from several sets go as they are.
             let all_in = set.files.iter().all(|f| whole.files.contains(f));

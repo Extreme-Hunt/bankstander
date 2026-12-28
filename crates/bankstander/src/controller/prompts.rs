@@ -152,7 +152,7 @@ where
         .enumerate()
         .map(|(i, s)| {
             let shared = per_minute.get(&minute(s)).is_some_and(|&n| n > 1);
-            let files: Vec<String> = s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
+            let files: Vec<String> = s.files.iter().map(|f| set_file(&f.name, f.size)).collect();
             let same = same.get(i).cloned().unwrap_or_else(|| vec![false; files.len()]);
             BackupRow { time: set_time_in(s, shared, now, tz), origin: origin_text(s.origin.as_ref(), own, label, now, tz), files, same }
         })
@@ -191,9 +191,9 @@ pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(FileKind, Vec<u8>)
         .map(|(i, s)| {
             s.files
                 .iter()
-                .map(|(k, p, size)| {
-                    let now = current.iter().find(|(c, _)| c == k).map(|(_, d)| d);
-                    i < SAME_CHECK_SETS && now.is_some_and(|d| d.len() as u64 == *size && fs.read(p).is_ok_and(|b| b == *d))
+                .map(|f| {
+                    let now = current.iter().find(|(c, _)| f.kind.single() == Some(*c)).map(|(_, d)| d);
+                    i < SAME_CHECK_SETS && now.is_some_and(|d| d.len() as u64 == f.size && fs.read(&f.path).is_ok_and(|b| b == *d))
                 })
                 .collect()
         })
@@ -281,7 +281,7 @@ impl RestoreDialog {
 
     /// The kinds of the ticked files, in the set's order.
     fn ticked(&self) -> Vec<FileKind> {
-        self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f.0).collect()
+        self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).filter_map(|(f, _)| f.kind.single()).collect()
     }
 }
 
@@ -316,9 +316,9 @@ impl BackupsDialog {
 /// snapshot in `current/` too, the round after the game's files); sets that differ both
 /// stay. Sets that can't be read stay as they are.
 pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
-    type Files = Vec<(FileKind, Vec<u8>)>;
+    type Files = Vec<(osrs_sync::RelName, Vec<u8>)>;
     let content = |s: &BackupSet| -> Option<Files> {
-        s.files.iter().map(|(k, p, _)| fs.read(p).ok().map(|d| (*k, d))).collect()
+        s.files.iter().map(|f| fs.read(&f.path).ok().map(|d| (f.name.clone(), d))).collect()
     };
     // Each kept set with its files' bytes (read only when another set shares its second).
     let mut kept: Vec<(BackupSet, Option<Files>)> = Vec::new();
@@ -483,9 +483,10 @@ pub(crate) fn unsaved_areas(s: &Session) -> String {
     area_list(&s.areas_unsaved())
 }
 
-/// A backup's file as listed: "entryswaps.dat (16.4 KB)" (see [`size_text`]).
-pub(super) fn set_file(kind: FileKind, size: u64) -> String {
-    format!("{} ({})", kind.file_name(), size_text(size))
+/// A backup's file as listed, by its name in the set: "entryswaps.dat (16.4 KB)" (see
+/// [`size_text`]).
+pub(super) fn set_file(name: &osrs_sync::RelName, size: u64) -> String {
+    format!("{name} ({})", size_text(size))
 }
 
 /// A file's size as listed (R3-UI-9): "512 B" below 1 KB, else "16.4 KB" or "1.2 MB" (one
@@ -616,7 +617,7 @@ impl Controller {
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(format!("Restore {name}"), why);
         }
-        let ticks = set.files.iter().map(|(k, _, size)| (set_file(*k, *size), true)).collect();
+        let ticks = set.files.iter().map(|f| (set_file(&f.name, f.size), true)).collect();
         let lines = vec![BACKS_UP.to_string()];
         let (time, title) = (time.to_string(), format!("Restore {name}'s files from {time} to the game?"));
         let (unsaved, shown) = match Self::open_for(ws, &a) {
@@ -896,7 +897,7 @@ mod tests {
         assert_eq!(size_text(16_767), "16.4 KB");
         assert_eq!(size_text(1_048_575), "1.0 MB", "never 1024.0 KB");
         assert_eq!(size_text(1_048_576), "1.0 MB");
-        assert_eq!(set_file(FileKind::EntrySwaps, 16_767), "entryswaps.dat (16.4 KB)");
+        assert_eq!(set_file(&osrs_sync::RelName::of(FileKind::EntrySwaps), 16_767), "entryswaps.dat (16.4 KB)");
     }
 
     /// The backups that go (oldest … newest, or the one time), or none, then what is kept,
@@ -952,7 +953,11 @@ mod tests {
     /// one entryswaps.dat of `size` bytes.
     fn set_at(at: &str, round: u32, origin: Option<osrs_sync::Origin>) -> BackupSet {
         let at = osrs_sync::parse_backup_folder(at).unwrap().0;
-        BackupSet { at, round, dir: std::path::PathBuf::from("b"), origin, markers: Vec::new(), files: vec![(FileKind::EntrySwaps, std::path::PathBuf::from("b/entryswaps.dat"), 10)] }
+        BackupSet { at, round, dir: std::path::PathBuf::from("b"), origin, markers: Vec::new(), files: vec![file(FileKind::EntrySwaps, "b/entryswaps.dat", 10)], recorded: vec![FileKind::EntrySwaps.into()] }
+    }
+
+    fn file(kind: FileKind, path: &str, size: u64) -> osrs_sync::BackupFile {
+        osrs_sync::BackupFile { kind: kind.into(), name: osrs_sync::RelName::of(kind), path: std::path::PathBuf::from(path), size }
     }
 
     /// Seconds only on the rows whose minute (in the zone) another row shares; a second
