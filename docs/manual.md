@@ -161,8 +161,11 @@ How the app works, in detail. What it is and how to install it is in the
   grid.". The markers are always drawn. Tapping the map changes nothing.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
-  shape ("2 lines not shown"); all of it is carried as it is. A folder that can't be read
-  says so and why, never "none". Nothing on this screen changes the files.
+  shape ("2 lines not shown"); all of it is carried as it is. When a tab's own file holds
+  lines of a shape this version can't show (after a game update, say), the tab says so
+  ("groups_hl.json has 12 lines this version can't show; they're kept as they are.")
+  rather than "none yet". A folder that can't be read says so and why, never "none".
+  Nothing on this screen changes the files.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
