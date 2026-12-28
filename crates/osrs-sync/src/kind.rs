@@ -17,8 +17,8 @@ pub enum Kind {
     File(FileKind),
     /// The game's `Highlights/` folder: its NPC tags (`groups_hl.json`) and tile markers
     /// (`<rx>_<ry>_thl.json`), and the files beside them it may write (see
-    /// [`highlight_file`]). Not yet one of [`Kind::ALL`]: nothing carries it until the
-    /// operations mirror a folder.
+    /// [`highlight_file`]). The last of [`Kind::ALL`]: carried as a whole folder, mirrored
+    /// by pulls, pushes, Copy and exact restores.
     Highlights,
 }
 
@@ -44,7 +44,7 @@ impl Shape {
 
 impl Kind {
     /// Every kind, in [`Kind::order`].
-    pub const ALL: &'static [Kind] = &[Kind::File(FileKind::EntrySwaps), Kind::File(FileKind::EntrySwapsAlt), Kind::File(FileKind::Preferences2)];
+    pub const ALL: &'static [Kind] = &[Kind::File(FileKind::EntrySwaps), Kind::File(FileKind::EntrySwapsAlt), Kind::File(FileKind::Preferences2), Kind::Highlights];
 
     pub fn shape(&self) -> Shape {
         match self {
@@ -255,8 +255,19 @@ pub(crate) fn one_name(name: &str) -> io::Result<RelName> {
 /// whose names it accepts and are valid names; subfolders, links and other names are
 /// none of its files. A missing folder (a sure `NotFound`) has none.
 fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelName>> {
-    let Shape::Folder { dir, .. } = shape else { return Ok(Vec::new()) };
-    names_listed(shape, dir, fs.list_entries(&base.join(dir)))
+    Ok(folder_state(fs, shape, base)?.unwrap_or_default())
+}
+
+/// [`folder_names`], telling a folder that is surely missing (`None`) from an empty one
+/// (`Some` of none): a copy pulled by an older version has no `Highlights/`, which is not
+/// "it had none". A folder that can't be listed is an error, never either. `None` for a
+/// [`Shape::One`].
+pub(crate) fn folder_state(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Option<Vec<RelName>>> {
+    let Shape::Folder { dir, .. } = shape else { return Ok(None) };
+    match fs.list_entries(&base.join(dir)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        listed => names_listed(shape, dir, listed).map(Some),
+    }
 }
 
 /// The files of a folder-shaped `shape` in its folder `dir`, from that folder's listing
@@ -403,7 +414,10 @@ mod tests {
 
     #[test]
     fn kinds_are_the_three_files_in_order() {
-        assert_eq!(Kind::ALL.len(), FileKind::ALL.len());
+        assert_eq!(Kind::ALL.len(), FileKind::ALL.len() + 1, "the three files, then Highlights");
+        assert_eq!(Kind::ALL.last(), Some(&Kind::Highlights));
+        assert_eq!(Kind::Highlights.order(), FileKind::ALL.len());
+        assert_eq!(Kind::owning(&rel("Highlights/groups_hl.json")), Some(Kind::Highlights));
         for (i, (k, f)) in Kind::ALL.iter().zip(FileKind::ALL).enumerate() {
             assert_eq!(*k, Kind::from(f));
             assert_eq!(k.single(), Some(f));
@@ -412,7 +426,7 @@ mod tests {
             assert!(matches!(k.shape(), Shape::One(n) if n == f.file_name()));
             assert_eq!(Kind::owning(&RelName::of(f)), Some(*k));
         }
-        for none in ["other.dat", "Tst/x.json", "Highlights/groups_hl.json"] {
+        for none in ["other.dat", "Tst/x.json", "Highlights/x.bak"] {
             assert_eq!(Kind::owning(&rel(none)), None, "{none}");
         }
     }
@@ -545,7 +559,7 @@ mod tests {
     }
 
     /// The Highlights kind: a folder of the game's highlight files, carrying only the
-    /// endings it knows; not yet one of the kinds carried.
+    /// endings it knows; the last of the kinds carried.
     #[test]
     fn highlights_name_rules() {
         let k = Kind::Highlights;
@@ -553,7 +567,7 @@ mod tests {
         assert_eq!(k.single(), None);
         assert!(!k.finds_account());
         assert_eq!(k.shown(), "Highlights/");
-        assert!(!Kind::ALL.contains(&k), "joins Kind::ALL only when the operations mirror it");
+        assert!(Kind::ALL.contains(&k), "carried: the operations mirror it");
         for f in FileKind::ALL {
             assert_eq!(Kind::from(f).shown(), f.file_name());
         }

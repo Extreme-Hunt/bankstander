@@ -3595,7 +3595,7 @@ mod tests {
             let found: Vec<AccountId> = crate::discover(fs, &l).accounts.into_iter().filter(|a| !removed.contains(a)).collect();
             assert_eq!(found.len(), 4);
             let rows = crate::status_for(fs, &l, &found);
-            assert_eq!(rows.len(), 12);
+            assert_eq!(rows.len(), 16, "four kinds of four accounts");
             let copies = crate::accounts_with_copies(fs, &l);
             let backups = crate::accounts_with_backups(fs, &l);
             let mut all = found.clone();

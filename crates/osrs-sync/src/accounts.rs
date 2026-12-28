@@ -545,7 +545,7 @@ pub(crate) mod tests {
         assert_eq!((fs.of("stat_many"), fs.of("info")), (2, 0), "{:?}", fs.calls());
         fs.reset();
         let rows = crate::status_for(&fs, &l, &discover(&fs, &l).accounts);
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 16, "four kinds of four accounts");
         assert_eq!((fs.of("stat_many"), fs.of("info")), (3, 0), "{:?}", fs.calls());
         fs.reset();
         assert_eq!(accounts_with_copies(&fs, &l), Vec::<AccountId>::new());

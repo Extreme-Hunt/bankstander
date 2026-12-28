@@ -2,7 +2,7 @@ use crate::backup::BackupSet;
 use crate::fs::Fs;
 use crate::kind::{Kind, RelName};
 use crate::layout::{AccountId, Layout};
-use crate::ops::{check_closed, discovered_or_why, looks_damaged_at_rest, unusable_text, write_to_game, GameFile};
+use crate::ops::{check_closed, discovered_or_why, kind_damage, unusable_text, write_to_game, GameFile};
 use crate::versions::Versions;
 use crate::report::{shown, why, End, Refused, Report};
 use chrono::{DateTime, Utc};
@@ -59,13 +59,47 @@ fn check_set_in(cat: &crate::backup::Catalog, l: &Layout, a: &AccountId, set: &B
 }
 
 /// The files of `set` whose kind is in `only`: each one's kind, name and where its backup is.
+/// A folder kind's only from a set that records it (holds it whole): never part of one.
 fn game_files<'a>(set: &'a BackupSet, only: &'a [Kind]) -> impl Iterator<Item = (Kind, &'a RelName, &'a PathBuf)> + 'a {
-    set.files.iter().filter(move |f| only.contains(&f.kind)).map(|f| (f.kind, &f.name, &f.path))
+    set.files.iter().filter(move |f| only.contains(&f.kind) && (f.kind.single().is_some() || set.recorded.contains(&f.kind))).map(|f| (f.kind, &f.name, &f.path))
 }
 
-/// Why `data`, a file of `kind`, looks damaged at rest: a game file's check (`Kind::single`).
-fn damaged(kind: Kind, data: &[u8]) -> Option<String> {
-    kind.single().and_then(|k| looks_damaged_at_rest(k, data))
+/// The folder kinds of `only` that `set` records: each restored exactly ("none"
+/// included), its game files the set lacks removed. A set that doesn't record one (made
+/// before it was carried) leaves it alone.
+fn exact_kinds(set: &BackupSet, only: &[Kind]) -> Vec<Kind> {
+    Kind::ALL.iter().copied().filter(|k| k.single().is_none() && only.contains(k) && set.recorded.contains(k)).collect()
+}
+
+/// Why `data`, the backup of `name`, a file of `kind`, looks damaged at rest (see
+/// `ops::kind_damage`).
+fn damaged(kind: Kind, name: &RelName, data: &[u8]) -> Option<String> {
+    kind_damage(kind, name, data, true)
+}
+
+/// Lists again each folder kind of `exact` in the set folder its files are in (`set`'s
+/// own when it has none of them: a restore point's files may be in another set's), and
+/// refuses unless it holds exactly the files `set` lists of it: a set folder changed
+/// since it was listed, gone, or that can't be read restores nothing of it (an exact
+/// restore would remove the game's files on that word).
+fn check_listed(fs: &dyn Fs, set: &BackupSet, exact: &[Kind]) -> Result<(), Refused> {
+    for &kind in exact {
+        let files: Vec<&crate::backup::BackupFile> = set.files.iter().filter(|f| f.kind == kind).collect();
+        let folder = match files.first() {
+            Some(f) => crate::backup::set_folder_of(&f.path, &f.name).ok_or_else(|| Refused::BadPath(f.path.clone()))?,
+            None => set.dir.clone(),
+        };
+        let mut listed: Vec<&RelName> = files.iter().map(|f| &f.name).collect();
+        listed.sort();
+        let refused = |why: String| Refused::CheckFailed(format!("The backup's {} in {} {why}; nothing restored", kind.shown(), shown(&folder)));
+        match crate::kind::folder_state(fs, &kind.shape(), &folder) {
+            Ok(Some(now)) if now.iter().collect::<Vec<_>>() == listed => {}
+            Ok(Some(_)) => return Err(refused("changed since it was listed".into())),
+            Ok(None) => return Err(refused("is gone".into())),
+            Err(e) => return Err(refused(format!("could not be read: {}", why(&e)))),
+        }
+    }
+    Ok(())
 }
 
 /// Restores `set`, backups of `a`'s game files, into `a`'s game folder: the set's bytes
@@ -85,14 +119,21 @@ fn damaged(kind: Kind, data: &[u8]) -> Option<String> {
 /// another version than its game file is restored (it is the account's own earlier
 /// file). Backup retention prunes afterwards, keeping the set it restored from however
 /// old.
+///
+/// A folder kind the set records (see [`BackupSet::recorded`]) is restored exactly: its
+/// game files written as the set holds them and those the set lacks removed (all of
+/// them for a set that recorded none), after the snapshot, and the copy brought in line
+/// the same way. Its set folder is listed again first, and anything but the files the
+/// set lists refuses the restore (see `check_listed`). A set that doesn't record the kind
+/// (made before it was carried) leaves the game's files of it alone.
 pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
-    // The kinds it holds files of, each once, in `Kind::ALL` order.
-    let all: Vec<Kind> = Kind::ALL.iter().copied().filter(|k| set.files.iter().any(|f| f.kind == *k)).collect();
+    // The kinds it holds files of or records, each once, in `Kind::ALL` order.
+    let all: Vec<Kind> = Kind::ALL.iter().copied().filter(|k| set.files.iter().any(|f| f.kind == *k) || set.recorded.contains(k)).collect();
     restore_kinds_to_game(fs, l, a, set, &all, now, ok)
 }
 
 /// [`restore_to_game`] of only the files of `set` whose kind is in `only` (refused, with
-/// nothing written, when none is). Retention still keeps the whole set: a file left out now
+/// nothing written, when none is, and no folder kind it records is). Retention still keeps the whole set: a file left out now
 /// can be restored later, however old the set.
 pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, only: &[Kind], now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
     check_closed(fs)?;
@@ -102,13 +143,15 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
         return Ok(rep);
     }
     check_set(l, a, set)?;
-    if game_files(set, only).next().is_none() {
+    let exact = exact_kinds(set, only);
+    if game_files(set, only).next().is_none() && exact.is_empty() {
         return Err(Refused::CheckFailed("No file of the backup set was chosen; nothing restored".into()));
     }
+    check_listed(fs, set, &exact)?;
     let mut read = Vec::new();
     for (kind, name, src) in game_files(set, only) {
         match fs.read(src) {
-            Ok(d) => match damaged(kind, &d) {
+            Ok(d) => match damaged(kind, name, &d) {
                 Some(how) => {
                     rep.fail(format!("{} looks damaged ({how}); nothing restored", shown(src)));
                     return Ok(rep);
@@ -127,12 +170,13 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
             }
         }
     }
-    // A game file in a version it may not be read in is never written over.
+    // A game file in a version it may not be read in is never written over (a folder
+    // kind's files have no version).
     if let Some(base) = a.base(l) {
-        for (kind, name, _, _) in &read {
+        for (kind, name, _, _) in read.iter().filter(|(k, ..)| k.single().is_some()) {
             let game = name.path_in(&base);
             let Ok(d) = fs.read(&game) else { continue };
-            if damaged(*kind, &d).is_some() {
+            if damaged(*kind, name, &d).is_some() {
                 continue;
             }
             if let Err(u) = ok.check_kind(*kind, &d) {
@@ -142,7 +186,7 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
         }
     }
     let files: Vec<GameFile> = read.iter().map(|(_, name, src, d)| ((*name).clone(), End::File(src.to_path_buf()), d.as_slice())).collect();
-    write_to_game(fs, l, a, &files, now, crate::versions::VersionRule::MayChange, &crate::backup::Origin::Restore(set.at), &mut rep)?;
+    write_to_game(fs, l, a, &files, &exact, now, crate::versions::VersionRule::MayChange, &crate::backup::Origin::Restore(set.at), &mut rep)?;
     let source: Vec<PathBuf> = set.files.iter().map(|f| f.path.clone()).collect();
     crate::retention::after_keeping(fs, l, &mut rep, &source);
     Ok(rep)

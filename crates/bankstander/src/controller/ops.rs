@@ -133,8 +133,10 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         let label = format!("Reading the copy of {}…", self.accounts.label(&from));
         self.start(&label, move |fs| {
-            let sets: Vec<(Shape, PathBuf)> = Kind::ALL.iter().map(|k| (k.shape(), l.current_copies(&from))).collect();
-            let files = Kind::ALL.iter().copied().zip(osrs_sync::stat_sets(fs, &sets)).collect();
+            // The game files' kinds: Highlights get their tick with Task 3.5 (see `every_file`).
+            let kinds: Vec<Kind> = Kind::ALL.iter().copied().filter(|k| k.single().is_some()).collect();
+            let sets: Vec<(Shape, PathBuf)> = kinds.iter().map(|k| (k.shape(), l.current_copies(&from))).collect();
+            let files = kinds.into_iter().zip(osrs_sync::stat_sets(fs, &sets)).collect();
             Job::CopySource { from, files }
         });
     }

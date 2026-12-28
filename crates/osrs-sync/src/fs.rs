@@ -762,7 +762,13 @@ mod mem {
         /// Folders under these stay when removed, although the removal says it worked
         /// (see `MemFs::keep_dirs_on_remove`).
         keep_on_remove: Vec<String>,
+        /// Each `remove_game_files` call: the paths asked, and every file there was then
+        /// (see `MemFs::game_removals`).
+        game_removals: Vec<GameRemoval>,
     }
+
+    /// One `remove_game_files` call: the paths asked, and every file there was then.
+    pub type GameRemoval = (Vec<String>, BTreeMap<String, Vec<u8>>);
 
     /// In-memory `Fs` for tests. Paths are normalised to `/` separators.
     #[derive(Default)]
@@ -893,6 +899,11 @@ mod mem {
         pub fn paths(&self) -> Vec<String> {
             self.state.lock().unwrap().files.keys().cloned().collect()
         }
+        /// Each `remove_game_files` call so far: the paths it was asked to remove, and every
+        /// file there was as it was asked (what a backup held then).
+        pub fn game_removals(&self) -> Vec<GameRemoval> {
+            self.state.lock().unwrap().game_removals.clone()
+        }
     }
 
     impl Fs for MemFs {
@@ -987,6 +998,11 @@ mod mem {
             Ok(())
         }
         fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            {
+                let mut st = self.state.lock().unwrap();
+                let files = st.files.clone();
+                st.game_removals.push((paths.iter().map(|p| pnorm(p)).collect(), files));
+            }
             paths.iter().map(|p| self.remove_file(p)).collect()
         }
         fn fix_app_perms(&self, _p: &Path) -> io::Result<Option<String>> {

@@ -365,8 +365,22 @@ fn delete_backups(fs: &dyn Fs, a: &AccountId, dir: &Path, rep: &mut Report) -> O
             return None;
         }
     };
+    // A folder kind's files in a set go in a second batch, as a prune's do (see
+    // `retention`), and only from a set whose other files and marks all went: a set left
+    // part way then holds the kind whole, or records none of it.
+    let in_set_folder = |p: &Path| p.parent().and_then(Path::parent).filter(|set| set.parent() == Some(dir)).filter(|set| !set.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).map(Path::to_path_buf);
+    let (second, first): (Vec<PathBuf>, Vec<PathBuf>) = plan.files.iter().cloned().partition(|p| in_set_folder(p).is_some());
     let mut ok = true;
-    for (p, r) in plan.files.iter().zip(fs.remove_files(&plan.files)) {
+    let mut kept_sets = Vec::new();
+    for (p, r) in first.iter().zip(fs.remove_files(&first)) {
+        if let Err(e) = r {
+            rep.fail(format!("Could not delete {}: {}", shown(p), why(&e)));
+            ok = false;
+            kept_sets.extend(p.parent().map(Path::to_path_buf));
+        }
+    }
+    let second: Vec<PathBuf> = second.into_iter().filter(|p| !in_set_folder(p).is_some_and(|set| kept_sets.contains(&set))).collect();
+    for (p, r) in second.iter().zip(fs.remove_files(&second)) {
         if let Err(e) = r {
             rep.fail(format!("Could not delete {}: {}", shown(p), why(&e)));
             ok = false;
@@ -934,6 +948,37 @@ pub(crate) mod tests {
             shown(&plan.folders),
             ["/bk/2026-12-01_10-00-00Z/Highlights", "/bk/2026-12-01_10-00-00Z", "/bk/2026-12-02_10-00-00Z/Highlights", "/bk/2026-12-02_10-00-00Z", "/bk/2026-12-03_10-00-00Z/Highlights", "/bk/2026-12-03_10-00-00Z"]
         );
+    }
+
+    /// Delete… removes a folder kind's files in a second batch, after each set's other
+    /// files and marks went, and only from such a set: one that fails part way never lists
+    /// as holding part of the kind (it keeps the kind whole, or records none of it).
+    #[test]
+    fn a_delete_failing_partway_never_records_part_of_a_folder_kind() {
+        use crate::kind::Kind;
+        let es = Kind::from(FileKind::EntrySwaps);
+        for (blocked, files, recorded) in [
+            (crate::fs::SET_COMPLETE, vec!["Highlights/groups_hl.json", "Highlights/1_2_thl.json"], vec![Kind::Highlights]),
+            ("entryswaps.dat", vec!["entryswaps.dat", "Highlights/groups_hl.json", "Highlights/1_2_thl.json"], vec![es, Kind::Highlights]),
+            ("Highlights/1_2_thl.json", vec!["Highlights/1_2_thl.json"], vec![]),
+        ] {
+            let (fs, l) = seeded();
+            let dir = l.backup_dir_for(&a());
+            let set = format!("{}/2026-11-01_10-00-00Z", norm(&dir));
+            for f in ["entryswaps.dat", "Highlights/groups_hl.json", "Highlights/1_2_thl.json", crate::fs::SET_COMPLETE] {
+                fs.put(&format!("{set}/{f}"), b"{}");
+            }
+            fs.fail_writes_under(&format!("{set}/{blocked}"));
+            let rep = delete_account(&fs, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+            assert!(rep.failures >= 1, "{blocked}: {:#?}", rep.lines);
+            fs.clear_failures();
+            let sets = crate::backup::list_backups(&fs, &l, &a());
+            let mut got: Vec<(Vec<String>, Vec<Kind>)> = sets.iter().map(|s| (s.files.iter().map(|f| f.name.to_string()).collect(), s.recorded.clone())).collect();
+            got.iter_mut().for_each(|(f, _)| f.sort());
+            let mut want: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+            want.sort();
+            assert_eq!(got, [(want, recorded)], "{blocked}");
+        }
     }
 
     #[test]

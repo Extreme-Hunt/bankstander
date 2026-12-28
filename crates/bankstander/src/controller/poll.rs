@@ -522,9 +522,11 @@ impl Controller {
         let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.path == *p).cloned()).collect();
         let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.path))).max_by_key(|s| (s.at, s.round));
         let set = newest.filter(|_| files.len() == backups.len()).map(|whole| {
-            let mut set = whole.clone();
-            set.files = files;
-            set.files.sort_by_key(|f| (f.kind.order(), f.name.clone()));
+            let mut files = files;
+            files.sort_by_key(|f| (f.kind.order(), f.name.clone()));
+            // Narrowed, its kinds recorded again: a folder kind the snapshot holds but the
+            // save didn't write is not restored (none of its files removed).
+            let set = whole.with_files(files);
             // A snapshot holds them all: it goes along whole, so the prune keeps all of it.
             // Backups from several sets go as they are.
             let all_in = set.files.iter().all(|f| whole.files.contains(f));

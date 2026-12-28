@@ -89,11 +89,13 @@ impl AccountsScreen {
         // An account with no game folder can't be restored into: its list is only shown.
         let read_only = ctl.accounts.read && !ctl.accounts.found.contains(&d.account);
         let gap = theme::SPACE_XS;
-        // Every row is as tall as one with all the kinds of file: the list is laid out by
-        // row number, only the rows in view.
+        // Every row is as tall as one with all the game files: the list is laid out by
+        // row number, only the rows in view. (One line per kind, Highlights' among them,
+        // comes with Task 3.5.)
         let height = move |ui: &egui::Ui| {
             let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-            gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + osrs_sync::Kind::ALL.len() as f32 * line
+            let kinds = osrs_sync::Kind::ALL.iter().filter(|k| k.single().is_some()).count();
+            gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + kinds as f32 * line
         };
         let closed = widgets::rows_dialog(
             ctx,

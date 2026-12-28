@@ -757,6 +757,36 @@ fn toast_restore_writes_only_the_saved_kinds() {
     assert!(h.query_by_label_contains("Restored Test Main · Personal from ").is_some(), "the toast says it went through");
 }
 
+/// A save's snapshot holds the game's Highlights, but the save's restore point is only
+/// the file it wrote: restoring it from the toast never touches the game's Highlights,
+/// neither those the snapshot holds nor one the game made since.
+#[test]
+fn restore_point_never_removes_highlights() {
+    let (fs, l) = accounts_fs();
+    let swaps = game_file(&l, FileKind::EntrySwaps);
+    let highlights = format!("{}/Highlights", swaps.rsplit_once('/').unwrap().0);
+    let (groups, thl) = (format!("{highlights}/groups_hl.json"), format!("{highlights}/50_50_thl.json"));
+    fs.put(&groups, br#"{"6":["2|Man|Talk"]}"#);
+    let mut h = phone_on("bar-toast-restore-highlights", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let original = fs.get(&swaps).unwrap();
+    edit_and_save(&mut h);
+    assert!(fs.paths().iter().any(|p| p.contains("osrs_backups") && p.ends_with("/Highlights/groups_hl.json")), "the snapshot holds the Highlights");
+    // Played since: the game made another highlights file.
+    fs.put(&thl, br#"{"7":["1|Goblin|Attack"]}"#);
+    press_button(&mut h, "Restore\u{2026}");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    let d = app(&h).ctl.prompts.restore.as_ref().unwrap();
+    assert!(!d.set.recorded.contains(&osrs_sync::Kind::Highlights), "the restore point records no Highlights: {:?}", d.set.recorded);
+    assert!(d.whole.recorded.contains(&osrs_sync::Kind::Highlights), "the whole snapshot goes along for the prune");
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&swaps).unwrap(), original, "the save's backup is back");
+    assert_eq!(fs.get(&groups).as_deref(), Some(&br#"{"6":["2|Man|Talk"]}"#[..]), "the snapshot's highlights kept");
+    assert_eq!(fs.get(&thl).as_deref(), Some(&br#"{"7":["1|Goblin|Attack"]}"#[..]), "the game's new highlights kept");
+}
+
 #[test]
 fn toast_restore_of_a_pruned_backup_says_so() {
     let (fs, l) = accounts_fs();

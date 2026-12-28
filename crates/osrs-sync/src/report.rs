@@ -38,6 +38,10 @@ pub enum Subject {
     Copied { from: End, to: End },
     /// A push made `to`, a file the account's game folder didn't have, from `from`.
     Created { from: End, to: End },
+    /// The file at this end was removed: a mirror (a pull, a push or Copy of a folder kind,
+    /// an exact restore) took out a file of a folder kind its source lacks. Never a
+    /// failure: a removal that failed is a failed line of its own.
+    FileRemoved(End),
     /// `account`'s game folder has no `name` (and a push had nothing to make it from),
     /// so it was left out. Not a failure: accounts need not have all three files.
     Skipped { account: AccountId, name: String },
@@ -70,7 +74,9 @@ impl Subject {
     /// The line in Results: the one wording of every subject. Accounts are named by
     /// `label` (the editor: `Test Main · u0`; logs and tests: the account key), paths
     /// relative to `base` (the sync folder, see [`rel_to`]):
-    /// - a pull: `Test Main · u0: entryswaps.dat -> current/<key>/` (the folder of its copy);
+    /// - a pull: `Test Main · u0: entryswaps.dat -> current/<key>/` (the copy folder the
+    ///   file is in, its own subfolder named with the file: `Highlights/groups_hl.json ->
+    ///   current/<key>/`);
     /// - a push: `Test Main · u0's settings -> Test Alt · u10: entryswaps.dat`, with
     ///   ` (new file)` when the game folder didn't have it;
     /// - a skip: `Test Alt · u10: no entryswapsalt.dat (skipped)`;
@@ -78,7 +84,8 @@ impl Subject {
     pub fn text(&self, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
         let copy = |from: &End, to: &End| match (from, to) {
             (End::Game { account, name }, End::Copy { path, .. }) => {
-                let dir = path.parent().map(|d| format!("{}/", rel_to(base, d))).unwrap_or_default();
+                let folder = crate::backup::set_folder_of(path, name).or_else(|| path.parent().map(Path::to_path_buf));
+                let dir = folder.map(|d| format!("{}/", rel_to(base, &d))).unwrap_or_default();
                 format!("{}: {name} -> {dir}", label(account))
             }
             (End::Copy { account, .. }, to @ End::Game { .. }) => format!("{}'s settings -> {}", label(account), end_text(to, base, label)),
@@ -87,6 +94,7 @@ impl Subject {
         match self {
             Subject::Copied { from, to } => copy(from, to),
             Subject::Created { from, to } => format!("{} (new file)", copy(from, to)),
+            Subject::FileRemoved(at) => format!("{} removed", end_text(at, base, label)),
             Subject::Skipped { account, name } => format!("{}: no {name} (skipped)", label(account)),
             Subject::Backup(p) => format!("Backup: {}", rel_to(base, p)),
             Subject::BackupThere(p) => format!("Backup already there: {}", rel_to(base, p)),
@@ -370,6 +378,25 @@ mod tests {
         assert_eq!(pushed.text(base, &|a| a.key()), format!("{key}'s settings -> {key}: Tst/50_50_thl.json"));
         let restored = Subject::Created { from: End::File(base.join("x.json")), to: game };
         assert_eq!(restored.text(base, &|a| a.key()), format!("x.json -> {key}: Tst/50_50_thl.json (new file)"));
+    }
+
+    /// A pull's line of a file in a folder kind's folder names the file whole and the copy
+    /// folder it is in, as a game file's line does; a removed file is named where it was.
+    #[test]
+    fn a_pulled_or_removed_file_in_a_folder_is_named_whole() {
+        let a = AccountId::fixture(crate::Place::U0);
+        let key = a.key();
+        let base = Path::new("/s");
+        let name = RelName::new("Highlights/groups_hl.json").unwrap();
+        let copy_path = base.join("current").join(&key).join("Highlights").join("groups_hl.json");
+        let copy = End::Copy { account: a.clone(), path: copy_path };
+        let game = End::Game { account: a.clone(), name };
+        let pulled = Subject::Copied { from: game.clone(), to: copy.clone() };
+        assert_eq!(pulled.text(base, &|a| a.key()), format!("{key}: Highlights/groups_hl.json -> current/{key}/"));
+        let one = Subject::Copied { from: End::Game { account: a.clone(), name: RelName::new("entryswaps.dat").unwrap() }, to: End::Copy { account: a.clone(), path: base.join("current").join(&key).join("entryswaps.dat") } };
+        assert_eq!(one.text(base, &|a| a.key()), format!("{key}: entryswaps.dat -> current/{key}/"), "a game file's as before");
+        assert_eq!(Subject::FileRemoved(game).text(base, &|a| a.key()), format!("{key}: Highlights/groups_hl.json removed"));
+        assert_eq!(Subject::FileRemoved(copy).text(base, &|a| a.key()), format!("current/{key}/Highlights/groups_hl.json removed"));
     }
 
     /// Merging a report keeps every line and every counter.

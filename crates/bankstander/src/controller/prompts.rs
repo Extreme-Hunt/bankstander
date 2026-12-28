@@ -205,11 +205,13 @@ pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(Kind, FileSet)], s
 /// kind's read once, without a check first; a folder's listed, then each read): what
 /// [`same_as_now`] compares with. None when it has no game folder here; a kind with no
 /// file, or one that can't be read or listed, is left out (nothing of it is "same as now"
-/// then).
+/// then). The game files' kinds only: Highlights are compared with Task 3.5 (in one
+/// batch, `Fs::read_many`), until then none of a set's is "same as now".
 pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(Kind, FileSet)> {
     let Some(base) = a.base(l) else { return Vec::new() };
     Kind::ALL
         .iter()
+        .filter(|k| k.single().is_some())
         .filter_map(|&k| Some((k, osrs_sync::read_kind(fs, &k.shape(), &base).ok()?)).filter(|(_, f)| !f.is_empty()))
         .collect()
 }
@@ -485,10 +487,12 @@ pub(crate) fn copy_words(k: Kind) -> &'static str {
     }
 }
 
-/// The Copy dialog's ticks as it opens on an account with a game folder here: every kind,
-/// in [`Kind::ALL`] order, all ticked.
+/// The Copy dialog's ticks as it opens on an account with a game folder here: every game
+/// file's kind, in [`Kind::ALL`] order, all ticked. Highlights get their tick (and the
+/// confirm its line) with the app's Highlights words (Task 3.5); until then a Copy from
+/// the app leaves every target's Highlights as they are.
 pub(super) fn every_file() -> Vec<(Kind, bool)> {
-    Kind::ALL.iter().map(|&k| (k, true)).collect()
+    Kind::ALL.iter().filter(|k| k.single().is_some()).map(|&k| (k, true)).collect()
 }
 
 /// How a copy's confirm lists what a target gets of kind `k` (under the target's name):

@@ -898,7 +898,7 @@ mod tests {
         let fs = crate::fs::counting::Counting::new(mem);
         snap(&fs, now());
         assert_eq!(fs.of("rename_dir"), 1, "{:?}", fs.calls());
-        assert_eq!(fs.of("list_entries_deep"), 1, "{:?}", fs.calls());
+        assert_eq!(fs.of("list_set_tree"), 1, "{:?}", fs.calls());
         assert_eq!(fs.of("write"), 3, "{:?}", fs.calls());
         assert_eq!(fs.inner.list_dir("/bk".as_ref()).unwrap(), ["2026-12-02_19-54-32Z"]);
         assert_eq!(fs.inner.get(&format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}")).unwrap(), b"", "marked complete");
@@ -1389,7 +1389,7 @@ mod tests {
         let fs = crate::fs::counting::Counting::new(mem);
         let sets = list_backups(&fs, &l, &a());
         assert_eq!(sets.iter().map(|s| s.files.len()).sum::<usize>(), 300);
-        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_entries_deep", 1)]));
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_set_tree", 1)]));
         fs.reset();
         assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
         assert_eq!(fs.total(), 1, "{:?}", fs.calls());
@@ -1430,7 +1430,7 @@ mod tests {
         assert_eq!(sets.iter().map(|s| (s.origin.clone(), s.files.len())).collect::<Vec<_>>(), [(Some(Origin::Save), 1), (None, 1)]);
         let mut names = fs.list_dir(&sets[0].dir).unwrap();
         names.sort();
-        assert_eq!(names, [SET_COMPLETE, ".origin-save", "entryswaps.dat"]);
+        assert_eq!(names, [SET_COMPLETE, ".origin-save", "Highlights", "entryswaps.dat"]);
     }
 
     #[test]
@@ -1547,9 +1547,11 @@ mod tests {
         let sets = ["2026-10-01_10-00-00Z", "2026-10-02_10-00-00Z", "2026-10-03_10-00-00Z", "2026-12-01_10-00-00Z", "2026-12-01_10-00-00Z", "2026-12-02_09-00-00Z", "2026-12-03_08-00-00Z"];
         assert_eq!(plan.sets, sets.map(t).to_vec());
         assert_eq!((plan.kept_files, plan.kept_folders), (2, 4), "{plan:?}");
-        // A snapshot of what the newest set holds makes none.
+        // A snapshot of what the newest set holds makes none (of the kinds that set was made
+        // with: one that doesn't record Highlights is no copy of a game with none, see the
+        // end).
         fs.put("/game/preferences2.dat", b"prefs-3");
-        let same = take_snapshot(&fs, "/game".as_ref(), &bk, now(), &Origin::Save).unwrap();
+        let same = take_snapshot_in(&fs, &old_catalog(), "/game".as_ref(), &bk, now(), &Origin::Save).unwrap();
         assert_eq!(same, [Backed { path: bk.join("2026-12-03_08-00-00Z").join("preferences2.dat"), made: false }]);
         // The last 5 keep the newest five sets and the newest of each kind: the three
         // oldest go, their marks with them, nothing else.
@@ -1569,6 +1571,11 @@ mod tests {
             assert!(!fs.is_dir(&bk.join(gone)).unwrap(), "{gone}");
         }
         assert!(fs.is_dir(&bk.join("2026-12-05_00-00-00Z")).unwrap());
+        // This version backs up the game anew: no old set records its Highlights as none.
+        let made = take_snapshot(&fs, "/game".as_ref(), &bk, now(), &Origin::Save).unwrap();
+        assert!(made.iter().all(|b| b.made), "{made:?}");
+        let set = list_backups_in(&fs, &bk).into_iter().find(|s| made[0].path.starts_with(&s.dir)).unwrap();
+        assert_eq!(set.recorded, [FileKind::Preferences2.into(), Kind::Highlights]);
     }
 
     // ---- Sets of named files (a folder-shaped kind) ----
