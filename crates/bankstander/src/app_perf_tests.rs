@@ -274,7 +274,8 @@ fn many_backups_cost_the_same() {
 // `osrs_sync::ops::tests::cost`. The list of backups is unchanged. The app's Copy carries
 // Highlights (Task 3.5): its check before the confirm lists the source's game Highlights
 // folder, to compare with the targets' (copy 69 before); the push's listing of the
-// target's Highlights joins the batch with the copy's (no more commands).
+// target's Highlights joins the batch with the copy's (no more commands). A restore reads
+// the game files it writes over in one batch (restore 41 before).
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
 const SAVE_CMDS: usize = 28;
@@ -283,7 +284,7 @@ const COPY_CMDS: usize = 70;
 const BACKUP_JOBS: usize = 1;
 const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;
-const RESTORE_CMDS: usize = 41;
+const RESTORE_CMDS: usize = 39;
 // The Backups list (2026-12-22): its listing (one command for the folder and its sets),
 // then the game's files, read once for "same as now" (a backup file is read only when its
 // size is the game file's). Since Task 3.5: the game's Highlights folder listed, then its

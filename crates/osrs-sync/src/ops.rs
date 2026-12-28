@@ -617,6 +617,9 @@ pub(crate) struct CopyEdits<'a> {
     /// Each folder kind of the copies, and whether any file of its copy folder is edited
     /// (or that couldn't be told), once asked.
     kinds: Vec<(Kind, Option<bool>)>,
+    /// The folder kinds backed up whole though none of their files is edited (see
+    /// [`CopyEdits::whole`]).
+    whole: Vec<Kind>,
     /// Whether the set was taken (`Some(true)`), or failed.
     taken: Option<bool>,
 }
@@ -641,7 +644,21 @@ impl<'a> CopyEdits<'a> {
                 kinds.push((k, None));
             }
         }
-        CopyEdits { records, dir, copy_dir: l.current_copies(a), origin, copies, kinds, taken: None }
+        CopyEdits { records, dir, copy_dir: l.current_copies(a), origin, copies, kinds, whole: Vec::new(), taken: None }
+    }
+
+    /// Has folder kind `kind`'s copy go into the set whole, edited or not, and every file
+    /// of it wait for the set: a run about to remove all of its files (a pull from a game
+    /// with none of them) keeps them somewhere first. Before the set is taken only.
+    pub(crate) fn whole(&mut self, kind: Kind) {
+        debug_assert!(self.taken.is_none(), "the set was taken");
+        if !self.whole.contains(&kind) {
+            self.whole.push(kind);
+        }
+        match self.kinds.iter().position(|(k, _)| *k == kind) {
+            Some(i) => self.kinds[i].1 = Some(true),
+            None => self.kinds.push((kind, Some(true))),
+        }
     }
 
     /// Whether `data`, the copy named `name`, is edited (see [`CopyEdits`]).
@@ -737,7 +754,8 @@ impl<'a> CopyEdits<'a> {
         // files waited for this set). A kind already found unedited may have files
         // written since: it stays out.
         for (kind, _) in self.kinds.iter().filter(|(_, known)| *known != Some(false)) {
-            match self.edited_kind(fs, *kind) {
+            let read = if self.whole.contains(kind) { read_set(fs, &kind.shape(), &self.copy_dir).map(Some) } else { self.edited_kind(fs, *kind) };
+            match read {
                 Ok(Some(set)) => files.extend(set),
                 Ok(None) => {}
                 Err(e) => {
@@ -1019,6 +1037,11 @@ fn pull_folder(
     let extra: Vec<RelName> = copies.into_iter().filter(|c| !files.iter().any(|(n, _)| n == c)).collect();
     if !whole || extra.is_empty() {
         return;
+    }
+    // The game has none of the kind left: the pull empties the copy's, which may be the
+    // only place its files still are; they are backed up first, edited or not.
+    if files.is_empty() {
+        edits.whole(kind);
     }
     let first = l.current_rel(a, &extra[0]);
     let Some(before) = edits.before(fs, &extra[0], &first) else { return };
@@ -1672,8 +1695,13 @@ fn save_files(
 /// if `dst` can't be read, a failed line (its text after `prefix`) says why and it is
 /// `None`: nothing is backed up or written.
 fn checked_disk(fs: &dyn Fs, dst: &Path, name: &RelName, data: &[u8], rule: VersionRule, rep: &mut Report, prefix: &str) -> Option<Option<Vec<u8>>> {
+    guard_disk(fs.read(dst), dst, name, data, rule, rep, prefix)
+}
+
+/// [`checked_disk`] of `read`, what reading `dst` gave.
+fn guard_disk(read: io::Result<Vec<u8>>, dst: &Path, name: &RelName, data: &[u8], rule: VersionRule, rep: &mut Report, prefix: &str) -> Option<Option<Vec<u8>>> {
     // A read says a missing file is missing (never for a read that failed otherwise).
-    let disk = match fs.read(dst) {
+    let disk = match read {
         Ok(d) => Some(d),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
@@ -1753,17 +1781,20 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
         let h = sync_hash(name, data);
         (name.clone(), h, Some(h))
     };
-    for (name, from, data) in files {
-        let kind = Kind::owning(name).or_else(|| folder_kind_of(name));
-        if kind.is_some_and(|k| blocked.contains(&k)) {
-            continue;
-        }
+    // The game files written over, read in one batch: the version rule and "unchanged"
+    // both use them, and the snapshot finds them read.
+    let kind_of = |name: &RelName| Kind::owning(name).or_else(|| folder_kind_of(name));
+    let open: Vec<&GameFile> = files.iter().filter(|(n, ..)| !kind_of(n).is_some_and(|k| blocked.contains(&k))).collect();
+    let paths: Vec<PathBuf> = open.iter().map(|(n, ..)| n.path_in(&base)).collect();
+    let mut read = if paths.is_empty() { Vec::new() } else { fs.read_many(&paths) }.into_iter();
+    for (name, from, data) in open {
+        let kind = kind_of(name);
+        let disk = read.next().unwrap_or_else(|| Err(io::Error::other("not read")));
         let failed = |list: &mut Vec<Kind>| list.extend(kind);
         let dst = name.path_in(&base);
         let mirror = l.current_rel(a, name);
         let to_mirror = End::Copy { account: a.clone(), path: mirror.clone() };
-        // The game file is read once: the version rule and "unchanged" both use it.
-        let Some(disk) = checked_disk(fs, &dst, name, data, rule, rep, &format!("{}: ", a.key())) else {
+        let Some(disk) = guard_disk(disk, &dst, name, data, rule, rep, &format!("{}: ", a.key())) else {
             failed(&mut game_failed);
             continue;
         };
@@ -5365,6 +5396,87 @@ pub(crate) mod tests {
             fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
         }
 
+        /// A [`MemFs`] whose files under `dir` can't be read (`read`, `read_many`), though
+        /// every listing of them goes through.
+        struct FailReadsUnder {
+            fs: MemFs,
+            dir: String,
+        }
+
+        impl FailReadsUnder {
+            fn blocked(&self, p: &Path) -> bool {
+                norm(p).starts_with(&format!("{}/", self.dir))
+            }
+        }
+
+        impl Fs for FailReadsUnder {
+            fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+                if self.blocked(p) {
+                    return Err(io::Error::other("read failed"));
+                }
+                self.fs.read(p)
+            }
+            fn read_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+                paths.iter().map(|p| self.read(p)).collect()
+            }
+            fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> { self.fs.write(p, d) }
+            fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.fs.info(p) }
+            fn stat_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Option<crate::FileInfo>>> { self.fs.stat_many(paths) }
+            fn is_dir(&self, p: &Path) -> io::Result<bool> { self.fs.is_dir(p) }
+            fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.create_dir_all(p) }
+            fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
+            fn create_game_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_game_dir(p) }
+            fn remove_game_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_game_files(paths) }
+            fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<io::Result<Vec<crate::Entry>>> { self.fs.list_entries_many(dirs) }
+            fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.fs.fix_app_perms(p) }
+            fn game_running(&self) -> io::Result<bool> { self.fs.game_running() }
+            fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
+            fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
+            fn list_entries(&self, p: &Path) -> io::Result<Vec<crate::Entry>> { self.fs.list_entries(p) }
+            fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+            fn remove_file(&self, p: &Path) -> io::Result<()> { self.fs.remove_file(p) }
+            fn remove_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_files(paths) }
+            fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(crate::Entry, Vec<crate::Entry>)>> { self.fs.list_entries_deep(dir) }
+            fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(crate::Entry, Vec<crate::Entry>)>> { self.fs.list_set_tree(dir, sub) }
+            fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.fs.rename_dir(from, to, origin) }
+            fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
+        }
+
+        /// A Highlights folder that lists but whose files can't be read (the game's, the
+        /// copy's a push carries, the set's a restore carries) gets a push and a restore
+        /// refused for the kind, with nothing removed anywhere and the game's files as
+        /// they were.
+        #[test]
+        fn unreadable_highlights_files_remove_nothing() {
+            // The game has GROUPS and THL; the copy and the newest set GROUPS only.
+            let setup = || {
+                let (fs, l) = seeded();
+                fs.put(&game_hl(&l, &a(), GROUPS), X);
+                pull_account(&fs, &l, &a(), now()).unwrap();
+                back_up_now(&fs, &l, &a(), now()).unwrap();
+                fs.put(&game_hl(&l, &a(), THL), Y);
+                (fs, l)
+            };
+            let copy_dir = |l: &Layout| format!("{}/Highlights", norm(&l.current_copies(&a())));
+            let set_dir = |fs: &MemFs, l: &Layout| format!("{}/Highlights", norm(&newest_set(fs, l, &a()).dir));
+            for (what, dir) in [("push, game", 0), ("push, copy", 1), ("restore, game", 0), ("restore, set", 2)] {
+                let (fs, l) = setup();
+                let set = newest_set(&fs, &l, &a());
+                let dir = match dir {
+                    0 => game_dir(&l, &a()),
+                    1 => copy_dir(&l),
+                    _ => set_dir(&fs, &l),
+                };
+                let wrapped = FailReadsUnder { fs, dir };
+                let rep = if what.starts_with("push") { push_each(&wrapped, &l, &[a()]) } else { restore(&wrapped, &l, &a(), &set) }.unwrap();
+                let fs = wrapped.fs;
+                assert!(rep.failures > 0, "{what}: {:#?}", texts(&rep));
+                assert_eq!(fs.game_removals(), vec![], "{what}: nothing removed: {:#?}", texts(&rep));
+                assert_eq!(game_set(&fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y)]), "{what}");
+                assert_eq!(copy_set(&fs, &l, &a()), set_of(&[(GROUPS, X)]), "{what}");
+            }
+        }
+
         /// The folder a mirror copies from that can't be listed never reads as empty (which
         /// would remove every file of the folder it mirrors to): a pull whose game folder,
         /// a push whose copy folder, a restore whose set folder can't be listed removes
@@ -5691,6 +5803,30 @@ pub(crate) mod tests {
             assert!(record.contains(&format!("Highlights/{THL} - {:016x}", crate::synced::sync_hash(&hl(THL), Y))), "{record}");
         }
 
+        /// A pull from a game with no Highlights left empties the copy's: its files,
+        /// unedited, are backed up whole first (and only then); a pull that removes some of
+        /// them, not all, backs up nothing unedited.
+        #[test]
+        fn a_pull_emptying_the_copys_highlights_backs_them_up_first() {
+            let (fs, l) = seeded();
+            fs.put(&game_hl(&l, &a(), GROUPS), X);
+            fs.put(&game_hl(&l, &a(), THL), Y);
+            pull_account(&fs, &l, &a(), now()).unwrap();
+            fs.remove(&game_hl(&l, &a(), THL));
+            pull_account(&fs, &l, &a(), now()).unwrap();
+            let backed = |d: &[u8]| fs.paths().into_iter().any(|p| !p.contains("/current/") && !p.contains("/users/") && p.ends_with(".json") && fs.get(&p).as_deref() == Some(d));
+            assert!(!backed(Y), "one of two removed: nothing unedited backed up");
+            fs.remove(&game_hl(&l, &a(), GROUPS));
+            let rep = pull_account(&fs, &l, &a(), now()).unwrap();
+            assert_eq!(rep.failures, 0, "{:#?}", texts(&rep));
+            assert_eq!(copy_set(&fs, &l, &a()), vec![], "emptied");
+            assert!(backed(X), "backed up first: {:#?}", fs.paths());
+            let removed = fs.game_removals().into_iter().last().unwrap();
+            assert!(removed.0.iter().any(|p| p.contains("/current/")), "the copy's removal: {:?}", removed.0);
+            let held = removed.1.iter().any(|(p, d)| d == X && !p.contains("/current/") && !p.contains("/users/"));
+            assert!(held, "the backup was there before the removal");
+        }
+
         /// An edited Highlights copy is backed up, the kind whole, before a pull replaces it.
         #[test]
         fn an_edited_copy_is_backed_up_whole_before_a_pull() {
@@ -5821,10 +5957,11 @@ pub(crate) mod tests {
             let extra = |c: &[(&str, usize, usize)]| c[1].1 - c[1].2 - (c[0].1 - c[0].2);
             assert_eq!(extra(&five), extra(&none) + 1, "a command per target for Highlights");
             // Pinned (before the review fixes, five files: 93, 138, 64, 28, 63, 2; none: 53,
-            // 76, 32, 20, 39, 2). Of those with five files, writes: 25, 42, 16, 8, 22, 0.
+            // 76, 32, 20, 39, 2; before a restore read its game files in one batch, 55 and
+            // 36). Of those with five files, writes: 25, 42, 16, 8, 22, 0.
             let totals = |c: &[(&str, usize, usize)]| c.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
-            assert_eq!(totals(&five), [70, 104, 43, 26, 55, 2], "{five:?}");
-            assert_eq!(totals(&none), [49, 71, 30, 18, 36, 2], "{none:?}");
+            assert_eq!(totals(&five), [70, 104, 43, 26, 52, 2], "{five:?}");
+            assert_eq!(totals(&none), [49, 71, 30, 18, 34, 2], "{none:?}");
         }
     }
 }

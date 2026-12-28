@@ -972,11 +972,14 @@ pub(crate) mod tests {
             let rep = delete_account(&fs, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
             assert!(rep.failures >= 1, "{blocked}: {:#?}", rep.lines);
             fs.clear_failures();
-            let sets = crate::backup::list_backups(&fs, &l, &a());
+            // As the prune sees the sets; a set recording nothing is no backup to pick.
+            let cat = crate::backup::catalog();
+            let sets = crate::backup::grouped(&dir, fs.list_set_tree(&dir, &crate::backup::subfolders(&cat)).unwrap());
             let mut got: Vec<(Vec<String>, Vec<Kind>)> = sets.iter().map(|s| (s.files.iter().map(|f| f.name.to_string()).collect(), s.recorded.clone())).collect();
             got.iter_mut().for_each(|(f, _)| f.sort());
             let mut want: Vec<String> = files.iter().map(|f| f.to_string()).collect();
             want.sort();
+            assert_eq!(crate::backup::list_backups(&fs, &l, &a()).len(), usize::from(!recorded.is_empty()), "{blocked}");
             assert_eq!(got, [(want, recorded)], "{blocked}");
         }
     }

@@ -618,11 +618,17 @@ impl BackupSet {
 /// folder holding none of them, other names, the old flat files). One listing
 /// ([`Fs::list_set_tree`]), however many backups. Lenient on purpose: a folder that is
 /// missing or can't be listed in full lists none, and offering fewer backups loses
-/// nothing.
+/// nothing. A set recording no kind (what an older version's prune left: part of a folder
+/// kind, nothing to restore) is not listed; a prune still takes it.
 pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
     let dir = l.backup_dir_for(a);
     let cat = catalog();
-    grouped_in(&cat, &dir, fs.list_set_tree(&dir, &subfolders(&cat)).unwrap_or_default())
+    pickable(grouped_in(&cat, &dir, fs.list_set_tree(&dir, &subfolders(&cat)).unwrap_or_default()))
+}
+
+/// The sets of `sets` a backup can be picked from: each recording a kind.
+fn pickable(sets: Vec<BackupSet>) -> Vec<BackupSet> {
+    sets.into_iter().filter(|s| !s.recorded.is_empty()).collect()
 }
 
 /// [`list_backups`], strict: a folder that is missing has none, but one that can't be
@@ -632,7 +638,7 @@ pub fn list_backups_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Vec
     let dir = l.backup_dir_for(a);
     let cat = catalog();
     match listing(fs, &cat, &dir) {
-        Ok(entries) => Ok(grouped_in(&cat, &dir, entries)),
+        Ok(entries) => Ok(pickable(grouped_in(&cat, &dir, entries))),
         Err(e) => Err(format!("Could not read the backups in {}: {}", dir.display(), crate::report::why(&e))),
     }
 }
@@ -1383,6 +1389,26 @@ mod tests {
         fs.reset();
         assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
         assert_eq!(fs.total(), 1, "{:?}", fs.calls());
+    }
+
+    /// What an older version's prune left of a set (Highlights files, recording no kind:
+    /// no mark, no game file) is no backup to pick: never listed, strict or not, though
+    /// the prune still sees it as a set (and takes it, see `retention`).
+    #[test]
+    fn a_set_recording_no_kind_is_never_listed() {
+        use crate::accounts::tests::{a, layout};
+        let (fs, l) = (MemFs::new(), layout());
+        let dir = norm(&l.backup_dir_for(&a()));
+        fs.put(&format!("{dir}/2026-11-01_10-00-00Z/Highlights/groups_hl.json"), br#"{"5":["a"]}"#);
+        for k in FileKind::ALL {
+            fs.put(&format!("{dir}/2026-11-02_10-00-00Z/{}", k.file_name()), b"x");
+        }
+        let at = |s: &BackupSet| s.dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(list_backups(&fs, &l, &a()).iter().map(at).collect::<Vec<_>>(), ["2026-11-02_10-00-00Z"]);
+        assert_eq!(list_backups_strict(&fs, &l, &a()).unwrap().iter().map(at).collect::<Vec<_>>(), ["2026-11-02_10-00-00Z"]);
+        let cat = catalog();
+        let all = grouped_in(&cat, &l.backup_dir_for(&a()), fs.list_set_tree(&l.backup_dir_for(&a()), &subfolders(&cat)).unwrap());
+        assert_eq!(all.len(), 2, "the prune's view keeps it");
     }
 
     /// Each origin has a token of `[A-Za-z0-9_-]` that parses back to it; nothing else
