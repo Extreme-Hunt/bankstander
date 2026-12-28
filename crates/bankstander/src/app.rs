@@ -263,14 +263,18 @@ impl Display {
 struct MenusState {
     /// The menus, if built (swap editing falls back without them).
     index: Option<Arc<MenuIndex>>,
-    /// The saved menus being read at start-up (off the UI thread: the file is large).
-    load: Option<Receiver<Option<MenuIndex>>>,
+    /// The saved menus being read at start-up (off the UI thread: the file is large): the
+    /// index, if it is of this app's format, and whether an older app's is saved instead.
+    load: Option<Receiver<(Option<MenuIndex>, bool)>>,
     /// A newer cache the start-up check found, offered by "Update menus".
     available: Option<u32>,
     /// The start-up check or a "Refresh menus" run, while it runs.
     rx: Option<Receiver<MenusJob>>,
     /// Whether that run is "Refresh menus" (else the start-up check).
     forced: bool,
+    /// Whether that run is the start's rebuild of menus an older app saved
+    /// ([`App::rebuild_old_menus`]).
+    old: bool,
     /// The last start-up check couldn't reach the server (the saved menus are in use).
     unchecked: bool,
     /// Where those runs download from (OpenRS2; tests swap in their own).
@@ -281,7 +285,7 @@ struct MenusState {
 
 impl Default for MenusState {
     fn default() -> MenusState {
-        MenusState { index: None, load: None, available: None, rx: None, forced: false, unchecked: false, source: menus::Source::OPENRS2, labels: None }
+        MenusState { index: None, load: None, available: None, rx: None, forced: false, old: false, unchecked: false, source: menus::Source::OPENRS2, labels: None }
     }
 }
 
@@ -471,13 +475,37 @@ impl App {
     }
 
     /// Reads the saved menus in the background; once read, they are checked
-    /// ([`App::refresh_menus`]).
+    /// ([`App::refresh_menus`]), or built again if an older app saved them
+    /// ([`App::rebuild_old_menus`]).
     fn load_menus(&mut self, ctx: &egui::Context) {
         let cache = self.cache_dir.clone();
-        self.menus.load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&menus::menus_dir(&cache)), |m| {
+        let read = move || {
+            let Ok(bytes) = std::fs::read(osrs_menus::index_path(&menus::menus_dir(&cache))) else {
+                return (None, false);
+            };
+            let ix = osrs_menus::parse_index(&bytes);
+            let old = ix.is_none() && osrs_menus::older_index(&bytes);
+            (ix, old)
+        };
+        self.menus.load = Some(spawn(&Repaint::of(ctx), read, |m| {
             log::warn!("reading the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
-            None
+            (None, false)
         }));
+    }
+
+    /// Menus an older app saved (of an older format, so not loaded) are built again in the
+    /// background as "Build menus" builds them, without its Results entry: installed when
+    /// saved; a failure (offline) is only logged, and the next start tries again. Menus
+    /// never built are offered, never built unasked ([`App::offer_build`]).
+    fn rebuild_old_menus(&mut self, ctx: &egui::Context) {
+        let dir = menus::menus_dir(&self.cache_dir);
+        let src = self.menus.source;
+        (self.menus.forced, self.menus.old) = (false, true);
+        self.menus.rx = Some(spawn(
+            &Repaint::of(ctx),
+            move || MenusJob { forced: false, result: menus::rebuild(&dir, std::time::SystemTime::now(), None, src.caches_json, src.build) },
+            |m| MenusJob { forced: false, result: Err(menus::Failed::other(format!("Stopped with an error: {}", panic_for_log(&m, PANIC_TEXT_LOGGED)))) },
+        ));
     }
 
     /// Checks whether a newer cache is out (start-up: offered, never built unasked; at
@@ -491,7 +519,7 @@ impl App {
         }
         let dir = menus::menus_dir(&self.cache_dir);
         let src = self.menus.source;
-        self.menus.forced = forced;
+        (self.menus.forced, self.menus.old) = (forced, false);
         self.menus.rx = Some(spawn(
             &Repaint::of(ctx),
             move || {
@@ -582,13 +610,17 @@ impl App {
     fn poll_menus(&mut self, ctx: &egui::Context) {
         let loaded = match self.menus.load.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(ix)) => Some(ix),
-            Some(Err(TryRecvError::Disconnected)) => Some(None),
+            Some(Err(TryRecvError::Disconnected)) => Some((None, false)),
             _ => None,
         };
-        if let Some(ix) = loaded {
+        if let Some((ix, old)) = loaded {
             self.menus.load = None;
             self.menus.index = ix.map(Arc::new);
-            self.refresh_menus(ctx, false);
+            if old {
+                self.rebuild_old_menus(ctx);
+            } else {
+                self.refresh_menus(ctx, false);
+            }
         }
         let job = match self.menus.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(job)) => job,
@@ -598,9 +630,17 @@ impl App {
             _ => return,
         };
         self.menus.rx = None;
-        self.menus.unchecked = menus::unchecked(&job, self.menus.index.is_some());
-        if let Some((title, report)) = menus::report(&job, self.menus.index.is_some()) {
-            self.ctl.add_result(title, report, job.forced);
+        if std::mem::take(&mut self.menus.old) {
+            // Only logged (`rebuild_old_menus`).
+            match &job.result {
+                Ok(_) => log::info!("rebuilt the game menus an older version saved"),
+                Err(e) => log::warn!("rebuilding the game menus an older version saved failed: {}", e.message),
+            }
+        } else {
+            self.menus.unchecked = menus::unchecked(&job, self.menus.index.is_some());
+            if let Some((title, report)) = menus::report(&job, self.menus.index.is_some()) {
+                self.ctl.add_result(title, report, job.forced);
+            }
         }
         match job.result {
             Ok(Refreshed::Built(ix)) => {
@@ -1447,7 +1487,7 @@ impl App {
                                 busy: if self.menus.load.is_some() {
                                     Some("Reading the game menus…")
                                 } else {
-                                    self.menus.rx.is_some().then_some(if self.menus.forced {
+                                    self.menus.rx.is_some().then_some(if self.menus.forced || self.menus.old {
                                         "Building the game menus…"
                                     } else {
                                         "Checking for newer game menus…"

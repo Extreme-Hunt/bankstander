@@ -1164,6 +1164,58 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     assert!(h.query_by_label(STATUS_2778).is_some());
 }
 
+/// Menus an older version saved (of an older format, so not loaded) are built again at
+/// start-up without the user asking, quietly: nothing in Results.
+#[test]
+fn start_up_rebuilds_menus_an_older_version_saved() {
+    let mut h = harness("menus-older", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    let dir = crate::menus::menus_dir(&a.cache_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = String::from_utf8(osrs_menus::index_bytes(&sample_menus(2777)).unwrap()).unwrap();
+    let older = saved.replacen(r#""format":4"#, r#""format":3"#, 1);
+    assert_ne!(older, saved, "the format as saved");
+    std::fs::write(osrs_menus::index_path(&dir), older).unwrap();
+    a.menus.source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
+    a.load_menus(&ctx);
+    wait_menus(&mut h);
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)), "built and in use");
+    assert_eq!(osrs_menus::load_index(&dir), Some(sample_menus(2778)), "saved");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
+    assert!(h.query_by_label(STATUS_2778).is_some());
+
+    // Offline: only logged; the menus stay unbuilt, and the next start tries again.
+    let mut h = harness("menus-older-offline", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    let dir = crate::menus::menus_dir(&a.cache_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(osrs_menus::index_path(&dir), saved.replacen(r#""format":4"#, r#""format":3"#, 1)).unwrap();
+    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
+    a.load_menus(&ctx);
+    wait_menus(&mut h);
+    assert!(app(&h).menus.index.is_none());
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
+    assert!(osrs_menus::older_index(&std::fs::read(osrs_menus::index_path(&dir)).unwrap()), "the older file kept");
+}
+
+/// No saved menus at start-up: nothing is built unasked (they are offered instead).
+#[test]
+fn start_up_builds_no_menus_never_built() {
+    let mut h = harness("menus-none", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus.source = crate::menus::Source { caches_json: |_| unreachable!("nothing asked"), build: |_| unreachable!() };
+    a.load_menus(&ctx);
+    wait_menus(&mut h);
+    assert!(app(&h).menus.index.is_none() && !app(&h).menus_busy());
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0);
+    assert!(h.query_by_label("Game menus not built yet; Build makes them (until then, options come from the swap file)").is_some());
+}
+
 fn offline(_: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
     Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into()))
 }

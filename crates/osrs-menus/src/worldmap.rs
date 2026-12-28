@@ -10,7 +10,7 @@
 //! each an element id (a nullable large smart), a packed position (an i32: plane in the
 //! top 4 bits, then x and y in 14 bits each) and a members byte.
 //!
-//! A square record is a type byte (0), the lowest floor it shows and how many floors,
+//! A square record is a type byte (0; another is refused), the lowest floor it shows and how many floors,
 //! then the world's square (u16 x, u16 y) and the square of the picture it is drawn at
 //! (u16 x, u16 y). A zone record (type 1) is the same with an 8×8-tile zone after each
 //! square (u8 x, u8 y within it). Surface squares are drawn where they are; dungeons are
@@ -53,8 +53,14 @@ struct Section {
 }
 
 impl Section {
-    fn read(r: &mut Reader, zone: bool) -> Result<Section, MenuError> {
-        r.skip(1)?; // type: 0 a square, 1 a zone
+    /// A square record (`zone` false) or a zone record; one of another type is refused:
+    /// its layout isn't known.
+    fn read(r: &mut Reader, what: &str, zone: bool) -> Result<Section, MenuError> {
+        let kind = r.u8()?;
+        if kind != u8::from(zone) {
+            let record = if zone { "zone" } else { "map square" };
+            return Err(format_err(format!("{what}: a {record} record of type {kind}")));
+        }
         let (min_floor, floors) = (r.u8()?, r.u8()?);
         let tile = |r: &mut Reader| -> Result<(u32, u32), MenuError> {
             let (x, y) = (r.u16()? * 64, r.u16()? * 64);
@@ -81,6 +87,14 @@ impl Section {
 /// Where the place an icon drawn at `(x, y)` with `plane` is in the world: by the section
 /// drawn there (one that shows `plane` first), the same offset within it, and `plane` if
 /// the section shows it, else its lowest floor. As it is when no section is drawn there.
+///
+/// The client (its WorldMapSection `coord`, as recalled) takes the first section drawn
+/// there and always its lowest floor. This departs from it only for an icon whose plane
+/// is an upper floor of a section showing several: there the icon's plane says which
+/// floor the place is on, where the client's rule would put it on the section's lowest.
+/// In cache 2807 that is six icons (area 29, Fossil Island's caves: plane 1 in squares
+/// and zones showing floors 0 to 3, or 0 and 1); for the other 1,269 both rules agree.
+/// Every icon there is in exactly one section, so the order never decides.
 fn in_world(sections: &[Section], x: u32, y: u32, plane: u8) -> (u32, u32, u8) {
     let mut drawn = sections.iter().filter(|s| s.draws(x, y));
     let Some(first) = drawn.clone().next() else {
@@ -102,14 +116,14 @@ pub fn decode_compositemap(area: u32, b: &[u8]) -> Result<Vec<MapIcon>, MenuErro
     }
     let mut sections = Vec::new();
     for _ in 0..squares {
-        sections.push(Section::read(&mut r, false)?);
+        sections.push(Section::read(&mut r, &what, false)?);
     }
     let zones = r.u16()? as usize;
     if zones * ZONE_RECORD > r.remaining() {
         return Err(r.truncated());
     }
     for _ in 0..zones {
-        sections.push(Section::read(&mut r, true)?);
+        sections.push(Section::read(&mut r, &what, true)?);
     }
     let n = r.u16()? as usize;
     // Each icon takes at least 7 bytes.
@@ -184,6 +198,13 @@ mod tests {
         let got = decode_compositemap(25, &b).unwrap();
         assert_eq!(got[0], MapIcon { element: Some(14), x: 3046, y: 10138, plane: 0 }, "drawn at 46_157 zone (2,6); is at 47_158 zone (4,3)");
         assert_eq!(got[1], MapIcon { element: Some(15), x: 2944, y: 10305, plane: 0 }, "the square drawn where it is");
+        // A record of another type: its layout isn't known, so the file is refused.
+        for (at, kind, record) in [(2, 1, "map square"), (15, 0, "zone"), (15, 2, "zone")] {
+            let mut odd = b.clone();
+            odd[at] = kind;
+            let e = decode_compositemap(25, &odd).unwrap_err().to_string();
+            assert!(e.contains("area 25") && e.contains(&format!("a {record} record of type {kind}")), "{e}");
+        }
     }
 
     #[test]

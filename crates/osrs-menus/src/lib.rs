@@ -51,8 +51,8 @@ const WORLDMAP_DETAILS: u32 = 0;
 const WORLDMAP_COMPOSITE: u32 = 1;
 
 const FILE: &str = "menus.json";
-/// Bumped when the saved shape changes; an older file then loads as `None` (and the
-/// start-up check builds it again). 2: inventory options kept per slot, with sub-ops.
+/// Bumped when the saved shape changes; an older file then loads as `None`, and the app,
+/// seeing it is of an older format ([`older_index`]), builds it again at start-up. 2: inventory options kept per slot, with sub-ops.
 /// 3: object (loc) actions added. (The map labels and NPC tags came later without a bump:
 /// an older index reads as having none, and an older app ignores them.) 4: map labels where
 /// the place is in the world, not where the world map draws it (dungeons moved).
@@ -571,6 +571,17 @@ pub fn load_index(dir: &Path) -> Option<MenuIndex> {
 /// An index as [`index_bytes`] wrote it; `None` if it is not one, or of another format.
 pub fn parse_index(bytes: &[u8]) -> Option<MenuIndex> {
     serde_json::from_slice::<MenuIndex>(bytes).ok().filter(|ix| ix.format == FORMAT)
+}
+
+/// Whether `bytes` are an index an older app saved (of a format before this one's): the
+/// menus were built, and are to be built again. Not one saved by a newer app (that one
+/// keeps its file), and not a file that isn't an index.
+pub fn older_index(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Saved {
+        format: u32,
+    }
+    serde_json::from_slice::<Saved>(bytes).is_ok_and(|s| s.format < FORMAT)
 }
 
 #[cfg(test)]
@@ -1103,7 +1114,12 @@ mod tests {
         let ix = parse_index(saved.as_bytes()).expect("it loads");
         assert_eq!((ix.labels(), ix.npc("Banker")), (None, Some(&strings(&["Bank"])[..])), "without labels, the rest as saved");
         // Format 3's labels are where the world map draws them: not loaded, so built again.
-        assert_eq!(parse_index(saved.replace("\"format\":4", "\"format\":3").as_bytes()), None);
+        let old = saved.replace("\"format\":4", "\"format\":3");
+        assert_eq!(parse_index(old.as_bytes()), None);
+        assert!(older_index(old.as_bytes()), "an older app's index");
+        for not_older in [saved.to_string(), saved.replace("\"format\":4", "\"format\":5"), "not json".into(), "{}".into(), r#"{"format":"3"}"#.into()] {
+            assert!(!older_index(not_older.as_bytes()), "{not_older}");
+        }
         // Saved with labels, or with none built: each read back as it was.
         let built = build_from(CACHE, &labelled_cache()).unwrap();
         for ix in [built.clone(), built.with_labels(None), MenuIndex::from_parts(1, None, [], []).with_labels(Some(Vec::new()))] {

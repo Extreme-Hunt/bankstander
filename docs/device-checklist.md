@@ -280,6 +280,9 @@ it doesn't, write what you saw under the item.
       open the game, then close it. *Expected:* the game shows none there; the app wrote
       the file `{"6":null}`, as the game writes a region it cleared (seen on the phone);
       write down whether the game deletes the file or leaves it.
+      NPC tags differ: when the game clears its last NPC highlight it deletes
+      `groups_hl.json`, while the app, untagging the last NPC,
+      writes `{"6":[]}`; both read as no tags.
     - (e) *A game change survives a Save.* Open the account in the app, then in the game
       tag one more NPC and close it; in the app mark a tile and Save. *Expected:* the
       game shows both: the app wrote its edit on the game's new version.
