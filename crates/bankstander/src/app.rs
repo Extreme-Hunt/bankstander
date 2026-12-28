@@ -278,7 +278,7 @@ struct MenusState {
     /// Where those runs download from (OpenRS2; tests swap in their own).
     source: menus::Source,
     /// The map labels of the menus in use, made once per index (see [`MenusState::labels`]).
-    labels: Option<(Arc<MenuIndex>, Option<LabelIndex>)>,
+    labels: Option<(Arc<MenuIndex>, Option<Arc<LabelIndex>>)>,
 }
 
 impl Default for MenusState {
@@ -290,13 +290,13 @@ impl Default for MenusState {
 impl MenusState {
     /// The menus' map labels, ready for naming places: `None` while the menus aren't built
     /// or were built without labels. Made once for each index in use, not per frame.
-    fn labels(&mut self) -> Option<&LabelIndex> {
+    fn labels(&mut self) -> Option<&Arc<LabelIndex>> {
         let Some(ix) = &self.index else {
             self.labels = None;
             return None;
         };
         if !self.labels.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, ix)) {
-            self.labels = Some((ix.clone(), ix.labels().map(LabelIndex::new)));
+            self.labels = Some((ix.clone(), ix.labels().map(|l| Arc::new(LabelIndex::new(l)))));
         }
         self.labels.as_ref().and_then(|(_, l)| l.as_ref())
     }
@@ -498,9 +498,10 @@ impl App {
             &Repaint::of(ctx),
             move || {
                 let now = std::time::SystemTime::now();
-                let result = match saved.filter(|_| !forced) {
-                    Some(saved) => menus::check(&dir, &saved, now, src.caches_json),
-                    None => menus::rebuild(&dir, now, src.caches_json, src.build),
+                let result = match saved.as_deref().filter(|_| !forced) {
+                    Some(saved) => menus::check(&dir, saved, now, src.caches_json),
+                    // The saved menus' place names may be kept, if the new build has none.
+                    None => menus::rebuild(&dir, now, saved.as_deref(), src.caches_json, src.build),
                 };
                 MenusJob { forced, result }
             },

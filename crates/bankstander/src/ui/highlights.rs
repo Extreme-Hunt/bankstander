@@ -39,8 +39,8 @@ pub(crate) const NO_TAGS_HOW: &str = "Tag-all on an NPC in the game highlights e
 pub(crate) const NO_MARKERS: &str = "No tiles marked yet.";
 /// On Tile markers while the game menus aren't built (and so no map labels).
 pub(crate) const BUILD_MENUS: &str = "The game menus aren't built yet, so places are named by position. Build them in Settings.";
-/// On Tile markers while the game menus are built without map labels (saved by an older
-/// version, or a cache whose map didn't read).
+/// On Tile markers while the game menus are built without place names: built by an older
+/// version, or the cache's map couldn't be read. Refresh menus tries again.
 pub(crate) const NO_LABELS: &str = "The game menus have no place names, so places are named by position. Refresh them in Settings.";
 /// Over the files and lines kept as they are.
 pub(crate) const KEPT_HEAD: &str = "Not shown, kept as they are";
@@ -142,7 +142,7 @@ impl HighlightsView {
     /// `read`: the open account's Highlights. `menus_built`: whether the game menus are;
     /// `labels`: their map labels, if they have them (places are named by them, as they
     /// were when the list was opened). `tiles`: the map's pictures.
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool, labels: Option<&LabelIndex>, tiles: &mut MapTiles) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool, labels: Option<&Arc<LabelIndex>>, tiles: &mut MapTiles) {
         // No action bar (nothing to add yet): the job strip on its own.
         session_bar::job_strip(ui, room);
         let frame = ui.ctx().cumulative_frame_nr();
@@ -205,7 +205,7 @@ impl HighlightsView {
     }
 
     /// The tabs, the search and the list; returns the tile marker tapped.
-    fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, labels: Option<&LabelIndex>, mut entering: bool) -> Option<usize> {
+    fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, labels: Option<&Arc<LabelIndex>>, mut entering: bool) -> Option<usize> {
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         let sides = Margin { top: 0, ..margin };
         // Grouped before the line about place names is drawn, which reads how.

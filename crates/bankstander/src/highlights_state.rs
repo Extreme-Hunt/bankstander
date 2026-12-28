@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use osrs_formats::TileMarker;
+use osrs_formats::{floor_name, TileMarker};
 use osrs_menus::{MapLabel, LABEL_LARGE};
 
 use crate::session::HighlightsRead;
@@ -85,22 +85,30 @@ pub struct Place {
 const REGION: i32 = 64;
 
 /// What a place is known by, in the order places are listed: those named by a label by
-/// name (then by the label's position), then those named by position by their region's
-/// centre, west to east, then south to north (numbers in order, not as text). A label is
-/// known by its name and position, so two labels of one name are two places.
+/// name (in any case first, then exactly, then by the label's position and floor), then
+/// those named by position by their region's centre, west to east, then south to north
+/// (numbers in order, not as text). A label is known by its name and position, so two
+/// labels of one name are two places.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum PlaceKey {
-    Label(String, u32, u32, u8),
+    /// The name lower-cased, the name, x, y, plane.
+    Label(String, String, u32, u32, u8),
     Around(i32, i32),
 }
 
 impl PlaceKey {
-    /// Its name; `shared`: another place has the same label name, so the label's
-    /// position tells them apart ("Upper level (near 3200, 9600)").
-    fn name(&self, shared: bool) -> String {
+    fn label(l: &MapLabel) -> PlaceKey {
+        PlaceKey::Label(l.name.to_lowercase(), l.name.clone(), l.x, l.y, l.plane)
+    }
+
+    /// Its name. `shared`: another place has the same label name, so the label's
+    /// position tells them apart ("Upper level (near 3200, 9600)"); `stacked`: one with
+    /// the same name and position too (another floor), so its floor is added.
+    fn name(&self, shared: bool, stacked: bool) -> String {
         match self {
-            PlaceKey::Label(n, x, y, _) if shared => format!("{n} (near {x}, {y})"),
-            PlaceKey::Label(n, ..) => n.clone(),
+            PlaceKey::Label(_, n, x, y, plane) if stacked => format!("{n} (near {x}, {y}, {})", floor_name(*plane)),
+            PlaceKey::Label(_, n, x, y, _) if shared => format!("{n} (near {x}, {y})"),
+            PlaceKey::Label(_, n, ..) => n.clone(),
             PlaceKey::Around(x, y) => format!("Around {x}, {y}"),
         }
     }
@@ -119,48 +127,67 @@ pub fn group_markers(markers: &[TileMarker], labels: Option<&LabelIndex>) -> Vec
     let mut by_key: BTreeMap<PlaceKey, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
         let near = labels.and_then(|l| l.nearest(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
-        let key = near.map_or_else(|| around(m), |l| PlaceKey::Label(l.name.clone(), l.x, l.y, l.plane));
+        let key = near.map_or_else(|| around(m), PlaceKey::label);
         by_key.entry(key).or_default().push(i);
     }
-    let mut uses: HashMap<&str, usize> = HashMap::new();
+    let mut names: HashMap<&str, usize> = HashMap::new();
+    let mut spots: HashMap<(&str, u32, u32), usize> = HashMap::new();
     for key in by_key.keys() {
-        if let PlaceKey::Label(n, ..) = key {
-            *uses.entry(n.as_str()).or_default() += 1;
+        if let PlaceKey::Label(_, n, x, y, _) = key {
+            *names.entry(n.as_str()).or_default() += 1;
+            *spots.entry((n.as_str(), *x, *y)).or_default() += 1;
         }
     }
-    let shared = |key: &PlaceKey| matches!(key, PlaceKey::Label(n, ..) if uses[n.as_str()] > 1);
-    by_key.iter().map(|(key, markers)| Place { name: key.name(shared(key)), markers: markers.clone() }).collect()
+    by_key
+        .iter()
+        .map(|(key, markers)| {
+            let (shared, stacked) = match key {
+                PlaceKey::Label(_, n, x, y, _) => (names[n.as_str()] > 1, spots[&(n.as_str(), *x, *y)] > 1),
+                PlaceKey::Around(..) => (false, false),
+            };
+            Place { name: key.name(shared, stacked), markers: markers.clone() }
+        })
+        .collect()
 }
 
 /// The places of one Highlights read, kept while it is shown: grouped again only for
-/// another read, or for labels that were there when the list was opened and weren't at
-/// the last grouping (never for labels arriving while it shows).
+/// another read, or on opening the list (with the labels there then). Labels arriving,
+/// changing or going while it shows never regroup it: another read is grouped with the
+/// labels the list was opened with.
 #[derive(Default)]
 pub struct PlaceCache {
-    /// What the places were grouped from: the read and whether labels were used.
-    of: Option<(Arc<HighlightsRead>, bool)>,
-    /// Whether labels were there when the list was last opened.
-    labels_on_entry: bool,
+    /// What the places were grouped from: the read and the labels used (if any).
+    of: Option<(Arc<HighlightsRead>, Option<Arc<LabelIndex>>)>,
+    /// The labels there when the list was last opened.
+    on_entry: Option<Arc<LabelIndex>>,
     places: Vec<Place>,
     /// How many groupings were made (tests).
     groupings: usize,
 }
 
+/// Whether `a` and `b` are the same labels (or both none).
+fn same_labels(a: Option<&Arc<LabelIndex>>, b: Option<&Arc<LabelIndex>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl PlaceCache {
-    /// The places of `read`'s markers. `entering`: the list was just opened, so labels
-    /// there now are used from here on.
-    pub fn places(&mut self, read: &Arc<HighlightsRead>, labels: Option<&LabelIndex>, entering: bool) -> &[Place] {
+    /// The places of `read`'s markers. `entering`: the list was just opened, so the labels
+    /// there now (`labels`) are used from here on; otherwise `labels` is not looked at.
+    pub fn places(&mut self, read: &Arc<HighlightsRead>, labels: Option<&Arc<LabelIndex>>, entering: bool) -> &[Place] {
         if entering {
-            self.labels_on_entry = labels.is_some();
+            self.on_entry = labels.cloned();
         }
-        let use_labels = self.labels_on_entry && labels.is_some();
-        let same = self.of.as_ref().is_some_and(|(r, l)| Arc::ptr_eq(r, read) && *l == use_labels);
+        let same = self.of.as_ref().is_some_and(|(r, l)| Arc::ptr_eq(r, read) && same_labels(l.as_ref(), self.on_entry.as_ref()));
         if !same {
             self.places = match &**read {
-                HighlightsRead::Read(h) => group_markers(&h.markers, labels.filter(|_| use_labels)),
+                HighlightsRead::Read(h) => group_markers(&h.markers, self.on_entry.as_deref()),
                 HighlightsRead::Unreadable(_) => Vec::new(),
             };
-            self.of = Some((read.clone(), use_labels));
+            self.of = Some((read.clone(), self.on_entry.clone()));
             self.groupings += 1;
         }
         &self.places
@@ -169,7 +196,7 @@ impl PlaceCache {
     /// Whether the places shown were grouped with labels (as they were when the list was
     /// opened): else they are named by position.
     pub fn grouped_with_labels(&self) -> bool {
-        self.of.as_ref().is_some_and(|(_, l)| *l)
+        self.of.as_ref().is_some_and(|(_, l)| l.is_some())
     }
 
     /// Whether the places are of another read than `read` (or none yet).
@@ -264,6 +291,14 @@ mod tests {
     }
 
     #[test]
+    fn place_names_sorted_in_any_case() {
+        let ix = LabelIndex::new(&[label("beta", 0, 1000, 1000, 0), label("Alpha", 0, 2000, 2000, 0), label("Gamma", 0, 3000, 3000, 0)]);
+        let ms = [marker(0, 3000, 3000), marker(0, 1000, 1000), marker(0, 2000, 2000)];
+        let names: Vec<String> = group_markers(&ms, Some(&ix)).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Alpha", "beta", "Gamma"], "not capitals first");
+    }
+
+    #[test]
     fn labels_group_markers_by_place_named_first() {
         let ix = LabelIndex::new(&[label("Testville", 0, 3200, 3200, 0), label("Aston", 0, 2900, 3300, 0)]);
         // Two near Testville (in two regions), one near Aston, one near nothing.
@@ -280,6 +315,10 @@ mod tests {
         let named: Vec<(String, Vec<usize>)> = group_markers(&ms, Some(&ix)).into_iter().map(|p| (p.name, p.markers)).collect();
         let want = [("Testville", vec![3]), ("Upper level (near 2600, 9500)", vec![1]), ("Upper level (near 3200, 9600)", vec![0, 2])];
         assert_eq!(named, want.map(|(n, m)| (n.to_string(), m)), "two places, each with its label's position; a unique name plain");
+        // The same name at the same place on two floors: the floor tells them apart.
+        let ix = LabelIndex::new(&[label("Upper level", 0, 3200, 9600, 0), label("Upper level", 1, 3200, 9600, 0)]);
+        let names: Vec<String> = group_markers(&[marker(0, 3200, 9600), marker(1, 3200, 9600)], Some(&ix)).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Upper level (near 3200, 9600, Ground)", "Upper level (near 3200, 9600, Floor 1)"]);
         // Only one of them with markers near: plain.
         let names: Vec<String> = group_markers(&ms[..1], Some(&ix)).into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Upper level"]);
@@ -287,7 +326,7 @@ mod tests {
 
     #[test]
     fn grouping_kept_per_read_and_never_redone_while_shown() {
-        let labels = LabelIndex::default();
+        let labels = Arc::new(LabelIndex::new(&[label("Testville", 0, 3200, 3200, 0)]));
         let mut cache = PlaceCache::default();
         let r = read(vec![marker(0, 3203, 3205)]);
         assert_eq!(cache.places(&r, None, true).len(), 1);
@@ -301,13 +340,29 @@ mod tests {
         // Another read (a disk check, another account) is grouped again, still as on entry.
         let r2 = read(vec![marker(0, 3203, 3205), marker(0, 2934, 3282)]);
         assert!(cache.stale_for(&r2) && !cache.stale_for(&r));
-        assert_eq!(cache.places(&r2, Some(&labels), false).len(), 2);
+        assert_eq!(cache.places(&r2, Some(&labels), false)[1].name, "Around 3232, 3232");
         assert_eq!(cache.groupings(), 2);
         cache.places(&r2, Some(&labels), false);
         assert_eq!(cache.groupings(), 2);
         // The next visit uses the labels there on entry.
-        cache.places(&r2, Some(&labels), true);
+        assert_eq!(cache.places(&r2, Some(&labels), true)[0].name, "Testville");
         assert_eq!(cache.groupings(), 3, "labels known on entry are used");
+        assert!(cache.grouped_with_labels());
+        // Labels going (or changing) mid-visit: kept as grouped, and so is another read.
+        cache.places(&r2, None, false);
+        assert_eq!((cache.groupings(), cache.grouped_with_labels()), (3, true), "losing labels doesn't regroup");
+        let other = Arc::new(LabelIndex::new(&[label("Testford", 0, 3200, 3200, 0)]));
+        cache.places(&r2, Some(&other), false);
+        assert_eq!(cache.groupings(), 3);
+        let r3 = read(vec![marker(0, 3203, 3205)]);
+        assert_eq!(cache.places(&r3, None, false)[0].name, "Testville", "a new read grouped with the labels of entry");
+        // Opening again: the same labels keep the grouping; other labels (a Refresh) regroup.
+        cache.places(&r3, None, true);
+        cache.places(&r3, Some(&labels), true);
+        let n = cache.groupings();
+        cache.places(&r3, Some(&labels), true);
+        assert_eq!(cache.groupings(), n, "the same labels on entry: kept");
+        assert_eq!(cache.places(&r3, Some(&other), true)[0].name, "Testford", "other labels on entry: regrouped");
         // An unreadable folder has no places.
         let bad = Arc::new(HighlightsRead::Unreadable("could not read Highlights".into()));
         assert!(cache.places(&bad, None, true).is_empty());

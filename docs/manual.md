@@ -129,13 +129,18 @@ How the app works, in detail. What it is and how to install it is in the
   ("2934, 3282", "Ground", "Floor 1"). Once the game menus are built, a place is named
   after the nearest place name on the game's world map within 48 tiles,
   preferring one on the marker's floor; markers near the same label are one place, and
-  two places named alike get the label's position added ("… (near 3200, 9600)"). The
+  two places named alike get the label's position added ("… (near 3200, 9600)"), and
+  its floor too where one name is at one spot on two floors. The
   world map's large names (kingdoms, oceans) never name a place. A marker with no name
   near is placed by the middle of its map square ("Around 2912, 3296"). Named places are
-  listed first, by name, then those by position. While the game menus aren't built a line
-  says so and where to build them (Settings); menus built by an older version have no
-  place names, and a line says to refresh them. Places are grouped when the tab opens:
-  menus built while it shows name places (and the line goes) the next time it opens. The search on this tab
+  listed first, by name (in any case), then those by position. While the game menus
+  aren't built a line says so and where to build them (Settings). Place names are missing when the menus were
+  built by an older version or the cache's map couldn't be read: a line says so, and
+  **Refresh menus** tries again (a Refresh that can't read them keeps the names the menus
+  had for the same cache; with none to keep, Results says "Place names couldn't be read;
+  Refresh menus tries again."). Places are grouped when the tab opens:
+  menus built, refreshed or losing their names while it shows change the list (and the
+  line) the next time it opens. The search on this tab
   looks in the places' names.
 - **The map.** A tapped tile marker is shown on a map of the game world, north up, on its
   floor: on a phone the map opens as a page (Back or Escape returns to the list as you left

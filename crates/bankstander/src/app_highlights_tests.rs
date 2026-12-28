@@ -4,7 +4,6 @@
 
 use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
-use crate::highlights_state::LabelIndex;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
 use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
@@ -275,6 +274,35 @@ fn markers_grouped_by_place_with_counts() {
     assert!(h.query_by_role_and_label(Role::RadioButton, "Ground, 1 here").is_some(), "Testford's one marker counted");
 }
 
+/// Menus losing their labels while the list shows (a Refresh that couldn't read them):
+/// the list keeps its names, and no line says they're missing, until it is opened again.
+#[test]
+fn labels_going_mid_visit_keep_names_and_line() {
+    let mut h = harness("hl-labels-gone", PHONE);
+    wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().menus.index = Some(menus_with_labels());
+    set_read(&mut h, sample_with_far_marker());
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    to_markers(&mut h);
+    assert!(shows(&h, "Testville") && !shows(&h, NO_LABELS));
+    let n = app(&h).highlights.places_for_test().groupings();
+    h.state_mut().as_mut().unwrap().menus.index = Some(Arc::new(super::sample_menus(2778)));
+    h.run_steps(5);
+    assert!(shows(&h, "Testville") && !shows(&h, "Around 3232, 3232"), "names kept mid-visit");
+    assert!(!shows(&h, NO_LABELS) && !shows(&h, BUILD_MENUS), "and no line");
+    assert_eq!(app(&h).highlights.places_for_test().groupings(), n, "not regrouped");
+    // A new read meanwhile is grouped with the labels the list was opened with.
+    set_read(&mut h, sample_with_far_marker());
+    assert!(shows(&h, "Testville") && !shows(&h, NO_LABELS));
+    // Opened again: by position, with the line.
+    let tags = tab_label(&h, "NPC highlights");
+    press_label(&mut h, &tags);
+    h.run_steps(2);
+    to_markers(&mut h);
+    assert!(shows(&h, "Around 3232, 3232") && shows(&h, NO_LABELS));
+}
+
 #[test]
 fn labels_arriving_mid_visit_dont_regroup() {
     let mut h = on_highlights("hl-labels-mid", PHONE, sample_with_far_marker());
@@ -300,7 +328,7 @@ fn labels_arriving_mid_visit_dont_regroup() {
     assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "the line goes with the names coming");
     assert!(shows(&h, "Around 3872, 3872"), "a marker near no label keeps its position name");
     // The labels are made once for the menus in use, not per frame; new menus, new labels.
-    let made = |h: &mut AppHarness| h.state_mut().as_mut().unwrap().menus.labels().map(|l| l as *const LabelIndex);
+    let made = |h: &mut AppHarness| h.state_mut().as_mut().unwrap().menus.labels().map(Arc::as_ptr);
     let first = made(&mut h);
     h.run_steps(3);
     assert!(first.is_some() && made(&mut h) == first);

@@ -161,10 +161,13 @@ pub fn save_index(dir: &Path, index: &MenuIndex) -> std::io::Result<()> {
 }
 
 /// "Refresh menus" or "Update menus", on a background thread: builds the index from the
-/// newest cache and saves it into `dir`. Any failure leaves the saved file as it was.
+/// newest cache and saves it into `dir`. Any failure leaves the saved file as it was. A
+/// build whose place names couldn't be read keeps those of `saved` (the menus in use) when
+/// they are of the same cache, so a flaky download never takes away names there were.
 pub fn rebuild(
     dir: &Path,
     now: SystemTime,
+    saved: Option<&MenuIndex>,
     caches_json: impl FnOnce(&Validators) -> Result<CachesJson, MenuError>,
     build: impl FnOnce(&str) -> Result<MenuIndex, MenuError>,
 ) -> Result<Refreshed, Failed> {
@@ -174,7 +177,12 @@ pub fn rebuild(
         CachesJson::Changed { json, validators } => (json, validators),
         CachesJson::NotModified => return Err(failed("the server said nothing changed to a request for the whole list".into())),
     };
-    let index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
+    let mut index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
+    if index.labels().is_none() {
+        if let Some(old) = saved.filter(|s| s.cache_id == index.cache_id).and_then(MenuIndex::labels) {
+            index = index.with_labels(Some(old.to_vec()));
+        }
+    }
     save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
     note_check(dir, now, index.cache_id, &validators);
     Ok(Refreshed::Built(index))
@@ -185,6 +193,10 @@ fn describe(ix: &MenuIndex) -> String {
     let build = ix.build.map(|b| format!(" (build {b})")).unwrap_or_default();
     format!("cache {}{build}: {}, {}", ix.cache_id, count_label(ix.item_count(), "item"), count_label(ix.npc_count(), "NPC"))
 }
+
+/// The Results line for menus built without place names (none could be read, and the
+/// menus in use had none of the same cache to keep).
+pub const NO_PLACE_NAMES: &str = "Place names couldn't be read; Refresh menus tries again.";
 
 /// One line for Settings: what menus are in use.
 pub fn status(index: Option<&MenuIndex>) -> String {
@@ -221,6 +233,9 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
             rep.ok(format!("Built the game menus from {}", describe(ix)));
             if ix.skipped > 0 {
                 rep.ok(format!("{} definitions could not be read and were left out.", ix.skipped));
+            }
+            if ix.labels().is_none() {
+                rep.ok(NO_PLACE_NAMES.to_string());
             }
         }
         Err(e) => {
@@ -376,9 +391,9 @@ mod tests {
             assert!(since.is_empty(), "a rebuild asks for the whole list: {since:?}");
             Ok(CachesJson::Changed { json: caches(2778), validators: etag("\"v1\"") })
         };
-        assert_eq!(rebuild(&dir, now, list, |_| Ok(index(2778))), Ok(Refreshed::Built(index(2778))));
+        assert_eq!(rebuild(&dir, now, None, list, |_| Ok(index(2778))), Ok(Refreshed::Built(index(2778))));
         assert_eq!(last_check(&dir).unwrap().validators, etag("\"v1\""));
-        let e = rebuild(&dir, now, |_: &Validators| Ok(CachesJson::NotModified), |_| unreachable!()).unwrap_err();
+        let e = rebuild(&dir, now, None, |_: &Validators| Ok(CachesJson::NotModified), |_| unreachable!()).unwrap_err();
         assert!(e.at_check, "{e:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -387,7 +402,7 @@ mod tests {
     fn rebuild_builds_saves_and_counts_as_a_check() {
         let dir = scratch("rebuild");
         let now = SystemTime::now();
-        let r = rebuild(&dir, now, |_: &Validators| changed(2778), |json| {
+        let r = rebuild(&dir, now, None, |_: &Validators| changed(2778), |json| {
             assert!(json.contains("2778"), "built from the list just fetched");
             Ok(index(2778))
         });
@@ -398,22 +413,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn label(name: &str) -> osrs_menus::MapLabel {
+        osrs_menus::MapLabel { name: name.into(), x: 3200, y: 3200, plane: 0, size: 0 }
+    }
+
+    /// A Refresh whose place names couldn't be read keeps those of the menus in use, when
+    /// they are of the same cache; else it says so in Results.
+    #[test]
+    fn rebuild_keeps_place_names_of_the_same_cache() {
+        let dir = scratch("keep-labels");
+        let now = SystemTime::now();
+        let saved = index(2778).with_labels(Some(vec![label("Testville")]));
+        let r = rebuild(&dir, now, Some(&saved), |_: &Validators| changed(2778), |_| Ok(index(2778)));
+        assert_eq!(r, Ok(Refreshed::Built(saved.clone())), "the names kept");
+        assert_eq!(osrs_menus::load_index(&dir), Some(saved.clone()), "and saved with them");
+        let job = MenusJob { forced: true, result: r };
+        assert!(report(&job, true).unwrap().1.lines.iter().all(|l| l.text != NO_PLACE_NAMES));
+        // Names read afresh are the new build's own.
+        let fresh = index(2778).with_labels(Some(vec![label("Testford")]));
+        let r = rebuild(&dir, now, Some(&saved), |_: &Validators| changed(2778), |_| Ok(fresh.clone()));
+        assert_eq!(r, Ok(Refreshed::Built(fresh)));
+        // Another cache's names aren't kept (its map may differ): Results says so.
+        let r = rebuild(&dir, now, Some(&saved), |_: &Validators| changed(2779), |_| Ok(index(2779)));
+        assert_eq!(r, Ok(Refreshed::Built(index(2779))));
+        let job = MenusJob { forced: true, result: r };
+        let (_, rep) = report(&job, true).unwrap();
+        assert_eq!((rep.lines.last().map(|l| l.text.as_str()), rep.failures), (Some(NO_PLACE_NAMES), 0));
+        // Nothing saved had names: said too.
+        let r = rebuild(&dir, now, Some(&index(2778)), |_: &Validators| changed(2778), |_| Ok(index(2778)));
+        assert_eq!(r, Ok(Refreshed::Built(index(2778))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn failed_rebuild_keeps_the_saved_index() {
         let dir = scratch("failed");
         save_index(&dir, &index(2777)).unwrap();
         let before = std::fs::read(dir.join("menus.json")).unwrap();
         let now = SystemTime::now();
-        let e = rebuild(&dir, now, |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
+        let e = rebuild(&dir, now, None, |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
         assert!(e.at_check);
         let e = e.message;
         assert!(e.starts_with("Could not check for a newer cache") && e.contains("timed out"), "{e}");
-        let e = rebuild(&dir, now, |_: &Validators| changed(2778), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
+        let e = rebuild(&dir, now, None, |_: &Validators| changed(2778), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
         assert!(e.starts_with("Could not build the menus") && e.contains("item 3"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         // A save that fails (the atomic write's temp path is a directory) is a failure too.
         std::fs::create_dir(dir.join("menus.json.osrs-tmp")).unwrap();
-        let e = rebuild(&dir, now, |_: &Validators| changed(2778), |_| Ok(index(2778))).unwrap_err().message;
+        let e = rebuild(&dir, now, None, |_: &Validators| changed(2778), |_| Ok(index(2778))).unwrap_err().message;
         assert!(e.starts_with("Could not save the menus"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         let _ = std::fs::remove_dir_all(&dir);
