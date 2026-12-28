@@ -446,7 +446,13 @@ impl AccountsScreen {
         }
         // An account that never set a Shift-click swap has no entryswapsalt.dat: normal,
         // not said. The files the game always writes are.
-        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None)) && r.kind != FileKind::EntrySwapsAlt).map(|r| r.kind.file_name()).collect();
+        let missing: Vec<&str> = rows
+            .iter()
+            .filter(|r| matches!(r.info.as_deref(), Ok([])))
+            .filter_map(|r| r.kind.single())
+            .filter(|k| *k != FileKind::EntrySwapsAlt)
+            .map(|k| k.file_name())
+            .collect();
         (!missing.is_empty()).then(|| (format!("Missing {}", missing.join(", ")), theme::MUTED))
     }
 

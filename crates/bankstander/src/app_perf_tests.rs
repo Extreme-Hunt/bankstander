@@ -136,8 +136,8 @@ fn copy_cost() {
         assert_eq!(acc.last_backup.get(a).copied(), newest(a), "{a:?}");
         assert!(acc.backups.contains(a) && acc.copies.contains(a), "{a:?}");
     }
-    let row = acc.status.iter().find(|r| r.account == alt && r.kind == FileKind::EntrySwaps).unwrap();
-    assert_eq!(row.info.as_ref().unwrap().as_ref().unwrap().size, SWAPS_ALT.len() as u64, "the target's new file");
+    let row = acc.status.iter().find(|r| r.account == alt && r.kind == FileKind::EntrySwaps.into()).unwrap();
+    assert_eq!(row.info.as_ref().unwrap()[0].1.size, SWAPS_ALT.len() as u64, "the target's new file");
     assert_eq!(got.jobs, COPY_JOBS, "{got}");
     assert_eq!(got.cmds, COPY_CMDS, "{got}");
 }

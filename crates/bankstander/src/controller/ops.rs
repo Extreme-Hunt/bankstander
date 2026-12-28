@@ -171,7 +171,7 @@ impl Controller {
         let ok = self.accepted.versions().clone();
         self.start(CHECKING_CLOSED, move |fs| {
             let closed = osrs_sync::check_closed(fs);
-            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &d.kinds(), &ok, d.from_copy.is_some()));
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &kinds_of(&d.kinds()), &ok, d.from_copy.is_some()));
             Job::CopyClosed { closed, found, dialog: d }
         });
     }
@@ -241,7 +241,7 @@ impl Controller {
         self.start(CHECKING, move |fs| {
             // Against what the copy writes: the source's game files, or its copy as it is
             // when copied from it (see `sync_op`).
-            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds, &ok, d.from_copy.is_some());
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds_of(&kinds), &ok, d.from_copy.is_some());
             Job::CopyChecked { dialog: d, found }
         });
     }
@@ -360,7 +360,7 @@ impl Controller {
         self.names_next = true;
         let (clock, ok) = (self.clock.clone(), self.accepted.versions().clone());
         self.start("Restoring…", move |fs| {
-            let result = osrs_sync::restore_kinds_to_game(fs, &l, &a, &set, &only, clock.now(), &ok).map_err(Refusal::from);
+            let result = osrs_sync::restore_kinds_to_game(fs, &l, &a, &set, &kinds_of(&only), clock.now(), &ok).map_err(Refusal::from);
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
@@ -515,4 +515,9 @@ impl Controller {
             Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result }, None)
         });
     }
+}
+
+/// The carrying code's kinds of the game files `kinds` (Task 2.5 moves the app to `Kind`).
+fn kinds_of(kinds: &[FileKind]) -> Vec<osrs_sync::Kind> {
+    kinds.iter().map(|&k| k.into()).collect()
 }

@@ -1,3 +1,4 @@
+use crate::kind::RelName;
 use crate::layout::AccountId;
 use chrono::{DateTime, Utc};
 use std::fmt;
@@ -7,8 +8,9 @@ use std::path::{Path, PathBuf};
 /// One end of a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
-    /// `name` in `account`'s game folder.
-    Game { account: AccountId, name: String },
+    /// The file `name` (all of it: a file in a folder keeps its folder) in `account`'s
+    /// game folder.
+    Game { account: AccountId, name: RelName },
     /// `account`'s working copy at `path` (see `Layout::current_path`).
     Copy { account: AccountId, path: PathBuf },
     /// Any other file outside the game, e.g. in a folder opened on the desktop.
@@ -21,7 +23,8 @@ impl End {
     /// The file name at this end.
     pub fn name(&self) -> String {
         match self {
-            End::Game { name, .. } | End::Edited(name) => name.clone(),
+            End::Game { name, .. } => name.to_string(),
+            End::Edited(name) => name.clone(),
             End::File(p) | End::Copy { path: p, .. } => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         }
     }
@@ -350,6 +353,23 @@ mod tests {
     fn unknown_account_is_said_plainly() {
         let r = Refused::UnknownAccount("u0-42".into());
         assert_eq!(r.to_string(), "Account u0-42 is not in the game on this device; log in with it once first");
+    }
+
+    /// A game file inside a folder is named whole (`End::Game` keeps the whole `RelName`):
+    /// a push to it, a copy from it and a failure about it say `Tst/50_50_thl.json`.
+    #[test]
+    fn a_game_file_in_a_folder_is_named_whole() {
+        let a = AccountId::fixture(crate::Place::U0);
+        let name = RelName::new("Tst/50_50_thl.json").unwrap();
+        let game = End::Game { account: a.clone(), name };
+        assert_eq!(game.name(), "Tst/50_50_thl.json");
+        let base = Path::new("/s");
+        let copy = End::Copy { account: a.clone(), path: base.join("current").join(a.key()).join("Tst").join("50_50_thl.json") };
+        let key = a.key();
+        let pushed = Subject::Copied { from: copy, to: game.clone() };
+        assert_eq!(pushed.text(base, &|a| a.key()), format!("{key}'s settings -> {key}: Tst/50_50_thl.json"));
+        let restored = Subject::Created { from: End::File(base.join("x.json")), to: game };
+        assert_eq!(restored.text(base, &|a| a.key()), format!("x.json -> {key}: Tst/50_50_thl.json (new file)"));
     }
 
     /// Merging a report keeps every line and every counter.

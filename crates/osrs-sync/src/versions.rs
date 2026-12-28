@@ -4,6 +4,7 @@
 //! parses with the known layout and writes back to exactly its bytes (see
 //! `SwapFile::parse_any_version`, `Prefs::parse_any_version`).
 
+use crate::kind::{Kind, RelName};
 use crate::layout::FileKind;
 use osrs_formats::{Prefs, SwapFile};
 
@@ -134,16 +135,23 @@ impl Versions {
         }
         Err(Unusable { version, clean })
     }
+
+    /// [`Versions::check`] of a file of `kind`: a game file's (`Kind::single`); a file of
+    /// no game file kind has no version here.
+    pub(crate) fn check_kind(&self, kind: Kind, data: &[u8]) -> Result<(), Unusable> {
+        kind.single().map_or(Ok(()), |k| self.check(k, data))
+    }
 }
 
-/// Whether `rule` lets `new`, a `kind` file, be written over `disk` (`None`: missing).
+/// Whether `rule` lets `new`, the file `name`, be written over `disk` (`None`: missing).
 /// Under [`VersionRule::Keep`] it is refused when `disk` isn't damaged (see
 /// `ops::looks_damaged_at_rest`: a write runs with the game closed) and is in another
-/// version than `new`, or when `new` is in a version the answers don't allow. `Err` is
-/// the line's text, naming the file.
-pub(crate) fn version_guard(rule: VersionRule, kind: FileKind, disk: Option<&[u8]>, new: &[u8]) -> Result<(), String> {
+/// version than `new`, or when `new` is in a version the answers don't allow. Only a game
+/// file has a version (`Kind::single` of the kind owning `name`). `Err` is the line's
+/// text, naming the file.
+pub(crate) fn version_guard(rule: VersionRule, name: &RelName, disk: Option<&[u8]>, new: &[u8]) -> Result<(), String> {
     let VersionRule::Keep(ok) = rule else { return Ok(()) };
-    let name = kind.file_name();
+    let Some(kind) = Kind::owning(name).and_then(|k| k.single()) else { return Ok(()) };
     if let Some(disk) = disk.filter(|d| crate::ops::looks_damaged_at_rest(kind, d).is_none()) {
         let (disk_v, new_v) = (version_of(kind, disk), version_of(kind, new));
         if !same_version(&disk_v, &new_v) {

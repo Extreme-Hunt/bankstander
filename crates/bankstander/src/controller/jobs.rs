@@ -485,6 +485,7 @@ pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<
     let src = PushSource::From(from.clone());
     // The targets are this device's accounts: the PC client's, or the phone's.
     let pc = to.first().map_or(from.place, |t| t.place) == Place::Pc;
+    let kinds: Vec<osrs_sync::Kind> = kinds.iter().map(|&k| k.into()).collect();
     let pushed = if pc { osrs_sync::push_pc(fs, l, &src, &to, &kinds, at, ok) } else { osrs_sync::push(fs, l, &src, &to, &kinds, at, ok) }?;
     rep.append(pushed);
     Ok(rep)

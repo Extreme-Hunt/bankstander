@@ -239,7 +239,7 @@ mod tests {
 
     fn push_lines(src: PushSource) -> Vec<String> {
         let (fs, l) = seeded();
-        let rep = osrs_sync::push(&fs, &l, &src, &fixture(), &FileKind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &src, &fixture(), osrs_sync::Kind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         texts(&rep, &l)
     }
@@ -274,10 +274,10 @@ mod tests {
         let base = alt.base(&l).unwrap().to_string_lossy().replace('\\', "/");
         fs.put(&format!("{base}/preferences2.dat"), PREFS);
         // Its own copy: it has none, so there is nothing to make entryswaps.dat from.
-        let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), &FileKind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), osrs_sync::Kind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 6789 · Personal: no entryswaps.dat (skipped)"), "{lines:#?}");
-        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), &FileKind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), osrs_sync::Kind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_run_logs_what_it_wrote_by_key() {
         let (fs, l) = seeded();
-        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), &fixture()[1..], &FileKind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), &fixture()[1..], osrs_sync::Kind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
         let line = run_log_line(&run("Copy Test Main · Personal to 1 account", Ok(rep)));
         assert!(line.starts_with("Copy: wrote "), "{line}");
         assert!(line.contains("entryswaps.dat of u10-…2222"), "{line}");

@@ -1378,7 +1378,7 @@ fn with_sync_content(app: &mut App) {
     let report = crate::test_support::pull_every(&fs, &l, at);
     let status = FileKind::ALL
         .iter()
-        .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Ok(Some(FileInfo { size: 1234, modified: None })) })
+        .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind: kind.into(), info: Ok(vec![(osrs_sync::RelName::of(kind), FileInfo { size: 1234, modified: None })]) })
         .collect();
     app.ctl.show_for_test(status, "Pull", "22:45:05", l.sync_dir.clone(), report);
 }

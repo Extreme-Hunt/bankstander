@@ -77,8 +77,8 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
         .flat_map(|(account, _)| {
             FileKind::ALL.iter().map(move |&kind| StatusRow {
                 account: account.clone(),
-                kind,
-                info: Ok(Some(FileInfo { size: 123_456, modified: Some(at) })),
+                kind: kind.into(),
+                info: Ok(vec![(osrs_sync::RelName::of(kind), FileInfo { size: 123_456, modified: Some(at) })]),
             })
         })
         .collect();
