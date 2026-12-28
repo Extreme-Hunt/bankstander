@@ -251,11 +251,12 @@ pub fn tag_line(name: &str, options: &[impl AsRef<str>]) -> Option<String> {
     Some(line)
 }
 
-/// Whether `t` is the tag of `name` with `options` (both padded to [`TAG_SLOTS`]).
+/// Whether `t` is the tag of `name` with `options`, both compared padded to [`TAG_SLOTS`]
+/// (a `TagAll` built by hand with fewer slots compares as padded too); false when either
+/// has more than [`TAG_SLOTS`].
 pub fn same_tag(t: &TagAll, name: &str, options: &[impl AsRef<str>]) -> bool {
-    t.name == name
-        && options.len() <= TAG_SLOTS
-        && t.options.iter().enumerate().all(|(slot, o)| o == options.get(slot).map_or("", |o| o.as_ref()))
+    let slot = |slot: usize| (t.options.get(slot).map_or("", String::as_str), options.get(slot).map_or("", |o| o.as_ref()));
+    t.name == name && t.options.len() <= TAG_SLOTS && options.len() <= TAG_SLOTS && (0..TAG_SLOTS).all(|n| slot(n).0 == slot(n).1)
 }
 
 /// The edit that marks world tile `(x, y)` on `plane`: its region's file and the line
@@ -291,11 +292,14 @@ fn identity(file: &str, region: Option<(u8, u8)>, line: &str) -> Identity {
 /// appended to "6" unless an entry of the same identity is there (a tag: the same name and
 /// padded options; a tile: the same floor and position). Everything else stays as it was,
 /// byte for byte: the other keys and their values, the key order, lines of other shapes
-/// under "6", the layout and a byte order mark. A file not there that gets a line is made
-/// as the game writes it, `{"6":[...]}`; one emptied keeps `{"6":[]}`.
+/// under "6", the layout around the lines kept and a byte order mark. Only the "6" list's
+/// own inside is laid out anew where it is or becomes empty: an emptied list is `[]`, and
+/// lines added to a list that held none go straight between its brackets. A file not there
+/// that gets a line is made as the game writes it, `{"6":[...]}`; one emptied keeps
+/// `{"6":[]}`.
 ///
-/// Refused when an edit targets a file the view keeps as unknown, unparsable or too large,
-/// or one whose "6" is not a list.
+/// Refused when an edit targets a file [`editable`] refuses, or when the edited file would
+/// be over 1 MiB (the view wouldn't read it).
 pub fn apply_edits<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     add: impl IntoIterator<Item = &'a LineEdit>,
@@ -318,6 +322,18 @@ pub fn apply_edits<'a>(
     Ok(out)
 }
 
+/// Whether lines can be edited in `file` as it is on disk (`data`): refused, with what the
+/// view says of it, when the view keeps it as unknown, unparsable or too large, or when its
+/// "6" is not a list (it can't take a line). Lines it can't show don't stop edits.
+pub fn editable(file: &str, data: &[u8]) -> Result<(), EditRefused> {
+    let refused = |why| Err(EditRefused::NotEditable { file: file.to_string(), why });
+    match Highlights::default().read_file(file, data) {
+        Some(why @ (KeptWhy::Unknown | KeptWhy::Unparsable(_) | KeptWhy::TooLarge)) => refused(why),
+        Some(why) if object(data).is_ok_and(|keys| keys.get(SLOT).is_some_and(|v| !v.is_array())) => refused(why),
+        _ => Ok(()),
+    }
+}
+
 /// `file`'s new bytes after the edits, None when they change nothing.
 fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&str>) -> Result<Option<Vec<u8>>, EditRefused> {
     let refused = |why| EditRefused::NotEditable { file: file.to_string(), why };
@@ -330,12 +346,7 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
         let lines: Vec<&str> = add.iter().copied().filter(|l| seen.insert(identity(file, region, l))).collect();
         return Ok((!lines.is_empty()).then(|| format!(r#"{{"6":{}}}"#, json_text(&lines)).into_bytes()));
     };
-    // The view's reasons, so what is refused here is what the view keeps.
-    match Highlights::default().read_file(file, data) {
-        Some(why @ (KeptWhy::Unknown | KeptWhy::Unparsable(_) | KeptWhy::TooLarge)) => return Err(refused(why)),
-        Some(why) if object(data).is_ok_and(|keys| keys.get(SLOT).is_some_and(|v| !v.is_array())) => return Err(refused(why)),
-        _ => {}
-    }
+    editable(file, data)?;
     let bom = if data.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
     // `object` accepted it: valid UTF-8 JSON.
     let text = std::str::from_utf8(&data[bom..]).map_err(|e| refused(KeptWhy::Unparsable(e.to_string())))?;
@@ -373,7 +384,11 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
         },
     };
     let body = &data[bom..];
-    Ok(Some([&data[..bom], &body[..at.start], new.as_bytes(), &body[at.end..]].concat()))
+    let out = [&data[..bom], &body[..at.start], new.as_bytes(), &body[at.end..]].concat();
+    if out.len() > MAX_FILE {
+        return Err(refused(KeptWhy::TooLarge));
+    }
+    Ok(Some(out))
 }
 
 /// Lines as a compact JSON list.
@@ -802,6 +817,9 @@ mod tests {
         assert!(same_tag(&h.tags[1], "Banker", &[] as &[&str]));
         assert!(!same_tag(&h.tags[1], "banker", &[] as &[&str]));
         assert!(!same_tag(&h.tags[1], "Banker", &[""; 11]), "more than ten slots is no tag");
+        let short = TagAll { key: String::new(), line: String::new(), name: "Banker".into(), options: vec!["Talk-to".into()] };
+        assert!(same_tag(&short, "Banker", &["Talk-to", ""]), "a hand-made tag compares padded");
+        assert!(!same_tag(&short, "Banker", &[] as &[&str]));
     }
 
     #[test]
@@ -854,6 +872,34 @@ mod tests {
         let data = r#"{"6":["9,9","0,1,1",7,"0,2,2"],"0":["0,3,3"]}"#;
         let got = apply(&[("50_50_thl.json", data)], &[edit("50_50_thl.json", "0,4,4")], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
         assert_eq!(got, one("50_50_thl.json", r#"{"6":["9,9",7,"0,2,2","0,4,4"],"0":["0,3,3"]}"#));
+    }
+
+    #[test]
+    fn edit_past_one_mib_refused() {
+        let line = "0,1,1";
+        let fill = (1 << 20) - r#"{"6":["0,1,1"]}"#.len();
+        let data = format!(r#"{{"6":["{line}"]}}{}"#, " ".repeat(fill));
+        assert_eq!(data.len(), 1 << 20);
+        assert!(editable("50_50_thl.json", data.as_bytes()).is_ok());
+        let got = apply(&[("50_50_thl.json", &data)], &[edit("50_50_thl.json", "0,2,2")], &[]);
+        assert_eq!(got, Err(EditRefused::NotEditable { file: "50_50_thl.json".into(), why: KeptWhy::TooLarge }));
+        // Shrinking it is fine.
+        assert!(apply(&[("50_50_thl.json", &data)], &[], &[edit("50_50_thl.json", line)]).is_ok());
+    }
+
+    #[test]
+    fn editable_per_file() {
+        let not_list = KeptWhy::OtherLines { lines: 0, entries: 1 };
+        let refused = |file: &str, why: KeptWhy| Err(EditRefused::NotEditable { file: file.into(), why });
+        assert_eq!(editable(GROUPS, br#"{"6":"text"}"#), refused(GROUPS, not_list.clone()));
+        assert_eq!(editable(GROUPS, br#"{"0":[],"\u0036":null}"#), refused(GROUPS, not_list));
+        assert_eq!(editable("notes.json", b"{}"), refused("notes.json", KeptWhy::Unknown));
+        assert!(matches!(editable(GROUPS, b"{"), Err(EditRefused::NotEditable { why: KeptWhy::Unparsable(_), .. })));
+        assert_eq!(editable("50_50_thl.json", &[b' '; (1 << 20) + 1]), refused("50_50_thl.json", KeptWhy::TooLarge));
+        for ok in [r#"{"6":[],"0":"text"}"#, r#"{"3":{"a":1},"6":["x",1]}"#, r#"{"0":5}"#, "{}", "\u{feff}{}"] {
+            assert_eq!(editable(GROUPS, ok.as_bytes()), Ok(()), "{ok}");
+            assert_eq!(editable("50_50_thl.json", ok.as_bytes()), Ok(()), "{ok}");
+        }
     }
 
     #[test]
