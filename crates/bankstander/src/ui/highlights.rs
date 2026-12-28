@@ -69,6 +69,10 @@ pub(crate) const TAGS_UNREADABLE: &str = "The NPC highlights file can't be read.
 pub(crate) const MARKERS_UNREADABLE: &str = "Some tile marker files can't be read.";
 /// Under a folder that can't be read: nothing here changes it.
 pub(crate) const READ_ONLY: &str = "Nothing here can be changed until the folder can be read.";
+/// Over a folder that can't be read, then why (its file by name: see `session`).
+pub(crate) const UNREADABLE: &str = "Highlights couldn't be read: ";
+/// Its button: reads the folder again.
+pub(crate) const TRY_AGAIN: &str = "Try again";
 
 /// The bottom bar's buttons.
 pub(crate) const TAG_ALL: &str = "+ Tag all\u{2026}";
@@ -210,6 +214,9 @@ pub struct HighlightsView {
     /// The edit made this frame came from the map's bar, which is still shown: its Undo
     /// goes there (`takes_snack`), not in a toast over the map.
     bar_edit: bool,
+    /// "Try again" pressed under a folder that can't be read, for the app to do
+    /// (`take_try_again`).
+    try_again: bool,
 }
 
 /// One row of a list: all are one height, so only those in view are laid out.
@@ -281,6 +288,11 @@ impl HighlightsView {
         self.snack = toast.actions.first().map(|(_, a)| (toast.text.clone(), a.clone()));
     }
 
+    /// "Try again", once pressed: the app reads the folder again (a disk check).
+    pub fn take_try_again(&mut self) -> bool {
+        std::mem::take(&mut self.try_again)
+    }
+
     /// The map bar's Undo, once pressed: the app does it as a toast's.
     pub fn take_undo(&mut self) -> Option<ToastAction> {
         self.undo.take()
@@ -345,8 +357,10 @@ impl HighlightsView {
     /// menus, if built (Tag all's NPCs); `labels`: their map labels, if they have them
     /// (places are named by them, as they were when the list was opened). `tiles`: the
     /// map's pictures. `map_at`: where marking last looked on this device, if anywhere.
+    /// `can_check`: the folder can be read again now (its "Try again" works when it can't
+    /// be read).
     #[allow(clippy::too_many_arguments)]
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, menus: Option<&Arc<MenuIndex>>, labels: Option<&Arc<LabelIndex>>, tiles: &mut MapTiles, map_at: Option<(i32, i32, u8)>) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, menus: Option<&Arc<MenuIndex>>, labels: Option<&Arc<LabelIndex>>, tiles: &mut MapTiles, map_at: Option<(i32, i32, u8)>, can_check: bool) {
         let read = session.highlights();
         let menus_built = menus.is_some();
         let frame = ui.ctx().cumulative_frame_nr();
@@ -372,8 +386,9 @@ impl HighlightsView {
             HighlightsRead::Unreadable(why) => {
                 // Nothing to add to: the job strip on its own.
                 session_bar::job_strip(ui, room);
-                let text = format!("The Highlights folder can't be read: {why}");
-                widgets::note(ui, RichText::new(text).color(theme::DANGER));
+                // Often the game writing a file as it was read: "Try again" reads it again.
+                let text = format!("{UNREADABLE}{why}");
+                self.try_again |= Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| widgets::danger_note(ui, &text, TRY_AGAIN, can_check)).inner;
                 return widgets::note(ui, RichText::new(READ_ONLY).color(theme::MUTED));
             }
         };

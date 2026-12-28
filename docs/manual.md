@@ -167,7 +167,10 @@ How the app works, in detail. What it is and how to install it is in the
   lines of a shape this version can't show (after a game update, say), the tab says so
   ("groups_hl.json has 12 lines this version can't show; they're kept as they are.")
   rather than "none yet". A folder that can't be read says so and why, never "none", and
-  says that nothing there can be changed until it can be read.
+  says that nothing there can be changed until it can be read. Most often the game was
+  writing a file as it was read (the file is named: "46_51_thl.json changed while it was
+  being read"); such a file is read again (up to twice) straight away, and **Try again** reads the folder
+  again. The full path and the error's words are in the log.
 - **Highlights: editing.** Edits here are changes like any other: the change count, Undo
   and a toast with **Undo** for each, and **Save** writes them (into the game's
   `Highlights/` folder, made if it is missing). Under each tab is its button: **+ Tag

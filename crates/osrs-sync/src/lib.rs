@@ -25,8 +25,8 @@ pub use backup::{last_backup_at, list_backups, list_backups_strict, parse_backup
 pub use delete::{backups_to_delete, delete_account, delete_plan, BackupsToDelete, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::{counting::Counting, MemFs};
-pub use fs::{write_atomic, Entry, TMP_SUFFIX, EntryKind, FileInfo, Fs, LocalFs, ORIGIN_PREFIX, SET_COMPLETE};
-pub use kind::{highlight_file, highlights_damage, names_in, read_set, read_set_with, stat_sets, FileSet, Kind, RelName, Shape};
+pub use fs::{is_torn, torn, write_atomic, Entry, TMP_SUFFIX, EntryKind, FileInfo, Fs, LocalFs, ORIGIN_PREFIX, SET_COMPLETE};
+pub use kind::{highlight_file, highlights_damage, names_in, read_set, read_set_with, stat_sets, FileSet, Kind, RelName, SetFileError, Shape};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
     back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, pull_account_kinds, push, push_pc, save_profile, status_for, NotOpened, PushSource, SaveTarget,

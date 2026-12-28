@@ -572,11 +572,32 @@ fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[Pa
     let set = match osrs_sync::read_set_with(fs, &shape, &base, also) {
         Ok((set, _)) => set,
         Err(e) => {
-            let osrs_sync::Shape::Folder { dir, .. } = shape else { return (HighlightsRead::Unreadable(e.to_string()), FileSet::new()) };
-            return (HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display())), FileSet::new());
+            let at = match shape {
+                osrs_sync::Shape::Folder { dir, .. } => base.join(dir),
+                osrs_sync::Shape::One(_) => base,
+            };
+            log::warn!("{}", osrs_sync::log_safe(&format!("Highlights not read: could not read {}: {e}", at.display())));
+            return (HighlightsRead::Unreadable(unreadable_why(&e)), FileSet::new());
         }
     };
     (read_of(&set), set)
+}
+
+/// Why the Highlights couldn't be read (`e`), as the screen says it after "Highlights
+/// couldn't be read: ": a file by its name alone, never the folder's path nor the account
+/// (the log has those, and the error's words).
+fn unreadable_why(e: &std::io::Error) -> String {
+    let Some(f) = e.get_ref().and_then(|i| i.downcast_ref::<osrs_sync::SetFileError>()) else {
+        return "its folder couldn't be listed. The log has the details.".into();
+    };
+    let name = f.name.as_str().rsplit('/').next().unwrap_or_default();
+    if osrs_sync::is_torn(&f.error) {
+        format!("{name} changed while it was being read. The game may be writing it.")
+    } else if f.error.kind() == std::io::ErrorKind::NotFound {
+        format!("{name} was gone when it was read. The game may be writing it.")
+    } else {
+        format!("reading {name} failed. The log has the details.")
+    }
 }
 
 /// What the Highlights files `set` read as. The model knows the files by their own
@@ -2412,7 +2433,7 @@ mod tests {
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let w = Workspace::load(&fs, l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
-        assert!(why.contains("Highlights") && why.contains("listing blocked"), "{why}");
+        assert_eq!(why, "its folder couldn't be listed. The log has the details.", "no path: the log has it");
         for k in FileKind::ALL {
             assert!(w.session.original(k).is_some(), "{k:?} loaded");
         }
@@ -2430,8 +2451,25 @@ mod tests {
         fs.vanish_on_read(&game_highlight(&l, "groups_hl.json"));
         let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
         let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
-        assert!(why.contains("groups_hl.json"), "{why}");
+        assert_eq!(why, "groups_hl.json was gone when it was read. The game may be writing it.");
         assert!(FileKind::ALL.into_iter().all(|k| w.session.original(k).is_some()), "the three files loaded");
+    }
+
+    /// A Highlights file whose read was torn (the game writing it) is said plainly, by
+    /// its name alone; another file's failure says the log has why.
+    #[test]
+    fn torn_file_is_said_plainly() {
+        let (fs, l) = seeded(PREFS);
+        fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":[]}"#);
+        fs.put(&game_highlight(&l, "46_51_thl.json"), br#"{"6":["0,1,1"]}"#);
+        fs.tear_reads(&game_highlight(&l, "46_51_thl.json"), 1);
+        let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
+        assert_eq!(why, "46_51_thl.json changed while it was being read. The game may be writing it.");
+        let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
+        assert!(matches!(&*w.session.highlights(), HighlightsRead::Read(_)), "read whole the next time");
+        let failed = osrs_sync::SetFileError { name: osrs_sync::RelName::new("Highlights/46_51_thl.json").unwrap(), error: std::io::Error::other("su: denied") };
+        assert_eq!(unreadable_why(&std::io::Error::other(failed)), "reading 46_51_thl.json failed. The log has the details.");
     }
 
     #[test]
@@ -4085,7 +4123,7 @@ mod tests {
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let mut s = Session::load(&fs, &l, game());
         let why = s.highlights_editable().unwrap_err();
-        assert!(why.starts_with("Highlights can't be changed: ") && why.contains("listing blocked"), "{why}");
+        assert_eq!(why, "Highlights can't be changed: its folder couldn't be listed. The log has the details.");
         assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Err(why.clone()));
         assert_eq!(s.mark_tile(2934, 3282, 0), Err(why));
         assert_eq!((s.dirty(), s.changes(), s.can_undo()), (Vec::new(), 0, false));

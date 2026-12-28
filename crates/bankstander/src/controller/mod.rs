@@ -1010,6 +1010,12 @@ impl Controller {
         self.jobs.job.is_none() && !self.prompts.open()
     }
 
+    /// Whether the files can be checked again now (Highlights' "Try again"): [`Self::idle`],
+    /// and no quiet disk read already running.
+    pub(crate) fn can_check_again(&self) -> bool {
+        self.idle() && self.jobs.quiet.is_none()
+    }
+
     #[cfg(not(target_os = "android"))]
     fn ask_sync_dir(&mut self) -> bool {
         #[cfg(test)]

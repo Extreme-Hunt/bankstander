@@ -231,6 +231,26 @@ impl std::fmt::Display for RelName {
     }
 }
 
+/// A file of a set that couldn't be read ([`read_set_with`]): its name and why, read as
+/// `<name>: <why>`. Its error's kind is the file's error's.
+#[derive(Debug)]
+pub struct SetFileError {
+    pub name: RelName,
+    pub error: io::Error,
+}
+
+impl std::fmt::Display for SetFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.name, self.error)
+    }
+}
+
+impl std::error::Error for SetFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// A kind's files and their bytes; empty when it has none.
 pub type FileSet = BTreeMap<RelName, Vec<u8>>;
 
@@ -319,7 +339,7 @@ pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf]) 
         return Err(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
     }
     let extra = read.split_off(names.len());
-    let set = names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n.clone(), d)).map_err(|e| io::Error::new(e.kind(), format!("{n}: {e}")))).collect::<io::Result<FileSet>>()?;
+    let set = names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n.clone(), d)).map_err(|e| io::Error::new(e.kind(), SetFileError { name: n.clone(), error: e }))).collect::<io::Result<FileSet>>()?;
     Ok((set, extra))
 }
 

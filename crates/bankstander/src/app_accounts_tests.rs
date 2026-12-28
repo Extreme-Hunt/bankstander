@@ -3401,6 +3401,39 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     assert!(session_clean(&h), "nothing left");
 }
 
+/// A Highlights file torn as it was read (the game writing it): the screen says so by the
+/// file's name alone (no folder path, no account id), refuses edits, and its "Try again"
+/// reads the folder again, which now reads: the list shows.
+#[test]
+fn torn_highlights_try_again_reads_them() {
+    use crate::ui::highlights::{READ_ONLY, TAG_ALL, TRY_AGAIN, UNREADABLE};
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    let tiles = game_hl(&l, &main, "46_51_thl.json");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    fs.put(&tiles, br#"{"6":["0,0,23"]}"#);
+    let mut h = phone_on("acct-hl-torn", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    fs.tear_reads(&tiles, 1);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    assert_eq!(open_highlights(&h), None, "torn: unreadable");
+    show(&mut h, Screen::Highlights);
+    let said = format!("{UNREADABLE}46_51_thl.json changed while it was being read. The game may be writing it.");
+    assert!(shown(&h, &said), "said plainly");
+    let paths = |x: &str| x.contains("couldn't be read") && (x.contains('/') || x.contains(&main.id));
+    assert!(h.query_all_by(|n| n.label().is_some_and(|x| paths(&x))).next().is_none(), "no path, no account id");
+    assert!(shown(&h, READ_ONLY) && h.query_by_role_and_label(Role::Button, TAG_ALL).is_none(), "still read-only");
+    assert!(!h.get_by_role_and_label(Role::Button, TRY_AGAIN).accesskit_node().is_disabled(), "ready");
+    press_label(&mut h, TRY_AGAIN);
+    wait_idle(&mut h);
+    assert_eq!(open_highlights(&h), Some((vec!["Zz Game".to_string()], 1)), "read again");
+    assert!(!shown(&h, &said) && h.query_by_role_and_label(Role::Button, TRY_AGAIN).is_none(), "the note gone");
+    assert!(h.query_all_by_label_contains("Zz Game").next().is_some(), "the list shows");
+}
+
 /// The Highlights couldn't be read for a moment (su refused) on coming back: nothing is
 /// taken for "the game changed" them. A save meanwhile asks nothing, writes none of them
 /// and says they can't be read now; once they read again (as before), Save writes them.

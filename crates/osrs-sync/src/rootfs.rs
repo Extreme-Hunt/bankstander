@@ -529,6 +529,9 @@ fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
     })
 }
 
+/// How many times [`RootFs::read_many`] reads a torn file again (see [`crate::is_torn`]).
+const TORN_RETRIES: usize = 2;
+
 /// What a [`read_many_scripts`] script printed, for each of its `paths` in order, read by
 /// its records, never by searching a file's bytes: a `D` record's bytes are taken by its
 /// size, and must be followed by its end mark with exit code 0, else the file changed
@@ -581,7 +584,7 @@ fn parse_read_many(paths: &[PathBuf], token: &str, success: bool, stdout: &[u8],
                             }
                             None => at = stdout.len(),
                         }
-                        Err(std::io::Error::other(format!("{ROOT_FAILED}su read failed: the file changed while it was read, or could not be read whole")))
+                        Err(crate::fs::torn(format!("{ROOT_FAILED}su read failed: the file changed while it was read, or could not be read whole")))
                     }
                 }
             }
@@ -1971,10 +1974,29 @@ impl Fs for RootFs {
     }
 
     /// One root command per chunk of them (see `read_many_scripts`). A path `read` would
-    /// refuse fails alone; a command that can't run is no missing file.
+    /// refuse fails alone; a command that can't run is no missing file. A file whose read
+    /// was torn (it changed, went or was replaced while read: the game writes its files
+    /// anew while it runs) is read again, those alone in one more batch, up to
+    /// [`TORN_RETRIES`] times: still torn then, it is that error; gone by then, `NotFound`.
     fn read_many(&self, paths: &[PathBuf]) -> Vec<std::io::Result<Vec<u8>>> {
-        let token = batch_token();
-        self.batch(paths, |ask| read_many_scripts(ask, &token), |chunk, out| parse_read_many(chunk, &token, out.success(), &out.stdout, &out.stderr_text()), "su read failed")
+        let read = |paths: &[PathBuf]| {
+            let token = batch_token();
+            self.batch(paths, |ask| read_many_scripts(ask, &token), |chunk, out| parse_read_many(chunk, &token, out.success(), &out.stdout, &out.stderr_text()), "su read failed")
+        };
+        let mut got = read(paths);
+        for _ in 0..TORN_RETRIES {
+            let torn: Vec<usize> = got.iter().enumerate().filter(|(_, r)| r.as_ref().is_err_and(crate::fs::is_torn)).map(|(i, _)| i).collect();
+            if torn.is_empty() {
+                break;
+            }
+            let names: Vec<String> = torn.iter().map(|&i| paths[i].file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            log::info!("{}", log_safe(&format!("changed while read, read again: {}", names.join(", "))));
+            let again = read(&torn.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>());
+            for (i, r) in torn.into_iter().zip(again) {
+                got[i] = r;
+            }
+        }
+        got
     }
 
     /// One root command per chunk of them (see `list_entries_many_scripts`). A path
@@ -3168,6 +3190,9 @@ mod tests {
         assert_eq!(got[6].as_ref().unwrap(), b"\nT 7 M\nx\n");
         assert!(got[7].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{got:?}");
         assert!(got[8].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "no answer: {got:?}");
+        // Torn (worth reading again): short bytes, or `cat` failing; nothing else.
+        let torn: Vec<bool> = got.iter().map(|r| r.as_ref().is_err_and(crate::fs::is_torn)).collect();
+        assert_eq!(torn, [false, false, false, false, true, false, false, true, false]);
         // Cut short: what came is read, the rest are errors, never missing.
         let got = parse_read_many(&paths[..2], "T", true, b"T 0 D 5\nab", "");
         assert!(got.iter().all(|r| r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)), "{got:?}");
@@ -3191,6 +3216,61 @@ mod tests {
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(!sent[0].contains("rel.json"), "{}", sent[0]);
         assert!(fs.read_many(&[]).is_empty());
+    }
+
+    /// A file whose read was torn (its bytes short of its size, or `cat` failing: it
+    /// changed, went or was replaced while read) is read again, it alone, in one more
+    /// command, up to twice: whole then, it is read; gone then, it is missing; torn each
+    /// time, it is the torn error. Nothing torn, nothing more is sent.
+    #[test]
+    fn torn_reads_are_read_again() {
+        let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/b.json"));
+        // Each answer of `script`'s files, by the number of commands sent before it.
+        let run = |answer: fn(usize, &str, &str) -> String| {
+            let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+            let seen = sent.clone();
+            let (launch, _) = fakes(move |_, s| {
+                let Some(t) = token_in(s) else { return ok("") };
+                let mut seen = seen.lock().unwrap();
+                let n = seen.len();
+                seen.push(s.to_string());
+                ok(&answer(n, &t, s))
+            });
+            let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+            let got = fs.read_many(&[a.clone(), b.clone()]);
+            let sent = sent.lock().unwrap().clone();
+            (got, sent)
+        };
+        // b torn first (two bytes of three), whole the second time.
+        let (got, sent) = run(|n, t, _| match n {
+            0 => format!("{t} 0 D 3\nabc\n{t} 0 Z 0\n{t} 1 D 3\nxy\n{t} 1 Z 0\n"),
+            _ => format!("{t} 0 D 3\nxyz\n{t} 0 Z 0\n"),
+        });
+        assert_eq!(got[0].as_ref().unwrap(), b"abc");
+        assert_eq!(got[1].as_ref().unwrap(), b"xyz");
+        assert_eq!(sent.len(), 2, "one more command: {sent:?}");
+        assert!(sent[1].contains("b.json") && !sent[1].contains(GAME_FILE), "b alone: {}", sent[1]);
+        // `cat` failed (the file went after its stat), then it is gone: missing.
+        let (got, sent) = run(|n, t, _| match n {
+            0 => format!("{t} 0 D 3\nabc\n{t} 0 Z 0\n{t} 1 D 3\n\n{t} 1 Z 1\n"),
+            _ => format!("{t} 0 M\n"),
+        });
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound, "{got:?}");
+        assert_eq!(sent.len(), 2);
+        // Torn three times: still torn, after two more commands.
+        let (got, sent) = run(|_, t, s| match s.contains(GAME_FILE) {
+            true => format!("{t} 0 D 1\na\n{t} 0 Z 0\n{t} 1 D 3\nxy\n{t} 1 Z 0\n"),
+            false => format!("{t} 0 D 3\nxy\n{t} 0 Z 0\n"),
+        });
+        assert_eq!(got[0].as_ref().unwrap(), b"a");
+        let e = got[1].as_ref().unwrap_err();
+        assert!(crate::fs::is_torn(e) && e.kind() != std::io::ErrorKind::NotFound, "{e}");
+        assert!(e.to_string().contains("the file changed while it was read"), "{e}");
+        assert_eq!(sent.len(), 3, "two more, no more: {sent:?}");
+        // Nothing torn: one command.
+        let (got, sent) = run(|_, t, _| format!("{t} 0 D 1\na\n{t} 0 Z 0\n{t} 1 M\n"));
+        assert!(got[0].is_ok() && got[1].is_err());
+        assert_eq!(sent.len(), 1);
     }
 
     /// Many folders are listed in one root command, each with the one folder's listing

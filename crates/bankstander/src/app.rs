@@ -1500,9 +1500,14 @@ impl App {
                     if let Some(w) = &mut self.ws {
                         let map_at = crate::settings::map_at(self.ctl.settings());
                         let labels = self.menus.labels().cloned();
-                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.map_tiles, map_at);
+                        let can_check = self.ctl.can_check_again();
+                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.map_tiles, map_at, can_check);
                     }
                 });
+                // "Try again" under a folder that can't be read: it is read again.
+                if self.highlights.take_try_again() {
+                    self.ctl.check_disk(&mut self.ws, false);
+                }
                 // The map bar's Undo, done as a toast's.
                 if let Some(a) = self.highlights.take_undo() {
                     self.toast_action(ui.ctx(), a);

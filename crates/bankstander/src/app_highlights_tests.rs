@@ -7,7 +7,7 @@ use super::*;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
 use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
-use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE};
+use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE, TRY_AGAIN, UNREADABLE};
 use crate::ui::map::Tile;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
@@ -403,9 +403,10 @@ fn search_no_match_keeps_text() {
 
 #[test]
 fn unreadable_highlights_says_why() {
-    let why = "could not read /data/Highlights: Permission denied";
+    let why = "46_51_thl.json changed while it was being read. The game may be writing it.";
     let h = on_highlights("hl-unreadable", PHONE, read_none(Some(why)));
-    assert!(h.query_by_label_contains("can't be read").is_some_and(|n| text_of(&n).contains(why)), "says it can't be read, and why");
+    assert!(h.query_by_label(&format!("{UNREADABLE}{why}")).is_some(), "says it can't be read, and why");
+    assert!(h.query_by_role_and_label(Role::Button, TRY_AGAIN).is_some(), "and offers to try again");
     assert!(!shows(&h, NO_TAGS) && !shows(&h, NO_MARKERS), "never taken for none");
 }
 

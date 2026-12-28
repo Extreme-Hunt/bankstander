@@ -500,6 +500,42 @@ fn not_a_folder(p: &Path) -> io::Error {
     io::Error::other(format!("{} is not a folder", p.display()))
 }
 
+/// A read torn by a writer: the file changed while it was read (its bytes didn't come to
+/// the size it had as its read began), or it went or was replaced between its check and
+/// its read. Worth reading again: see [`torn`] and [`is_torn`].
+#[derive(Debug)]
+struct Torn(String);
+
+impl std::fmt::Display for Torn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Torn {}
+
+/// A torn read's error (see [`is_torn`]), saying `why`: never `NotFound`.
+pub fn torn(why: impl Into<String>) -> io::Error {
+    io::Error::other(Torn(why.into()))
+}
+
+/// Whether `e` is a torn read ([`torn`]), or holds one: an error made with another
+/// error inside it (as [`crate::SetFileError`] holds a file's) is looked through.
+pub fn is_torn(e: &io::Error) -> bool {
+    let mut at: Option<&(dyn std::error::Error + 'static)> = e.get_ref().map(|i| i as _);
+    while let Some(x) = at {
+        if x.is::<Torn>() {
+            return true;
+        }
+        // An `io::Error`'s own `source` skips the error it holds: look in it.
+        at = match x.downcast_ref::<io::Error>() {
+            Some(io) => io.get_ref().map(|i| i as _),
+            None => x.source(),
+        };
+    }
+    false
+}
+
 /// An entry listed but gone when checked: an error, so it is never silently left out.
 fn vanished(p: &Path) -> io::Error {
     io::Error::other(format!("{} changed while it was listed", p.display()))
@@ -790,6 +826,8 @@ mod mem {
         fail_read_prefixes: Vec<String>,
         /// Read as missing although `info` still sees them (see `MemFs::vanish_on_read`).
         vanish_on_read: Vec<String>,
+        /// Reads torn this many more times (see `MemFs::tear_reads`).
+        torn_reads: BTreeMap<String, usize>,
         /// What `info` says a file was last modified (see `MemFs::set_modified`).
         modified: BTreeMap<String, std::time::SystemTime>,
         /// The game starts once this many more writes went through (see
@@ -911,6 +949,11 @@ mod mem {
         pub fn vanish_on_read(&self, p: &str) {
             self.state.lock().unwrap().vanish_on_read.push(norm(p));
         }
+        /// Makes the next `times` reads of `p` torn ([`super::torn`]): the game writing it
+        /// while it is read.
+        pub fn tear_reads(&self, p: &str, times: usize) {
+            self.state.lock().unwrap().torn_reads.insert(norm(p), times);
+        }
         /// Makes `info` say `p` was last modified at `t` (else it says nothing).
         pub fn set_modified(&self, p: &str, t: std::time::SystemTime) {
             self.state.lock().unwrap().modified.insert(norm(p), t);
@@ -945,9 +988,13 @@ mod mem {
     impl Fs for MemFs {
         fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
             let p = pnorm(p);
-            let st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap();
             if under(&st.fail_read_prefixes, &p) {
                 return Err(io::Error::other("MemFs: reads blocked"));
+            }
+            if let Some(n) = st.torn_reads.get_mut(&p).filter(|n| **n > 0) {
+                *n -= 1;
+                return Err(super::torn("MemFs: the file changed while it was read"));
             }
             if st.vanish_on_read.contains(&p) {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
