@@ -271,8 +271,9 @@ pub(crate) enum Job {
     /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`).
     /// Before a save, the changed files with edits are merged with the game's version
     /// where nothing clashed (`merged`); `conflicts` are the others (on a return check,
-    /// every changed file with edits). `check` says what follows.
-    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, merged: Vec<FileKind>, conflicts: Vec<Conflict>, check: Check },
+    /// every changed file with edits). `check` says what follows. `highlights`: its
+    /// Highlights as the check read them (what they read as, and the files), when it did.
+    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, merged: Vec<FileKind>, conflicts: Vec<Conflict>, check: Check, highlights: Option<(HighlightsRead, FileSet)> },
 }
 
 /// What an account read finds about some accounts, read at the end of a job that

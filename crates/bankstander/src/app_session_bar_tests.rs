@@ -416,6 +416,38 @@ fn return_check_rebases_highlight_edits() {
     assert_eq!(names(&h), ["Zz Game", "Zz Later"]);
 }
 
+/// An Undo toast shown before a return check that drops its step (the game wrote the
+/// marker's file unreadable) undoes nothing: never another edit.
+#[test]
+fn undo_toast_after_a_rebase_dropped_its_step_does_nothing() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-hl-toast-rebase", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    assert_eq!(session_mut(&mut h).mark_tile(2934, 3282, 0), Ok(true));
+    assert_eq!(session_mut(&mut h).tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    let key = match &*session_mut(&mut h).highlights() {
+        crate::session::HighlightsRead::Read(x) => x.markers[0].key.clone(),
+        crate::session::HighlightsRead::Unreadable(why) => panic!("{why}"),
+    };
+    assert_eq!(session_mut(&mut h).unmark(&key), Ok(true));
+    h.run_steps(2);
+    let toast = "Undo Removed tile 2934, 3282";
+    assert!(h.query_by_label(toast).is_some(), "its Undo toast");
+    let dir = game_file(&l, FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+    fs.put(&format!("{dir}/45_51_thl.json"), b"{");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    let names = |h: &AppHarness| super::accounts_tests::open_highlights(h).unwrap().0;
+    assert_eq!(names(&h), ["Testwick Clerk"]);
+    if h.query_by_label(toast).is_some() {
+        press_last(&mut h, toast);
+        h.run_steps(2);
+    }
+    assert_eq!(names(&h), ["Testwick Clerk"], "the tag is not undone");
+    assert_eq!(session_mut(&mut h).changes(), 1, "nothing undone: the tag");
+}
+
 /// The strip shows on every screen and in every mode of one, on the phone, in landscape
 /// (the action in the top bar) and on the desktop (the bank's inspector, no action bar).
 #[test]

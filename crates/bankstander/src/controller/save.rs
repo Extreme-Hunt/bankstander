@@ -62,7 +62,8 @@ impl Controller {
             }
             // Its Highlights read again first, with its three files (the reads of them
             // below cost nothing more), and its Highlights edits rebased on them.
-            w.reread_highlights(fs);
+            let highlights = w.read_highlights(fs);
+            w.session.rebase_highlights(highlights.0.clone(), highlights.1.clone());
             let dirty = w.session.dirty();
             let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
                 w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(&Kind::File(*k)));
@@ -93,7 +94,7 @@ impl Controller {
                     return save_job(fs, &w, title, &drafts, clock.now(), then);
                 }
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check, highlights: Some(highlights) }
         };
         if quiet {
             self.jobs.quiet = Some(self.spawn_job("Checking the game's files…", read));
@@ -147,7 +148,7 @@ impl Controller {
                     Err(c) => conflicts.push(c),
                 }
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts, check }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts, check, highlights: None }
         });
     }
 

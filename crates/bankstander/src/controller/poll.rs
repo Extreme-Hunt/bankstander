@@ -632,7 +632,7 @@ impl Controller {
     /// the open session as it was at its `revision`, with the unedited files the game
     /// changed read again.
     pub(super) fn disk_checked(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, job: Job) {
-        let Job::DiskChecked { ws: new, revision, reloaded, merged, conflicts, check } = job else { return };
+        let Job::DiskChecked { ws: new, revision, reloaded, merged, conflicts, check, highlights } = job else { return };
         match (ws.as_ref(), check) {
             (Some(w), check) if w.session.revision() == revision => {
                 if let Some(note) = self.replace_kinds(ws, *new, out) {
@@ -654,11 +654,11 @@ impl Controller {
             }
             // Edited while it checked (on another screen): a save checks again; a
             // check for coming back is dropped (Save checks anyway), but for the
-            // Highlights it read, which the edits are rebased on.
+            // Highlights it read, which the edits are rebased on (as read, not as the
+            // check's session kept them).
             (Some(_), check @ Check::Save(_)) => self.check_disk_for(ws, check),
             (Some(_), Check::Return) => {
-                if let Some(w) = ws.as_mut().filter(|w| w.session.source == new.session.source) {
-                    let (read, files) = new.session.highlights_base();
+                if let Some((w, (read, files))) = ws.as_mut().filter(|w| w.session.source == new.session.source).zip(highlights) {
                     w.session.rebase_highlights(read, files);
                 }
             }
@@ -718,11 +718,14 @@ impl Controller {
     pub(super) fn apply_reread(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: &mut Run, r: Reread) {
         // Only into the session the run started with (another opened meanwhile keeps its own).
         let Some(w) = ws.as_mut().filter(|w| w.session.source == r.source) else { return };
+        // Unedited since the run started: taken before the rebase, which may give a new
+        // revision (see `Session::rebase_highlights`).
+        let unedited = w.session.revision() == r.revision;
         let (read, files) = r.highlights;
         w.session.rebase_highlights(read, files);
         match r.ws {
             _ if !r.files => {}
-            Some(new) if w.session.revision() == r.revision => {
+            Some(new) if unedited => {
                 if let Some(note) = self.replace(ws, *new, out) {
                     fail_in(run, note);
                 }

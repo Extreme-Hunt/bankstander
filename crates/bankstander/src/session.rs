@@ -211,12 +211,14 @@ impl HlEdits {
         self.add.is_empty() && self.remove.is_empty()
     }
 
-    /// Adds `e`, a marker moved from `from` when given. A pending remove of the same line,
-    /// or of another line of the same entry in that file, is cancelled instead.
+    /// Adds `e`, a marker moved from `from` when given. A pending remove of the same line
+    /// is cancelled instead; failing that, one of another line of the same entry in that
+    /// file.
     #[cfg_attr(not(test), allow(dead_code))]
     fn add(&mut self, e: LineEdit, from: Option<LineEdit>) {
         let entry = hl_entry(&e);
-        let undone = self.remove.iter().find(|r| **r == e || (r.file == e.file && entry.is_some() && hl_entry(r) == entry)).cloned();
+        let same_entry = || self.remove.iter().find(|r| r.file == e.file && entry.is_some() && hl_entry(r) == entry);
+        let undone = self.remove.get(&e).or_else(same_entry).cloned();
         if let Some(r) = undone {
             self.remove.remove(&r);
             self.moved.retain(|_, o| *o != r);
@@ -458,13 +460,11 @@ impl Workspace {
     }
 
     /// Reads its Highlights again ([`read_highlights`]) for a disk check, its three files
-    /// in the same batch (the check's reads of them that follow come from the job's memory,
-    /// `CachedFs`), and rebases the session's Highlights edits on them
-    /// ([`Session::rebase_highlights`]): the files whose edits no longer apply.
-    pub fn reread_highlights(&mut self, fs: &dyn Fs) -> Vec<String> {
+    /// in the same batch: the check's reads of them that follow come from the job's memory
+    /// (`CachedFs`).
+    pub fn read_highlights(&self, fs: &dyn Fs) -> (HighlightsRead, FileSet) {
         let paths = game_paths(&self.layout, &self.session.source);
-        let (read, files) = read_highlights_with(fs, &self.layout, &self.session.source, &paths);
-        self.session.rebase_highlights(read, files)
+        read_highlights_with(fs, &self.layout, &self.session.source, &paths)
     }
 }
 
@@ -1334,8 +1334,10 @@ impl Session {
     /// longer reads, or would grow past 1 MiB) keeps the base it had, as does the whole
     /// folder when it can't be read and there are edits: those files are returned, by
     /// their own names. The undo steps that no longer apply go; the others stay. Not an
-    /// edit, so the revision stays (as when the folder was only shown); nothing changes
-    /// when it reads as before.
+    /// edit, so the revision stays (as when the folder was only shown), unless an undo or
+    /// redo step went: then the snack goes and the revision is new, so an Undo toast shown
+    /// before (kept by revision) can't undo another edit. Nothing changes when it reads as
+    /// before.
     pub fn rebase_highlights(&mut self, read: HighlightsRead, files: FileSet) -> Vec<String> {
         if files == self.hl_base && read == *self.hl_read {
             return Vec::new();
@@ -1369,9 +1371,14 @@ impl Session {
         self.prune_highlight_edits();
         let undo: VecDeque<Step> = self.undo.iter().filter(|s| self.step_applies(s)).cloned().collect();
         let redo: Vec<Step> = self.redo.iter().filter(|s| self.step_applies(s)).cloned().collect();
+        let dropped = undo.len() != self.undo.len() || redo.len() != self.redo.len();
         (self.undo, self.redo) = (undo, redo);
         self.hl_view = OnceLock::new();
         self.dirty = OnceLock::new();
+        if dropped {
+            self.snack = None;
+            self.bump();
+        }
         kept
     }
 
@@ -1430,25 +1437,41 @@ impl Session {
         }
     }
 
-    /// Drops the Highlights edits the folder as read makes moot: a remove of a line it no
-    /// longer has, an add of an entry it has (the game made the same change), so a later
-    /// change of the game's is never undone by them.
+    /// Fits the Highlights edits to the folder as read now. A remove takes out the lines
+    /// of its entry the folder has (the game may have written it anew: padded, or
+    /// `1,3,5` for `1,03,5`), and goes when it has none; an add of an entry the folder has
+    /// goes (the game made the same change). So an entry the user took off never comes
+    /// back by a rewrite, and a later change of the game's is never undone.
     fn prune_highlight_edits(&mut self) {
         let HighlightsRead::Read(base) = &*self.hl_read else { return };
-        let has_line = |e: &LineEdit| match osrs_formats::region_of(&e.file) {
-            Some(_) => base.markers.iter().any(|m| m.key == format!("{}|{}", e.file, e.line)),
-            None => base.tags.iter().any(|t| t.line == e.line),
-        };
-        let has_entry = |e: &LineEdit| match hl_entry(e) {
-            Some(HlEntry::Tag(name, options)) => base.tags.iter().any(|t| osrs_formats::same_tag(t, &name, &options)),
-            Some(HlEntry::Tile(plane, x, y)) => base.markers.iter().any(|m| m.key.starts_with(&format!("{}|", e.file)) && (m.plane, m.x, m.y) == (plane, x, y)),
-            None => false,
+        // The lines of `e`'s file the folder has with `e`'s line or entry: `e`'s own line
+        // alone when it has it.
+        let lines_of = |e: &LineEdit| -> Vec<LineEdit> {
+            let entry = hl_entry(e);
+            let at = |line: &str| LineEdit { file: e.file.clone(), line: line.to_string() };
+            let lines: Vec<&str> = match osrs_formats::region_of(&e.file) {
+                Some(_) => base.markers.iter().filter(|m| m.key.split_once('|').is_some_and(|(f, _)| f == e.file)).map(|m| m.line.as_str()).collect(),
+                None => base.tags.iter().map(|t| t.line.as_str()).collect(),
+            };
+            if lines.contains(&e.line.as_str()) {
+                return vec![e.clone()];
+            }
+            lines.into_iter().map(at).filter(|l| entry.is_some() && hl_entry(l) == entry).collect()
         };
         let e = &mut self.hl_edits;
-        e.remove.retain(has_line);
-        e.add.retain(|a| !has_entry(a));
-        let (add, remove) = (&e.add, &e.remove);
-        e.moved.retain(|a, o| add.contains(a) && remove.contains(o));
+        let mut remove = BTreeSet::new();
+        let mut moved_from = BTreeMap::new();
+        for r in &e.remove {
+            let now = lines_of(r);
+            if let Some(first) = now.first() {
+                moved_from.insert(r.clone(), first.clone());
+            }
+            remove.extend(now);
+        }
+        e.remove = remove;
+        e.add.retain(|a| lines_of(a).is_empty());
+        let moved = std::mem::take(&mut e.moved);
+        e.moved = moved.into_iter().filter_map(|(a, o)| Some((a, moved_from.get(&o)?.clone()))).filter(|(a, _)| e.add.contains(a)).collect();
     }
 
     /// Test-only: replaces the parsed prefs (e.g. with `Locked`) without marking it changed.
@@ -1550,8 +1573,9 @@ impl Session {
     /// it goes; in the steps kept, the counts of those files are this session's. The
     /// Highlights steps (edits, not files) are kept while they still apply to this
     /// session's Highlights as read (see [`Self::rebase_highlights`]), unless its
-    /// Highlights were read anew dropping the edits (`reload_highlights`). Any other
-    /// session (a fresh read, `old` edited since) takes nothing.
+    /// Highlights were read anew dropping the edits (`reload_highlights`); when one that
+    /// was kept goes, the revision is new. Any other session (a fresh read, `old` edited
+    /// since) takes nothing.
     pub fn keep_history_from(&mut self, old: &Session) {
         if self.history_of != old.revision || self.source != old.source {
             return;
@@ -1571,10 +1595,21 @@ impl Session {
                 s
             })
         };
-        let undo = old.undo.iter().filter_map(carry).collect();
-        let redo = old.redo.iter().filter_map(carry).collect();
+        let undo: VecDeque<Step> = old.undo.iter().filter_map(carry).collect();
+        let redo: Vec<Step> = old.redo.iter().filter_map(carry).collect();
+        // A Highlights step that no longer applies went, though the revision may still be
+        // `old`'s (no file read again): a new one, so an Undo toast shown before (kept by
+        // revision) can't undo another edit (as in `rebase_highlights`).
+        let hl = |s: &Step| s.model.kind() == Kind::Highlights;
+        let hl_dropped = kept.contains(&Kind::Highlights)
+            && (old.undo.iter().filter(|s| hl(s)).count() != undo.iter().filter(|s| hl(s)).count()
+                || old.redo.iter().filter(|s| hl(s)).count() != redo.iter().filter(|s| hl(s)).count());
         self.undo = undo;
         self.redo = redo;
+        if hl_dropped {
+            self.snack = None;
+            self.bump();
+        }
     }
 
     /// The version of `kind`'s model, known or not (`None`: locked or missing).
@@ -3851,5 +3886,97 @@ mod tests {
         assert_eq!((restored.changes(), restored.dirty()), (1, vec![Kind::File(FileKind::EntrySwaps)]));
         assert_eq!(restored.undo(), Some(Kind::File(FileKind::EntrySwaps)));
         assert_eq!(restored.undo(), None, "the Highlights step went with its edits");
+    }
+
+    /// A rebase that drops an undo step gives a new revision and drops the snack: an Undo
+    /// toast shown before (kept by revision) then undoes nothing, never another edit.
+    #[test]
+    fn rebase_dropping_a_step_retires_the_undo_toast() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.untag(ELF), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 2934, 3282)), Ok(true));
+        let toast = s.revision();
+        // The game writes the marker's file unreadable: the steps holding the mark go.
+        fs.put(&game_highlight(&l, "45_51_thl.json"), b"{");
+        assert!(rebase_from(&mut s, &fs, &l).is_empty(), "no current edit there");
+        assert_ne!(s.revision(), toast, "the toast's Undo (kept by revision) does nothing now");
+        assert_eq!(s.take_snack(), None);
+        assert_eq!(tag_lines(&s), Vec::<String>::new(), "the untag stays");
+        // The unmark's step held the mark: it went. The mark's own step (back to the
+        // untag alone) and the untag's stay.
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!((tag_lines(&s), marked(&s)), (Vec::new(), Vec::new()));
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(tag_lines(&s), [ELF]);
+        assert_eq!(s.undo(), None);
+        // A rebase that drops nothing keeps the revision.
+        let rev = s.revision();
+        fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&["0,1,1"]).as_bytes());
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.revision(), rev);
+    }
+
+    /// The game writing an untagged or unmarked entry anew (padded, or `1,3,5` for
+    /// `1,03,5`) as it closes never brings it back: the remove follows the entry.
+    #[test]
+    fn remove_follows_an_entry_the_game_rewrote() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[CLERK_BARE, ELF])), ("50_50_thl.json", hl_file(&["1,03,5", "0,9,9"]))]);
+        assert_eq!(s.untag(CLERK_BARE), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, CLERK]).as_bytes());
+        fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&["0,9,9", "1,3,5"]).as_bytes());
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!(tag_lines(&s), [ELF], "still untagged");
+        assert_eq!(marked(&s), [(3209, 3209, 0)], "still unmarked");
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF]);
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), ["0,9,9"]);
+        assert_eq!(s.areas_unsaved(), [Area::NpcHighlights, Area::TileMarkers]);
+        // Tagged back over the game's line: no change.
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.areas_unsaved(), [Area::TileMarkers]);
+        // An add of an entry the game wrote too goes.
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        fs.put(&game_highlight(&l, "45_51_thl.json"), hl_file(&["0,054,18"]).as_bytes());
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(written_lines(&s, "45_51_thl.json"), None, "the game's line, not written again");
+        assert_eq!(marked(&s).len(), 2);
+    }
+
+    /// Two lines of one entry untagged, then the entry tagged again: its own line comes
+    /// back first, so tagging once more is no change.
+    #[test]
+    fn add_cancels_its_own_line_before_another_of_the_entry() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", hl_file(&[CLERK_BARE, ELF, CLERK]))]);
+        assert_eq!(s.untag(CLERK_BARE), Ok(true));
+        assert_eq!(s.untag(CLERK), Ok(true));
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(tag_lines(&s), [ELF, CLERK], "the padded line came back, the line it is");
+        assert_eq!(s.untag(CLERK), Ok(true));
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.areas_unsaved(), [Area::NpcHighlights], "one line of it still off");
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF, CLERK]);
+    }
+
+    #[test]
+    fn new_highlight_edit_clears_redo() {
+        let (_, _, mut s) = hl_session(&[]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert!(s.can_redo());
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert!(!s.can_redo(), "a new edit clears what was undone");
+        assert_eq!(s.redo(), None);
+        assert!(tag_lines(&s).is_empty());
+    }
+
+    /// A marker stored as `1,03,5` moved away and back: the line as read stays, no change.
+    #[test]
+    fn move_back_onto_a_line_written_otherwise_is_no_change() {
+        let (_, _, mut s) = hl_session(&[("50_50_thl.json", hl_file(&["0,9,9", "1,03,5"]))]);
+        assert_eq!(s.move_marker(&marker_key(&s, 3203, 3205), 2934, 3282, 0), Ok(true));
+        assert_eq!(s.move_marker(&marker_key(&s, 2934, 3282), 3203, 3205, 1), Ok(true));
+        assert_eq!((s.dirty(), s.highlight_files()), (Vec::new(), Vec::new()));
+        assert_eq!(shown(&s).markers.iter().map(|m| m.line.as_str()).collect::<Vec<_>>(), ["0,9,9", "1,03,5"]);
     }
 }
