@@ -4,8 +4,8 @@
 //! (BSD-2-Clause) at commit 87616aa15bd7640c6593f927a879967b3550ef02 (2026-09-23), for a
 //! current cache: head icons in the rev-210 form (opcode 102) and opcode 111 without a
 //! payload (rev 233). `EntityOpsLoader.java` reads the ops (30-34, 251-253). Every
-//! opcode is read in full; only the name and options 1..5 are kept. An opcode RuneLite
-//! does not know fails this definition only.
+//! opcode is read in full; only the name, options 1..5 and combat level are kept. An
+//! opcode RuneLite does not know fails this definition only.
 
 use osrs_js5::{format_err, Reader};
 
@@ -19,18 +19,21 @@ pub struct NpcDef {
     pub name: String,
     /// Options 1..5 (opcodes 30..34).
     pub options: [Option<String>; 5],
+    /// Opcode 95; 0 when the definition has none.
+    pub combat: u16,
 }
 
 pub fn decode_npc(id: u32, b: &[u8]) -> Result<NpcDef, MenuError> {
     let what = format!("NPC {id}");
     let mut r = Reader::new(b, &what);
-    let mut d = NpcDef { id, name: "null".into(), options: Default::default() };
+    let mut d = NpcDef { id, name: "null".into(), options: Default::default(), combat: 0 };
     loop {
         let op = r.u8()?;
         match op {
             0 => return Ok(d),
             2 => d.name = r.string()?,
             30..=34 => d.options[op as usize - 30] = op_text(&mut r)?,
+            95 => d.combat = r.u16()? as u16,
             // Models, animations, stats, recolours and other fields nothing here uses.
             1 | 60 => {
                 let n = r.u8()? as usize;
@@ -41,7 +44,7 @@ pub fn decode_npc(id: u32, b: &[u8]) -> Result<NpcDef, MenuError> {
                 r.skip(n * 4)?;
             }
             12 | 100 | 101 => r.skip(1)?,
-            13 | 14 | 15 | 16 | 18 | 42 | 74 | 75 | 76 | 77 | 78 | 79 | 95 | 97 | 98 | 103 | 114 | 116 | 124 | 126
+            13 | 14 | 15 | 16 | 18 | 42 | 74 | 75 | 76 | 77 | 78 | 79 | 97 | 98 | 103 | 114 | 116 | 124 | 126
             | 146 => r.skip(2)?,
             17 | 115 | 117 => r.skip(8)?,
             40 | 41 => {
@@ -100,8 +103,16 @@ mod tests {
     fn decode_npc_skips_all_known_opcodes() {
         let b = crate::testutil::every_npc_opcode();
         let def = decode_npc(2813, &b).unwrap();
-        assert_eq!(def.name, "Shop keeper");
+        assert_eq!((def.name.as_str(), def.combat), ("Shop keeper", 0x0102));
         assert_eq!(def.options[1], opt("Trade"));
+    }
+
+    #[test]
+    fn combat_level_kept_from_opcode_95() {
+        let b = Def::new().name("Testgoblin").op(95).u16(300).op(31).s("Attack").done();
+        let d = decode_npc(1, &b).unwrap();
+        assert_eq!((d.combat, d.options[1].clone()), (300, opt("Attack")));
+        assert_eq!(decode_npc(2, &Def::new().name("Banker").done()).unwrap().combat, 0, "none given");
     }
 
     #[test]

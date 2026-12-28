@@ -5,7 +5,8 @@
 //! the map elements (index 2, group 35) named by the icons of the world map's areas
 //! (index 19, group 1), when those read as expected (else the index has no labels).
 //!
-//! The result is a small name -> options index saved on the device next to the fonts.
+//! The result is a small name -> options index saved on the device next to the fonts,
+//! with a list of the NPCs as the game's highlights name them (see [`NpcTag`]).
 //!
 //! The group trailer and the definition loaders follow RuneLite (BSD-2-Clause); its
 //! notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
@@ -18,7 +19,7 @@ mod npcdef;
 mod objdef;
 mod worldmap;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use osrs_js5::{format_err, latest_cache, CacheInfo, GroupInfo, OpenRs2, RefTable};
@@ -52,8 +53,8 @@ const WORLDMAP_COMPOSITE: u32 = 1;
 const FILE: &str = "menus.json";
 /// Bumped when the saved shape changes; an older file then loads as `None` (and the
 /// start-up check builds it again). 2: inventory options kept per slot, with sub-ops.
-/// 3: object (loc) actions added. (The map labels came later without a bump: an older
-/// index reads as having none, and an older app ignores them.)
+/// 3: object (loc) actions added. (The map labels and NPC tags came later without a bump:
+/// an older index reads as having none, and an older app ignores them.)
 const FORMAT: u32 = 3;
 
 /// The option the client adds to every inventory menu, after option 3.
@@ -165,6 +166,25 @@ pub const LABEL_SMALL: u8 = 0;
 pub const LABEL_MEDIUM: u8 = 1;
 pub const LABEL_LARGE: u8 = 2;
 
+/// An NPC as a "Tag all" highlight names it: the name the game shows and its right-click
+/// options. NPCs sharing a name with other options are other tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpcTag {
+    /// With the combat level, as the game shows it (see [`shown_npc_name`]).
+    pub name: String,
+    /// Options 1..5 in their slots; a missing, blank or "Hidden" one is empty.
+    pub options: [String; 5],
+}
+
+/// An NPC's name as the game shows and saves it: "Goblin (level-2)", or just the name
+/// for one without a combat level.
+pub fn shown_npc_name(name: &str, combat: u16) -> String {
+    match combat {
+        0 => name.to_owned(),
+        _ => format!("{name} (level-{combat})"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MenuIndex {
     format: u32,
@@ -183,6 +203,10 @@ pub struct MenuIndex {
     /// before they were, or a cache whose map data didn't read as expected).
     #[serde(default)]
     labels: Option<Vec<MapLabel>>,
+    /// Every distinct [`NpcTag`], by name (any case) then options; `None` in an index
+    /// saved before they were kept.
+    #[serde(default)]
+    npc_tags: Option<Vec<NpcTag>>,
 }
 
 impl MenuIndex {
@@ -217,6 +241,7 @@ impl MenuIndex {
             npcs: npcs.into_iter().map(|(k, v)| (key(&k), v)).collect(),
             objects: BTreeMap::new(),
             labels: None,
+            npc_tags: None,
         }
     }
 
@@ -235,6 +260,11 @@ impl MenuIndex {
     /// The world map's place names, if they were built.
     pub fn labels(&self) -> Option<&[MapLabel]> {
         self.labels.as_deref()
+    }
+
+    /// The NPCs a highlight can name, if the index has them.
+    pub fn npc_tags(&self) -> Option<&[NpcTag]> {
+        self.npc_tags.as_deref()
     }
 
     pub fn item_count(&self) -> usize {
@@ -272,6 +302,7 @@ impl MenuIndex {
             npcs: BTreeMap::new(),
             objects: BTreeMap::new(),
             labels: None,
+            npc_tags: None,
         };
         // Definitions sharing a name (charges, variants) are merged slot by slot, so
         // the result keeps the game's order: e.g. "Drop" and "Destroy" both stay last.
@@ -300,6 +331,7 @@ impl MenuIndex {
             npcs.entry(key(&d.name)).or_default().add(&d.options);
         }
         ix.npcs = npcs.into_iter().map(|(k, s)| (k, s.list())).collect();
+        ix.npc_tags = Some(npc_tags(&npc_defs));
         // Most objects (walls, scenery) have no actions: only named ones with some are
         // kept, so the saved index stays small.
         let mut objects: BTreeMap<String, Slots> = BTreeMap::new();
@@ -321,21 +353,38 @@ fn named(name: &str) -> bool {
     !name.trim().is_empty() && name != "null"
 }
 
+/// A real option: blank and "Hidden" ones are none.
+fn is_option(o: &str) -> bool {
+    !o.trim().is_empty() && !o.eq_ignore_ascii_case("hidden")
+}
+
+/// Each named definition's tag, each once, by name (any case) then options.
+fn npc_tags(defs: &[NpcDef]) -> Vec<NpcTag> {
+    let tags: BTreeSet<(String, [String; 5], String)> = defs
+        .iter()
+        .filter(|d| named(&d.name))
+        .map(|d| {
+            let name = shown_npc_name(&d.name, d.combat);
+            let options = d.options.clone().map(|o| o.filter(|o| is_option(o)).unwrap_or_default());
+            (name.to_lowercase(), options, name)
+        })
+        .collect();
+    tags.into_iter().map(|(_, options, name)| NpcTag { name, options }).collect()
+}
+
 /// The options of one menu, per slot, from every definition of one name.
 #[derive(Default)]
 struct Slots(Vec<Vec<String>>);
 
 impl Slots {
-    /// Adds one definition's options (blank and "Hidden" ones are no options).
+    /// Adds one definition's options (see [`is_option`]).
     fn add(&mut self, options: &[Option<String>]) {
         if self.0.len() < options.len() {
             self.0.resize(options.len(), Vec::new());
         }
         for (slot, o) in self.0.iter_mut().zip(options) {
             match o {
-                Some(o) if !o.trim().is_empty() && !o.eq_ignore_ascii_case("hidden") && !slot.contains(o) => {
-                    slot.push(o.clone())
-                }
+                Some(o) if is_option(o) && !slot.contains(o) => slot.push(o.clone()),
                 _ => {}
             }
         }
@@ -744,6 +793,86 @@ mod tests {
         assert_eq!(cape.worn_menu(), strings(&["Remove", "Teleport", "Boost"]));
         assert!(ItemMenus::from_ops(["Eat", "", "", "", "Drop"], &[]).worn_menu().is_empty(), "not wearable with options");
         assert_eq!(cape.bank_side_ops(), strings(&["Wear", "Teleport"]), "no drop slot");
+    }
+
+    fn tag(name: &str, options: [&str; 5]) -> NpcTag {
+        NpcTag { name: name.into(), options: options.map(str::to_owned) }
+    }
+
+    /// The tags of an index built from these NPC definitions.
+    fn tags_of(defs: Vec<Def>) -> Vec<NpcTag> {
+        let npcs: Vec<_> = (0..).zip(defs.into_iter().map(Def::done)).collect();
+        let items = [(0, Def::new().name("Lobster").done())];
+        build(&items, &npcs).unwrap().npc_tags().expect("a build has tags").to_vec()
+    }
+
+    #[test]
+    fn level_suffix_only_when_nonzero() {
+        assert_eq!(shown_npc_name("Testgoblin", 2), "Testgoblin (level-2)");
+        assert_eq!(shown_npc_name("Banker", 0), "Banker");
+        let got = tags_of(vec![Def::new().name("Testgoblin").op(95).u16(5), Def::new().name("Banker").op(95).u16(0)]);
+        assert_eq!(got, [tag("Banker", [""; 5]), tag("Testgoblin (level-5)", [""; 5])]);
+    }
+
+    #[test]
+    fn tags_keep_slots_and_empties() {
+        let got = tags_of(vec![
+            Def::new().name("testrat").op(31).s("Attack"),
+            Def::new().name("Banker").op(30).s("Talk-to").op(32).s("Bank").op(34).s("Collect"),
+            // No name, or the client's "null": no tag.
+            Def::new().op(30).s("Talk-to"),
+            Def::new().name("null").op(30).s("Talk-to"),
+            Def::new().name(" ").op(30).s("Talk-to"),
+            Def::new().name("Testman").op(33).s("  "),
+        ]);
+        // By name in any case.
+        let want = [
+            tag("Banker", ["Talk-to", "", "Bank", "", "Collect"]),
+            tag("Testman", [""; 5]),
+            tag("testrat", ["", "Attack", "", "", ""]),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn same_name_other_options_two_tags() {
+        let got = tags_of(vec![
+            Def::new().name("Banker").op(30).s("Talk-to").op(32).s("Bank"),
+            Def::new().name("Banker"),
+            // The same options in other slots are other options.
+            Def::new().name("Banker").op(30).s("Talk-to").op(31).s("Bank"),
+        ]);
+        let want = [
+            tag("Banker", [""; 5]),
+            tag("Banker", ["Talk-to", "", "Bank", "", ""]),
+            tag("Banker", ["Talk-to", "Bank", "", "", ""]),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn identical_defs_one_tag() {
+        let goblin = || Def::new().name("Testgoblin").op(95).u16(2).op(31).s("Attack");
+        let got = tags_of(vec![goblin(), Def::new().name("Banker"), goblin(), goblin().op(95).u16(5)]);
+        let attack = ["", "Attack", "", "", ""];
+        assert_eq!(got, [tag("Banker", [""; 5]), tag("Testgoblin (level-2)", attack), tag("Testgoblin (level-5)", attack)]);
+    }
+
+    #[test]
+    fn hidden_option_is_empty_slot() {
+        let got = tags_of(vec![Def::new().name("Banker").op(30).s("Hidden").op(31).s("HIDDEN").op(32).s("Bank").op(34).s("hidden")]);
+        assert_eq!(got, [tag("Banker", ["", "", "Bank", "", ""])]);
+    }
+
+    /// An index saved before the tags were kept still loads, with none (and not an empty
+    /// list, so the app can say to refresh the menus).
+    #[test]
+    fn old_index_reads_no_tags() {
+        let saved = r#"{"format":3,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
+        let ix = parse_index(saved.as_bytes()).expect("it loads");
+        assert_eq!(ix.npc_tags(), None);
+        assert_eq!(ix.npc("Banker").unwrap(), strings(&["Bank"]));
+        assert_eq!(MenuIndex::from_parts(1, None, [], []).npc_tags(), None);
     }
 
     /// An index saved before the inventory slots were kept is not used: it loads as
