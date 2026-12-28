@@ -34,7 +34,9 @@ pub trait Fs {
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()>;
     /// [`Fs::write`] of each of `files` (a path and its bytes), in order, each put in place
     /// whole as a write puts one: on the phone one root command per chunk of many (a
-    /// backup set's files, written into its temporary folder). Each answered alone.
+    /// backup set's files, written into its temporary folder). Each answered alone. Not
+    /// necessarily durable: on the phone they are not flushed, and [`Fs::rename_dir`] of
+    /// their folder flushes them all at once before marking it complete (a backup set's).
     fn write_many(&self, files: &[(std::path::PathBuf, &[u8])]) -> Vec<io::Result<()>> {
         files.iter().map(|(p, d)| self.write(p, d)).collect()
     }
@@ -177,8 +179,8 @@ pub trait Fs {
         }
         Ok(tree)
     }
-    /// Marks folder `from` complete ([`SET_COMPLETE`], an empty file in it, made durable)
-    /// and renames it to `to`, in the same folder, in one step (on the phone one root
+    /// Makes the files in folder `from` durable (as [`Fs::write_many`] may not have), marks
+    /// it complete ([`SET_COMPLETE`], an empty file in it, made durable) and renames it to `to`, in the same folder, in one step (on the phone one root
     /// command for both): refused (`AlreadyExists`) when anything is at `to`, an empty
     /// folder included, so nothing is ever replaced. With `origin`, an empty file
     /// `.origin-<origin>` ([`ORIGIN_PREFIX`]; the caller's token, `[A-Za-z0-9_-]` only)

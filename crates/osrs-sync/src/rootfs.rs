@@ -239,6 +239,21 @@ fn parse_flush(stdout: &[u8]) -> Flush {
 /// `sync` does, succeeds there) has flushed it and is said on stdout
 /// (`OSRS_FSYNC=<i>`, see [`parse_flush`]); if none does, `sync` (`OSRS_FSYNC=none`).
 fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String {
+    write_script_as(staged, dst, Some(flush))
+}
+
+/// `write_script` without its flushes (neither the file's before the rename nor its
+/// folder's after): for a backup set's file, in the set's temporary folder, which
+/// [`rename_dir_script`] makes durable whole (one `sync`) before marking it complete.
+/// Each such flush can be a whole-device `sync` (seconds), too many for one command's
+/// time with a set's files in it.
+fn write_script_unflushed(staged: &Path, dst: &Path) -> String {
+    write_script_as(staged, dst, None)
+}
+
+/// [`write_script_with`] with `durable` its flush; `None`: no flush (see
+/// [`write_script_unflushed`]).
+fn write_script_as(staged: &Path, dst: &Path, durable: Option<Option<Flush>>) -> String {
     let d = path_str(dst);
     let dir = d.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     let mut s = no_symlinks(&d);
@@ -256,6 +271,9 @@ fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String 
             dir = sh_quote(dir)
         );
     }
+    let Some(flush) = durable else {
+        return s + "mv -f -- \"$t\" \"$d\" || f";
+    };
     let global = "sync -- \"$t\" 2>/dev/null || sync";
     match flush {
         Some(Flush::Global) => s += &format!("{global}; "),
@@ -627,15 +645,15 @@ fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &
     parse_each_done(paths, success, stdout, stderr, "su rm failed")
 }
 
-/// Writes each of `paths` as [`write_script_with`] writes one (with `flush`), the bytes
-/// of each from its file in `staged` (the app's own scratch file), in chunks as
-/// [`chunk_scripts`] cuts them: each file's write in a subshell of its own (its `exit`
-/// ends only it), its stderr taken as its answer's words and its stdout (a flush probed,
-/// a folder not flushed) passed on, then `<i> O` or `<i> E <words>` (see
+/// Writes each of `paths` as [`write_script_unflushed`] writes one (a backup set's file:
+/// the set is flushed whole before it is marked complete), the bytes of each from its
+/// file in `staged` (the app's own scratch file), in chunks as [`chunk_scripts`] cuts
+/// them: each file's write in a subshell of its own (its `exit` ends only it), its stderr
+/// taken as its answer's words, then `<i> O` or `<i> E <words>` (see
 /// [`parse_each_done`]). A file whose path is not in `staged` is not written.
-fn write_many_scripts(paths: &[PathBuf], staged: &std::collections::HashMap<PathBuf, PathBuf>, flush: Option<Flush>) -> Vec<(usize, String)> {
+fn write_many_scripts(paths: &[PathBuf], staged: &std::collections::HashMap<PathBuf, PathBuf>) -> Vec<(usize, String)> {
     chunk_scripts(paths, "set -f; exec 3>&1; ", |i, p| match staged.get(p) {
-        Some(from) => format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_with(from, p, flush)),
+        Some(from) => format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_unflushed(from, p)),
         None => format!("echo '{i} E not staged'; "),
     })
 }
@@ -894,7 +912,9 @@ const EXISTS: &str = "OSRS_EXISTS";
 
 /// Renames folder `from` to `to` (`mv`, one rename on one filesystem): refused unless
 /// `from` is a folder and not a link, and with [`EXISTS`] when anything is at `to`
-/// (else `mv` would move `from` into a folder there). First `from` is marked complete
+/// (else `mv` would move `from` into a folder there). First the files in it are flushed,
+/// all at once (`sync`: they were written unflushed, see [`write_script_unflushed`]);
+/// then `from` is marked complete
 /// (an empty [`crate::fs::SET_COMPLETE`], never through a link: one there is refused with
 /// [`SYMLINK`], as every script refuses one) and flushed, so the mark
 /// is never durable before the files it vouches for. With `origin`, an empty
@@ -919,7 +939,7 @@ fn rename_dir_script(from: &Path, to: &Path, origin: Option<&str>, flush: Option
     format!(
         "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
          if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; \
-         {no_link}[ -L {m} ] && {{ echo {SYMLINK} >&2; exit 4; }}; ( umask 077; {make}: > {m} ) || exit 1; {{ {}; }} || exit 1; \
+         {no_link}[ -L {m} ] && {{ echo {SYMLINK} >&2; exit 4; }}; sync || exit 1; ( umask 077; {make}: > {m} ) || exit 1; {{ {}; }} || exit 1; \
          mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
         guard(from),
         guard(to),
@@ -1733,7 +1753,8 @@ impl Fs for RootFs {
     }
 
     /// One root command per chunk of them (see `write_many_scripts`), each file put in
-    /// place as `write` puts one; the bytes staged first, all of them. A path `write`
+    /// place whole as `write` puts one but not flushed: `rename_dir` of their folder
+    /// flushes them (a backup set's); the bytes staged first, all of them. A path `write`
     /// would refuse, or one given twice, fails alone.
     fn write_many(&self, files: &[(PathBuf, &[u8])]) -> Vec<std::io::Result<()>> {
         if files.is_empty() {
@@ -1756,29 +1777,13 @@ impl Fs for RootFs {
         let result = match staging {
             Err(e) => files.iter().map(|_| Err(std::io::Error::new(e.kind(), format!("could not stage the files to write: {e}")))).collect(),
             Ok(()) => {
-                let flush = self.shell().state.flush();
-                let found = std::cell::Cell::new(None);
-                let unsynced = std::cell::Cell::new(false);
                 let paths: Vec<PathBuf> = files.iter().enumerate().filter(|(i, _)| !twice(*i)).map(|(_, (p, _))| p.clone()).collect();
                 let got = self.batch(
                     &paths,
-                    |ask| write_many_scripts(ask, &staged, flush),
-                    |chunk, out| {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        unsynced.set(unsynced.get() || text.lines().any(|l| l.trim() == DIR_UNSYNCED));
-                        if found.get().is_none() && text.lines().any(|l| l.trim().starts_with("OSRS_FSYNC=")) {
-                            found.set(Some(parse_flush(&out.stdout)));
-                        }
-                        parse_each_done(chunk, out.success(), &out.stdout, &out.stderr_text(), "su write failed")
-                    },
+                    |ask| write_many_scripts(ask, &staged),
+                    |chunk, out| parse_each_done(chunk, out.success(), &out.stdout, &out.stderr_text(), "su write failed"),
                     "su write failed",
                 );
-                if unsynced.get() {
-                    log::warn!("files written, but a folder of theirs could not be flushed");
-                }
-                if let (None, Some(f)) = (flush, found.get()) {
-                    self.shell().state.set_flush(Some(f));
-                }
                 let mut got = got.into_iter();
                 (0..files.len())
                     .map(|i| match twice(i) {
@@ -2761,8 +2766,12 @@ mod tests {
         names.sort();
         names.retain(|n| n != "link");
         assert_eq!(names, ["Highlights", "empty.dat", "it's here.dat"], "{shell}: no temporary file left");
-        assert!(state.flush().is_some(), "{shell}: the flush probed is kept");
         assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        // Renamed as a set is, after one flush of all of it; the files as written.
+        let to = p("done");
+        fs.rename_dir(&p("set"), &to, Some("save")).unwrap();
+        assert_eq!(fs.read(&p("done/Highlights/groups_hl.json")).unwrap(), every, "{shell}");
+        assert!(fs.read(&p(&format!("done/{}", crate::fs::SET_COMPLETE))).is_ok(), "{shell}: marked complete");
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
@@ -2879,22 +2888,30 @@ mod tests {
     }
 
     /// Many files are written in one root command: each file's write (as `write`'s
-    /// script, from its own staged file) in a subshell of its own, its stderr its answer's
-    /// words; a flush probed there is remembered for the next writes. A path refused, or
-    /// given twice, fails alone, unsent.
+    /// script but unflushed, from its own staged file) in a subshell of its own, its
+    /// stderr its answer's words. No flush in it (a set's files are flushed once, by the
+    /// rename: see `rename_dir_flushes_its_folder`), so no `sync` per file can run the
+    /// command past its time. A path refused, or given twice, fails alone, unsent.
     #[test]
     fn write_many_is_one_command() {
         let (a, b) = (PathBuf::from("/sdcard/x/a.dat"), PathBuf::from("/sdcard/x/it's.json"));
         let staged: std::collections::HashMap<PathBuf, PathBuf> = [(a.clone(), PathBuf::from("/tmp/s0")), (b.clone(), PathBuf::from("/tmp/s1"))].into();
-        let scripts = write_many_scripts(&[a.clone(), b.clone()], &staged, Some(Flush::File(0)));
+        let scripts = write_many_scripts(&[a.clone(), b.clone()], &staged);
         assert_eq!(scripts.len(), 1);
         assert_eq!(scripts[0].0, 2);
         let s = &scripts[0].1;
         assert!(s.starts_with("set -f; exec 3>&1; "), "{s}");
-        let one = |i: usize, from: &str, p: &Path| format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_with(Path::new(from), p, Some(Flush::File(0))));
+        let one = |i: usize, from: &str, p: &Path| format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_unflushed(Path::new(from), p));
         assert!(s.contains(&one(0, "/tmp/s0", &a)) && s.ends_with(&one(1, "/tmp/s1", &b)), "{s}");
-        let got = parse_each_done(&[a.clone(), b.clone()], true, b"OSRS_FSYNC=2
-0 O
+        for flush in ["sync", "fsync", "dd ", "OSRS_FSYNC", DIR_UNSYNCED] {
+            assert!(!s.contains(flush), "no {flush} per file: {s}");
+        }
+        // The write as `write`'s, up to its flushes.
+        let unflushed = write_script_unflushed(Path::new("/tmp/s0"), &a);
+        let full = write_script_with(Path::new("/tmp/s0"), &a, Some(Flush::Global));
+        assert!(unflushed.ends_with("mv -f -- \"$t\" \"$d\" || f"), "{unflushed}");
+        assert!(full.starts_with(unflushed.strip_suffix("mv -f -- \"$t\" \"$d\" || f").unwrap()), "{full}");
+        let got = parse_each_done(&[a.clone(), b.clone()], true, b"0 O
 1 E OSRS_SYMLINK
 ", "", "su write failed");
         assert!(got[0].is_ok());
@@ -2907,7 +2924,7 @@ mod tests {
                 return ok("");
             }
             seen.lock().unwrap().push(s.to_string());
-            ok("OSRS_FSYNC=1\n0 O\n1 O\n2 O\n")
+            ok("0 O\n1 O\n2 O\n")
         });
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
         let fs = root_fs(launch, state, Duration::from_secs(10));
@@ -2920,7 +2937,7 @@ mod tests {
         let sent = sent.lock().unwrap().clone();
         assert_eq!(sent.len(), 1, "one command: {sent:?}");
         assert_eq!(sent[0].matches("2>&1 1>&3").count(), 3, "three files in it");
-        assert_eq!(state.flush(), Some(Flush::File(1)), "the probed flush kept");
+        assert!(!sent[0].contains("sync"), "nothing flushed in it: {}", sent[0]);
         assert!(fs.write_many(&[]).is_empty());
     }
 
@@ -4301,10 +4318,14 @@ mod tests {
         let dd = rename_dir_script(from, to, None, Some(Flush::File(4)));
         assert!(dd.contains("{ sync -- '/a/b' 2>/dev/null || sync; }"), "dd can't flush a folder: {dd}");
         assert_eq!(rename_dir_script(from, to, None, None), global, "not known yet: sync");
-        // Marked complete (an empty `.complete`, never through a link), the temporary
-        // folder flushed, then renamed: all in the one command.
-        let mark = global.find("( umask 077; : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; { sync -- '/a/b/.x.osrs-tmp' 2>/dev/null || sync; } || exit 1; ").unwrap_or_else(|| panic!("{global}"));
+        // Its files flushed (once, all of them: they were written unflushed), then marked
+        // complete (an empty `.complete`, never through a link), the temporary folder
+        // flushed, then renamed: all in the one command, whatever the shell's flush.
+        let mark = global.find("sync || exit 1; ( umask 077; : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; { sync -- '/a/b/.x.osrs-tmp' 2>/dev/null || sync; } || exit 1; ").unwrap_or_else(|| panic!("{global}"));
         assert!(mark < mv, "{global}");
+        for s in [&global, &fsync, &dd] {
+            assert_eq!(s.matches("sync || exit 1; ( umask").count(), 1, "one flush of the set: {s}");
+        }
         // A link at the mark refuses, saying why (the symlink marker), as every script does.
         assert!(global.contains("[ -L '/a/b/.x.osrs-tmp/.complete' ] && { echo OSRS_SYMLINK >&2; exit 4; }; "), "{global}");
         let refused = interpret_rename(false, b"", "OSRS_SYMLINK\n").unwrap_err();
