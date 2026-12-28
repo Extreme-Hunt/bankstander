@@ -313,10 +313,12 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
         ticked.set_region(env, 0, &tick_vals)?;
         // A row's warning line (null: none).
         let notes = string_array(env, rows, |r| r.note.clone())?;
+        // A row's muted detail line (null: none).
+        let details = string_array(env, rows, |r| r.detail.clone())?;
         env.call_static_method(
             class,
             jni_str!("setAddRows"),
-            jni_sig!("(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[Z[Ljava/lang/String;Ljava/lang/String;)V"),
+            jni_sig!("(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[Z[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)V"),
             &[
                 JValue::Long(id as i64),
                 JValue::Object(&labels),
@@ -325,6 +327,7 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
                 JValue::Object(&letters),
                 JValue::Object(&ticked),
                 JValue::Object(&notes),
+                JValue::Object(&details),
                 JValue::Object(&note),
             ],
         )?;

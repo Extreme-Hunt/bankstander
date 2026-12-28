@@ -1203,13 +1203,13 @@ impl NewSwap {
         let mut names = Vec::new();
         let mut rows = Vec::new();
         if !typed.is_empty() {
-            rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false, note: None });
+            rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false, note: None, detail: None });
             names.push(typed.clone());
         }
         let (found, cut) = first_matches(&self.suggested);
         for (n, id) in found {
             let icon = id.and_then(|id| icons.file(ctx, db, id));
-            rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false, note: None });
+            rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false, note: None, detail: None });
             names.push(n.clone());
         }
         let mut picked = None;

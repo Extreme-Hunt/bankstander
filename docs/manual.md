@@ -28,8 +28,8 @@ How the app works, in detail. What it is and how to install it is in the
   the live game**,
   which opens the account itself (a folder that is no account's closes), asking first
   about unsaved changes.
-- **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account (**Highlights**
-  shows its highlights: see below). **Undo** (the
+- **Edit.** **Swaps**, **Bank**, **Ground items** and **Highlights** edit the open account.
+  **Undo** (the
   bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
   with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
   still for a moment to drag it.
@@ -118,7 +118,7 @@ How the app works, in detail. What it is and how to install it is in the
   is at the end of its list (the file keeps its order), which the sheet calls "order
   changed". If the game put a name in one list while you added it to the other, Save
   asks first, naming it, as for a tag both sides changed; **Keep my changes** keeps yours. Switching tabs clears the search.
-- **Highlights: shown.** The **Highlights** screen (after Ground items; Ctrl+5) shows the
+- **Highlights.** The **Highlights** screen (after Ground items; Ctrl+5) shows the
   open account's `Highlights/` folder in two tabs, each with its count and its search
   (switching tabs clears it; a search that matches nothing says so and keeps its text).
   **NPC highlights · 6** lists the NPCs tagged with Tag-all in the game, by name, each with
@@ -158,14 +158,44 @@ How the app works, in detail. What it is and how to install it is in the
   is coming a strip says "Loading map…"; offline the strip says "Map pictures can't be
   fetched (offline): your markers on a grid." and they are asked again every half minute;
   a region with no picture says "No map picture for part of this area: your markers on a
-  grid.". The markers are always drawn. Tapping the map changes nothing.
+  grid.". The markers are always drawn. Tapping the map of a marker changes nothing.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
   shape ("2 lines not shown"); all of it is carried as it is. When a tab's own file holds
   lines of a shape this version can't show (after a game update, say), the tab says so
   ("groups_hl.json has 12 lines this version can't show; they're kept as they are.")
-  rather than "none yet". A folder that can't be read says so and why, never "none".
-  Nothing on this screen changes the files.
+  rather than "none yet". A folder that can't be read says so and why, never "none", and
+  says that nothing there can be changed until it can be read.
+- **Highlights: editing.** Edits here are changes like any other: the change count, Undo
+  and a toast with **Undo** for each, and **Save** writes them (into the game's
+  `Highlights/` folder, made if it is missing). Under each tab is its button: **+ Tag
+  all…** on NPC highlights, **+ Mark a tile…** on Tile markers (at the bottom of the
+  screen on a phone, above the navigation).
+  - **Tag all…** opens a list of the NPCs in the game menus, found by name as you type,
+    each with its menu options under it. Tapping one tags every NPC of that name with
+    those options, as Tag-all does in the game, and ticks it; the list stays open for the
+    next one, and **Done** closes it. A name tagged already is ticked, and tapping it
+    does nothing. Names are shown and found without the game's colour codes, and kept
+    with them. While the game menus aren't built, or were built by a version without NPC
+    names, the tab says so and where to build or refresh them (Settings), and **Tag
+    all…** can't be pressed.
+  - **Removing.** Each tag and marker has a **✕**; holding a row (or right-clicking it)
+    offers **Remove** too. A marker selected on the map goes with **Remove** under the
+    map, or Delete on a keyboard.
+  - **Mark a tile…** opens the map where you last looked when marking (else at the tile
+    you marked last, else Lumbridge), on the Ground floor, with **Search places** above it
+    once the game menus have place names: a result centres the map there. Tapping the map
+    picks a tile (shown in gold); **Mark x, y** under the map marks it on the floor shown,
+    and the map stays open for the next one. A tile marked on that floor already can't
+    be marked again (a line says so). **Done**, Back or Escape closes it (Escape lets a
+    picked tile go first). On a window 840 pt or wider the map marks beside the list.
+  - **Moving.** A selected marker's map has **Move…**: tap the tile it should go to
+    (switch floor first to move it up or down), then **Move to x, y**. The old place is
+    shown faded until then. **Cancel**, Back or Escape stops the move without changing
+    anything; a move is one change, which one Undo takes back.
+  - **What can't be changed.** Files listed muted under the lists (kept as they are)
+    have no **✕**. A file that can't be read can't be edited: a tag or a marker in it is
+    refused with a line saying why. Edits are never made over a folder that can't be read.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
@@ -336,8 +366,8 @@ deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 
 The game keeps your NPC highlights and tile markers in the `Highlights/` folder of each
 account's folder (the Ground items screen's highlighted items are something else: they are
-in `preferences2.dat`). The app doesn't edit these: the **Highlights** screen shows them
-(see [How editing works](#how-editing-works)), and **Copy settings to accounts…**, the
+in `preferences2.dat`). The **Highlights** screen shows and edits them (see
+[How editing works](#how-editing-works)), and **Copy settings to accounts…**, the
 app's copy in `current/<place>-<id>/`, backups and **Restore…** carry them.
 
 - **Which files.** Those in `Highlights/` ending `.json`, `.hl`, `.thl`, `.lhl` or `.ohl`.

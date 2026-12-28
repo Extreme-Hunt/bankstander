@@ -225,7 +225,6 @@ impl HlEdits {
     /// Adds `e`, a marker moved from `from` when given. A pending remove of the same line
     /// is cancelled instead; failing that, one of another line of the same entry in that
     /// file.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn add(&mut self, e: LineEdit, from: Option<LineEdit>) {
         let entry = hl_entry(&e);
         let same_entry = || self.remove.iter().find(|r| r.file == e.file && entry.is_some() && hl_entry(r) == entry);
@@ -243,7 +242,6 @@ impl HlEdits {
 
     /// Removes `e`: a pending add of it is cancelled instead, and where that marker was
     /// moved from (if it was) returned.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn remove(&mut self, e: LineEdit) -> Option<LineEdit> {
         if self.add.remove(&e) {
             return self.moved.remove(&e);
@@ -672,7 +670,6 @@ fn ground_names_changed(mine: &Prefs, theirs: &Prefs) -> Vec<String> {
 }
 
 /// The NPC tags' file in the Highlights folder.
-#[cfg_attr(not(test), allow(dead_code))]
 const HL_TAGS: &str = "groups_hl.json";
 
 /// The most names the change sheet gives an area (see `Session::changes_named_by_area`).
@@ -2019,9 +2016,7 @@ impl Session {
     }
 }
 
-/// The Highlights edits the screens make (Task 5.6) and what a save writes of them: until
-/// the screens use them, only the tests make edits.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The Highlights edits the Highlights screen makes, and what a save writes of them.
 impl Session {
     /// Whether the Highlights can be edited, folder-wide: not when the folder couldn't be
     /// read (why, for the user). A file of it may still refuse an edit (see `tag_all`).
@@ -2034,7 +2029,8 @@ impl Session {
 
     /// Tags every NPC named `name` with `options` (the menu's option slots in order, up to
     /// [`osrs_formats::TAG_SLOTS`]), as Tag-all does in the game: one undoable edit,
-    /// counted in NPC highlights. `Ok(false)`, and nothing changes, when it is tagged
+    /// counted in NPC highlights, with an Undo toast (`Tagged "Banker"`). `Ok(false)`, and
+    /// nothing changes, when it is tagged
     /// already (the same name and padded options). Refused, with why for the user, when
     /// the Highlights or `groups_hl.json` can't be edited or the name or an option can't
     /// be stored.
@@ -2046,7 +2042,8 @@ impl Session {
         if self.shown_highlights().is_some_and(|h| h.tags.iter().any(|t| osrs_formats::same_tag(t, name, options))) {
             return Ok(false);
         }
-        self.edit_highlights(Area::NpcHighlights, None, |e| e.add(LineEdit { file: HL_TAGS.into(), line }, None))
+        let snack = format!("Tagged \"{}\"", crate::highlights_state::strip_markup(name));
+        self.edit_highlights(Area::NpcHighlights, Some(snack), |e| e.add(LineEdit { file: HL_TAGS.into(), line }, None))
     }
 
     /// Takes off the tag whose key (`TagAll::key`) is `key`: one undoable edit, counted in
@@ -2055,14 +2052,14 @@ impl Session {
     pub fn untag(&mut self, key: &str) -> Result<bool, String> {
         self.highlights_editable()?;
         let Some(t) = self.shown_highlights().and_then(|h| h.tags.iter().find(|t| t.key == key).cloned()) else { return Ok(false) };
-        let snack = format!("Removed \"{}\"", t.name);
+        let snack = format!("Removed \"{}\"", crate::highlights_state::strip_markup(&t.name));
         self.edit_highlights(Area::NpcHighlights, Some(snack), |e| {
             e.remove(LineEdit { file: HL_TAGS.into(), line: t.line });
         })
     }
 
     /// Marks world tile `(x, y)` on floor `plane`: one undoable edit, counted in Tile
-    /// markers. `Ok(false)` when that tile is marked on that floor already. Refused off the
+    /// markers, with an Undo toast (`Marked tile 3095, 3241`). `Ok(false)` when that tile is marked on that floor already. Refused off the
     /// map, and when the Highlights or the tile's region file can't be edited.
     pub fn mark_tile(&mut self, x: i32, y: i32, plane: u8) -> Result<bool, String> {
         self.highlights_editable()?;
@@ -2070,7 +2067,8 @@ impl Session {
         if self.marked_at(x, y, plane) {
             return Ok(false);
         }
-        self.edit_highlights(Area::TileMarkers, None, |edits| edits.add(e, None))
+        let snack = format!("Marked tile {x}, {y}");
+        self.edit_highlights(Area::TileMarkers, Some(snack), |edits| edits.add(e, None))
     }
 
     /// Takes off the marker whose key (`TileMarker::key`) is `key`: one undoable edit,
@@ -2087,16 +2085,17 @@ impl Session {
 
     /// Moves the marker whose key is `key` to world tile `(x, y)` on floor `plane`: one
     /// undoable edit and one change (in Tile markers), its old line removed and the new one
-    /// added. `Ok(false)` when no marker shown has that key, or the tile is the marker's
+    /// added, with an Undo toast (`Moved tile 2934, 3282 to 2936, 3284`). `Ok(false)` when no marker shown has that key, or the tile is the marker's
     /// own or marked already on that floor. Refused as [`Self::mark_tile`] is.
     pub fn move_marker(&mut self, key: &str, x: i32, y: i32, plane: u8) -> Result<bool, String> {
         self.highlights_editable()?;
-        let Some((from, _)) = self.marker_edit(key) else { return Ok(false) };
+        let Some((from, m)) = self.marker_edit(key) else { return Ok(false) };
         let Some(to) = osrs_formats::tile_edit(x, y, plane) else { return Err(format!("{x}, {y} is off the map: a marker can't go there")) };
         if self.marked_at(x, y, plane) {
             return Ok(false);
         }
-        self.edit_highlights(Area::TileMarkers, None, |e| {
+        let snack = format!("Moved tile {}, {} to {x}, {y}", m.x, m.y);
+        self.edit_highlights(Area::TileMarkers, Some(snack), |e| {
             // A marker added and moved again was moved from where it first was.
             let origin = e.remove(from.clone()).unwrap_or(from);
             e.add(to, Some(origin));
@@ -3903,6 +3902,22 @@ mod tests {
         assert_eq!(s.undo(), Some(Kind::File(FileKind::EntrySwaps)));
         assert_eq!(s.undo(), Some(Kind::Highlights));
         assert_eq!(s.changes(), 0);
+    }
+
+    /// Every Highlights edit offers its Undo toast, naming what it did.
+    #[test]
+    fn highlight_edits_offer_undo_toasts() {
+        let (_, _, mut s) = hl_session(&[]);
+        let snack = |s: &mut Session| s.take_snack().map(|n| n.text);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        assert_eq!(snack(&mut s).as_deref(), Some("Tagged \"Testwick Clerk\""));
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(false));
+        assert_eq!(snack(&mut s), None, "nothing done, no toast");
+        assert_eq!(s.mark_tile(3203, 3205, 1), Ok(true));
+        assert_eq!(snack(&mut s).as_deref(), Some("Marked tile 3203, 3205"));
+        let key = shown(&s).markers[0].key.clone();
+        assert_eq!(s.move_marker(&key, 3204, 3205, 1), Ok(true));
+        assert_eq!(snack(&mut s).as_deref(), Some("Moved tile 3203, 3205 to 3204, 3205"));
     }
 
     #[test]

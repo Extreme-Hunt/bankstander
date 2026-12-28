@@ -7,7 +7,8 @@ use super::*;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
 use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
-use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_LABELS, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
+use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE};
+use crate::ui::map::Tile;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
 use osrs_items::IconError;
@@ -157,7 +158,7 @@ fn npc_rows_show_options_line() {
     assert!(shows(&h, "Goblin (level-2)") && shows(&h, "Attack"));
     assert_eq!(h.query_all_by_label("Banker, Talk-to \u{b7} Bank \u{b7} Collect").count(), 1, "each row read out by its name and options");
     assert_eq!(h.query_all_by_label("Banker, no menu options").count(), 1);
-    assert!(h.query_by_label_contains("Remove").is_none(), "nothing removable yet");
+    assert_eq!(h.query_all_by_label_contains("Remove").count(), 3, "each tag removable");
 }
 
 #[test]
@@ -595,7 +596,7 @@ fn tapping_a_marker_selects_it_and_back_lets_go() {
     h.run_steps(2);
     assert!(toggled(&h, "3210, 3200"), "the tapped row is selected");
     // Markers are in file order: 45_51's first.
-    assert_eq!(app(&h).highlights.selected_for_test(), Some(2));
+    assert_eq!(app(&h).highlights.selected_for_test().as_deref(), Some("50_50_thl.json|1,10,0"), "known by its key");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     assert!(!toggled(&h, "3210, 3200"), "Escape lets it go first");
@@ -608,10 +609,13 @@ fn tapping_a_marker_selects_it_and_back_lets_go() {
     h.run_steps(2);
     assert_eq!(app(&h).highlights.selected_for_test(), None, "let go on another tab");
     to_markers(&mut h);
-    // A new read (the folder changed) drops the selection: its markers may differ.
+    // A new read keeps the selection while its marker is there (it is known by its key),
+    // and drops it when the marker is gone.
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     set_read(&mut h, sample());
+    assert!(toggled(&h, "3210, 3200"), "still there: still selected");
+    set_read(&mut h, read_of(&files(&[], &[("45_51_thl.json", &["0,54,18"])])));
     assert_eq!(app(&h).highlights.selected_for_test(), None);
 }
 
@@ -1019,6 +1023,585 @@ fn far_marker_centres_and_pan_stays_clamped() {
     assert_eq!(view(&h).centre.x, 7001.0 + 32.0, "east: stops half a region past the marker");
 }
 
+// ---- Editing -------------------------------------------------------------------
+
+const TESTMAN: &str = "2|Testman|Talk-to|Bank|Collect|||||||";
+
+fn npc(name: &str, options: [&str; 5]) -> osrs_menus::NpcTag {
+    osrs_menus::NpcTag { name: name.into(), options: options.map(String::from) }
+}
+
+/// Made-up NPCs for Tag all: Testman twice (with options, and with none), Testman tutor,
+/// and a name with the game's colour markup.
+fn menus_with_tags() -> Arc<osrs_menus::MenuIndex> {
+    let tags = vec![
+        npc("Testman", ["Talk-to", "Bank", "Collect", "", ""]),
+        npc("Testman", ["", "", "", "", ""]),
+        npc("Testman tutor", ["Talk-to", "", "", "", ""]),
+        npc("<col=ff9040>Testguard</col>", ["Attack", "", "", "", ""]),
+    ];
+    Arc::new(super::sample_menus(2778).with_npc_tags(Some(tags)))
+}
+
+fn use_menus(h: &mut AppHarness, menus: Option<Arc<osrs_menus::MenuIndex>>) {
+    h.state_mut().as_mut().unwrap().menus.index = menus;
+    h.run_steps(2);
+}
+
+fn session(h: &AppHarness) -> &crate::session::Session {
+    &app(h).ws.as_ref().unwrap().session
+}
+
+fn changes(h: &AppHarness) -> usize {
+    session(h).changes()
+}
+
+/// The Highlights shown now.
+fn shown_now(h: &AppHarness) -> Highlights {
+    match &*session(h).highlights() {
+        HighlightsRead::Read(r) => r.clone(),
+        HighlightsRead::Unreadable(why) => panic!("unreadable: {why}"),
+    }
+}
+
+fn marker_at(h: &AppHarness, x: i32, y: i32, plane: u8) -> bool {
+    shown_now(h).markers.iter().any(|m| (m.x, m.y, m.plane) == (x, y, plane))
+}
+
+fn mode(h: &AppHarness) -> MapMode {
+    app(h).highlights.mode_for_test()
+}
+
+fn disabled(h: &AppHarness, label: &str) -> bool {
+    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no {label:?} button")).accesskit_node().is_disabled()
+}
+
+/// The last text field drawn (a dialog's, or the map pane's beside the list).
+fn last_field(h: &AppHarness) -> egui::Pos2 {
+    h.get_all_by_role(Role::TextInput).last().unwrap().rect().center()
+}
+
+/// Opens Tag all and types `query` in its box.
+fn tag_all(h: &mut AppHarness, query: &str) {
+    press_button(h, TAG_ALL);
+    h.run_steps(3);
+    assert!(h.query_by_label(TAG_TITLE).is_some(), "the dialog opened");
+    let field = last_field(h);
+    retype(h, field, query);
+}
+
+/// Taps the map `dx`, `dy` points from its middle.
+fn tap_map(h: &mut AppHarness, dx: f32, dy: f32) {
+    let at = map_rect(h).center() + vec2(dx, dy);
+    super::bank_tests::tap(h, at, egui::PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// The tile `dx`, `dy` points from the map's middle.
+fn tile_off_middle(h: &AppHarness, dx: f32, dy: f32) -> Tile {
+    let r = map_rect(h);
+    tile_at(&view(h), r, r.center() + vec2(dx, dy))
+}
+
+/// The radio of floor `name` ("Floor 1, 2 here").
+fn floor_radio(h: &mut AppHarness, name: &str) {
+    let prefix = format!("{name}, ");
+    let at = h.get_all_by(|n| n.role() == Role::RadioButton && n.label().is_some_and(|l| l.starts_with(&prefix))).last().unwrap().rect().center();
+    super::bank_tests::tap(h, at, egui::PointerButton::Primary);
+    h.run_steps(2);
+}
+
+#[test]
+fn tag_all_picker_ticks_and_counts() {
+    let mut h = on_highlights("hl-tag-all", DESKTOP, read_of(&files(&[TESTMAN], &[])));
+    use_menus(&mut h, Some(menus_with_tags()));
+    press_button(&mut h, TAG_ALL);
+    h.run_steps(3);
+    assert!(h.query_by_label(TAG_TITLE).is_some(), "Tag all NPCs opened");
+    assert!(shows(&h, &crate::ui::highlights::tag_hint()), "with its hint while the box is empty");
+    let field = last_field(&h);
+    retype(&mut h, field, "testman");
+    let (tagged, bare) = ("Testman. Talk-to \u{b7} Bank \u{b7} Collect", "Testman. no menu options");
+    assert!(toggled(&h, tagged), "the tag there already is ticked");
+    assert!(!toggled(&h, bare), "the same name with other options is another tag");
+    assert!(h.query_by_label("Testman tutor. Talk-to").is_some());
+    press_label(&mut h, bare);
+    h.run_steps(2);
+    assert!(toggled(&h, bare), "ticked once tagged");
+    assert!(h.query_by_label(TAG_TITLE).is_some(), "the dialog stays open");
+    assert_eq!(changes(&h), 1, "one change");
+    // Shown and found without the game's markup, stored with it.
+    retype(&mut h, field, "guard");
+    assert!(h.query_by_label("Testguard. Attack").is_some(), "shown without markup");
+    retype(&mut h, field, "col");
+    assert!(h.query_by_label("Testguard. Attack").is_none(), "the markup isn't searched");
+    retype(&mut h, field, "testg");
+    press_label(&mut h, "Testguard. Attack");
+    h.run_steps(2);
+    press_button(&mut h, "Done");
+    h.run_steps(2);
+    assert!(h.query_by_label(TAG_TITLE).is_none(), "Done closes it");
+    assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 3");
+    assert_eq!(changes(&h), 2);
+    let names: Vec<String> = shown_now(&h).tags.iter().map(|t| t.name.clone()).collect();
+    assert!(names.contains(&"<col=ff9040>Testguard</col>".to_string()), "the game's form kept: {names:?}");
+    assert!(shows(&h, "Testguard") && !shows(&h, "<col=ff9040>Testguard</col>"), "the list shows it without markup");
+    assert!(h.query_by_role_and_label(Role::Button, "Undo Tagged \"Testguard\"").is_some(), "its Undo toast");
+}
+
+#[test]
+fn ticked_row_tap_does_nothing() {
+    let mut h = on_highlights("hl-tag-ticked", DESKTOP, read_of(&files(&[TESTMAN], &[])));
+    use_menus(&mut h, Some(menus_with_tags()));
+    tag_all(&mut h, "testman");
+    let tagged = "Testman. Talk-to \u{b7} Bank \u{b7} Collect";
+    press_label(&mut h, tagged);
+    h.run_steps(2);
+    assert_eq!(changes(&h), 0, "nothing changed");
+    assert!(toggled(&h, tagged), "still ticked");
+    assert!(h.query_by_label_contains("Undo Tagged").is_none(), "no toast");
+    assert_eq!(shown_now(&h).tags.len(), 1);
+}
+
+#[test]
+fn no_menus_says_build() {
+    let mut h = on_highlights("hl-tag-no-menus", DESKTOP, sample());
+    use_menus(&mut h, None);
+    assert!(shows(&h, TAGS_BUILD_MENUS), "says to build the menus");
+    assert!(disabled(&h, TAG_ALL), "no NPC names to offer: no Tag all");
+    press_button(&mut h, TAG_ALL);
+    h.run_steps(2);
+    assert!(h.query_by_label(TAG_TITLE).is_none(), "never an empty list");
+    use_menus(&mut h, Some(menus_with_tags()));
+    assert!(!shows(&h, TAGS_BUILD_MENUS) && !disabled(&h, TAG_ALL), "built: Tag all offers them");
+}
+
+#[test]
+fn older_index_says_refresh() {
+    let mut h = on_highlights("hl-tag-old-menus", DESKTOP, sample());
+    use_menus(&mut h, Some(Arc::new(super::sample_menus(2778))));
+    assert!(shows(&h, TAGS_REFRESH_MENUS), "says to refresh the menus");
+    assert!(!shows(&h, TAGS_BUILD_MENUS));
+    assert!(disabled(&h, TAG_ALL));
+}
+
+#[test]
+fn x_and_hold_remove_with_undo_toast() {
+    let mut h = on_highlights("hl-remove", PHONE, sample());
+    let cross = h.get_by_role_and_label(Role::Button, "Remove Goblin (level-2)").rect().center();
+    super::bank_tests::tap(&mut h, cross, egui::PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 2");
+    assert_eq!(changes(&h), 1);
+    let undo = h.get_by_role_and_label(Role::Button, "Undo Removed \"Goblin (level-2)\"").rect().center();
+    super::bank_tests::tap(&mut h, undo, egui::PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 3", "Undo puts it back");
+    assert_eq!(changes(&h), 0);
+    // A tile marker through its hold menu.
+    to_markers(&mut h);
+    let row = super::bank_tests::centre_of(&h, "3210, 3200");
+    super::bank_tests::tap(&mut h, row, egui::PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some());
+    // The menu's entry (the row's own ✕ is the narrow one).
+    h.get_all_by_label("Remove 3210, 3200").find(|n| n.rect().width() > 60.0).unwrap().click();
+    h.run_steps(2);
+    assert!(!marker_at(&h, 3210, 3200, 1), "removed");
+    assert_eq!(tab_label(&h, "Tile markers"), "Tile markers \u{b7} 2");
+    assert!(h.query_by_role_and_label(Role::Button, "Undo Removed tile 3210, 3200").is_some(), "its Undo toast");
+    assert!(!app(&h).highlights.selected_for_test().is_some(), "the hold selected nothing");
+}
+
+/// The marker selected goes with Delete (desktop).
+#[test]
+fn delete_removes_selected_marker() {
+    let mut h = on_highlights("hl-delete", DESKTOP, sample());
+    to_markers(&mut h);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert!(!marker_at(&h, 3210, 3200, 1), "Delete removed it");
+    assert_eq!(app(&h).highlights.selected_for_test(), None, "and let it go");
+    assert!(h.query_by_role_and_label(Role::Button, "Undo Removed tile 3210, 3200").is_some());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(shown_now(&h).markers.len(), 2, "nothing selected: Delete does nothing");
+}
+
+#[test]
+fn mark_picks_then_commits_stays_open() {
+    let mut h = on_map("hl-mark", PHONE, sample(), crate::map_tiles::no_network);
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::Mark);
+    assert!(map_shown(&h) && shows(&h, MARK_TITLE), "the marking page");
+    assert!(shows(&h, &pick_hint()) && disabled(&h, MARK_NONE), "nothing picked: nothing to mark");
+    let t = tile_off_middle(&h, 0.0, 0.0);
+    tap_map(&mut h, 0.0, 0.0);
+    assert_eq!(changes(&h), 0, "a tap only picks");
+    let mark = mark_label(t);
+    assert!(!disabled(&h, &mark));
+    press_button(&mut h, &mark);
+    h.run_steps(2);
+    assert!(marker_at(&h, t.x, t.y, 0), "marked on the floor shown");
+    assert_eq!(changes(&h), 1);
+    assert!(shows(&h, MARK_TITLE) && map_shown(&h), "the page stays open");
+    assert!(disabled(&h, MARK_NONE), "the pick is used up");
+    assert!(h.query_by_role_and_label(Role::Button, &format!("Undo Marked tile {}, {}", t.x, t.y)).is_some());
+    // Another, in a row.
+    let t2 = tile_off_middle(&h, 2.0 * OPEN_PPT, 0.0);
+    tap_map(&mut h, 2.0 * OPEN_PPT, 0.0);
+    press_button(&mut h, &mark_label(t2));
+    h.run_steps(2);
+    assert!(marker_at(&h, t2.x, t2.y, 0));
+    assert_eq!((changes(&h), shown_now(&h).markers.len()), (2, 5));
+    press_button(&mut h, "Done");
+    h.run_steps(2);
+    assert!(!map_shown(&h) && mode(&h) == MapMode::View, "Done goes back to the list");
+    assert!(h.query_by_label(&format!("{}, {}", t2.x, t2.y)).is_some(), "the new markers listed");
+}
+
+#[test]
+fn marked_tile_disables_commit() {
+    let mut h = on_map("hl-mark-marked", DESKTOP, sample(), crate::map_tiles::no_network);
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    // 3203, 3205 is marked on the ground: its tile on the map.
+    let r = map_rect(&h);
+    let at = to_screen(&view(&h), r, egui::pos2(3203.5, 3205.5));
+    assert!(r.contains(at), "in view: {at:?} in {r:?}");
+    super::bank_tests::tap(&mut h, at, egui::PointerButton::Primary);
+    h.run_steps(2);
+    let t = Tile { x: 3203, y: 3205 };
+    assert!(disabled(&h, &mark_label(t)), "marked here already: can't be marked again");
+    assert!(shows(&h, &marked_already(t)));
+    floor_radio(&mut h, "Floor 1");
+    assert!(!disabled(&h, &mark_label(t)), "not on Floor 1: it can be marked there");
+    press_button(&mut h, &mark_label(t));
+    h.run_steps(2);
+    assert!(marker_at(&h, 3203, 3205, 1) && marker_at(&h, 3203, 3205, 0), "a marker per floor");
+}
+
+#[test]
+fn map_tap_never_removes() {
+    let mut h = on_map("hl-map-tap", PHONE, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    // The marker is in the map's middle: tapping it on its own page does nothing.
+    tap_map(&mut h, 0.0, 0.0);
+    tap_map(&mut h, 0.0, 0.0);
+    assert!(marker_at(&h, 3210, 3200, 1) && changes(&h) == 0, "a tap never unmarks");
+    press_button(&mut h, BACK_TO_LIST);
+    h.run_steps(2);
+    // Marking: a tap on a marked tile only picks it.
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    floor_radio(&mut h, "Floor 1");
+    let r = map_rect(&h);
+    let at = to_screen(&view(&h), r, egui::pos2(3210.5, 3200.5));
+    if r.contains(at) {
+        super::bank_tests::tap(&mut h, at, egui::PointerButton::Primary);
+        h.run_steps(2);
+    }
+    assert_eq!((shown_now(&h).markers.len(), changes(&h)), (3, 0), "nothing removed or marked");
+}
+
+#[test]
+fn move_one_change_back_cancels_first() {
+    let mut h = on_map("hl-move", PHONE, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    press_button(&mut h, MOVE);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::Move { key: "50_50_thl.json|1,10,0".into() });
+    assert!(shows(&h, "moving 3210, 3200") && shows(&h, &move_hint()));
+    assert!(disabled(&h, crate::ui::highlights::MOVE_NONE));
+    // Back cancels the move first, the page stays; then it closes.
+    press_button(&mut h, BACK_TO_LIST);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::View);
+    assert!(map_shown(&h) && shows(&h, "3210, 3200 \u{b7} Floor 1"), "back on the marker's page");
+    press_button(&mut h, MOVE);
+    h.run_steps(2);
+    let t = tile_off_middle(&h, OPEN_PPT, 0.0);
+    assert_eq!(t, Tile { x: 3211, y: 3200 });
+    tap_map(&mut h, OPEN_PPT, 0.0);
+    assert!(disabled(&h, CANCEL) == false);
+    press_button(&mut h, &move_label(t));
+    h.run_steps(2);
+    assert!(marker_at(&h, 3211, 3200, 1) && !marker_at(&h, 3210, 3200, 1), "moved, on its floor");
+    assert_eq!(changes(&h), 1, "one change");
+    assert_eq!(mode(&h), MapMode::View);
+    assert_eq!(app(&h).highlights.selected_for_test().as_deref(), Some("50_50_thl.json|1,11,0"), "the moved marker stays selected");
+    assert!(shows(&h, "3211, 3200 \u{b7} Floor 1"));
+    assert!(h.query_by_role_and_label(Role::Button, "Undo Moved tile 3210, 3200 to 3211, 3200").is_some());
+    // One undo step.
+    ctrl(&mut h, egui::Key::Z);
+    assert!(marker_at(&h, 3210, 3200, 1) && !marker_at(&h, 3211, 3200, 1));
+    assert_eq!(changes(&h), 0);
+    // Moving onto its own tile, or onto a marked one, is no move.
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    press_button(&mut h, MOVE);
+    h.run_steps(2);
+    tap_map(&mut h, 0.0, 0.0);
+    assert!(disabled(&h, &move_label(Tile { x: 3210, y: 3200 })), "its own tile");
+}
+
+#[test]
+fn escape_cancels_move() {
+    let mut h = on_map("hl-move-escape", DESKTOP, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    press_button(&mut h, MOVE);
+    h.run_steps(2);
+    tap_map(&mut h, OPEN_PPT, 0.0);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::View, "Escape cancels the move");
+    assert_eq!(changes(&h), 0);
+    assert!(toggled(&h, "3210, 3200"), "the marker still selected");
+    // Marking: Escape lets the pick go, then closes the marking map.
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    tap_map(&mut h, 0.0, 0.0);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::Mark, "the pick went first");
+    assert!(disabled(&h, MARK_NONE));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(mode(&h), MapMode::View, "then the marking map");
+    assert_eq!(app(&h).screen, Screen::Highlights);
+}
+
+#[test]
+fn mark_opens_last_looked_else_lumbridge() {
+    let mut h = on_map("hl-mark-opens", DESKTOP, sample(), crate::map_tiles::no_network);
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    let v = view(&h);
+    assert_eq!((v.centre, v.plane), (egui::pos2(3222.5, 3218.5), 0), "nowhere looked, nothing marked: Lumbridge");
+    let t = tile_off_middle(&h, 4.0 * OPEN_PPT, 0.0);
+    tap_map(&mut h, 4.0 * OPEN_PPT, 0.0);
+    press_button(&mut h, &mark_label(t));
+    h.run_steps(2);
+    press_button(&mut h, "Done");
+    h.run_steps(2);
+    assert_eq!(crate::settings::map_at(app(&h).ctl.settings()), Some((3222, 3218, 0)), "where it looked, kept for this device");
+    // Without that setting: the tile last marked this run.
+    let key = format!("{}map_at", crate::settings::DEVICE);
+    h.state_mut().as_mut().unwrap().ctl.save_settings(vec![(key, Vec::new())]);
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    assert_eq!(view(&h).centre, egui::pos2(t.x as f32 + 0.5, t.y as f32 + 0.5), "the last marked");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // Where it last looked wins.
+    h.state_mut().as_mut().unwrap().ctl.save_settings(crate::settings::map_at_edit(3092, 3243, 1));
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    let v = view(&h);
+    assert_eq!((v.centre, v.plane), (egui::pos2(3092.5, 3243.5), 1));
+}
+
+#[test]
+fn place_search_moves_map() {
+    let mut h = on_map("hl-place-search", DESKTOP, sample(), crate::map_tiles::no_network);
+    use_menus(&mut h, Some(menus_with_labels()));
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    let field = last_field(&h);
+    retype(&mut h, field, "testf");
+    press_button(&mut h, "Testford");
+    h.run_steps(2);
+    let v = view(&h);
+    assert_eq!((v.centre, v.plane), (egui::pos2(2930.5, 3280.5), 0), "centred on the place, on its floor");
+    assert!(h.query_by_role_and_label(Role::Button, "Testford").is_none(), "the results close");
+}
+
+#[test]
+fn kept_rows_have_no_x() {
+    let mut fs = files(&[BANKER], &[("50_50_thl.json", &["0,3,5"])]);
+    fs.push(("notes.txt".into(), b"mine".to_vec()));
+    let mut h = on_highlights("hl-kept-x", PHONE, read_of(&fs));
+    assert!(h.query_by_label("notes.txt, not a file the app reads").is_some(), "the kept file listed");
+    assert!(h.query_by_label_contains("Remove notes").is_none(), "with no remove");
+    assert!(h.query_by_role_and_label(Role::Button, "Remove Banker").is_some(), "a tag has one");
+    to_markers(&mut h);
+    assert!(h.query_by_label_contains("Remove notes").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Remove 3203, 3205").is_some());
+}
+
+/// A region file that can't be read refuses a mark in it, saying why (the session's
+/// words); the tags' file that can't be read leaves no Tag all.
+#[test]
+fn refused_mark_says_why() {
+    let mut fs = files(&[], &[("45_51_thl.json", &["0,54,18"])]);
+    fs.push(("50_50_thl.json".into(), b"{".to_vec()));
+    fs.push(("groups_hl.json".into(), b"{".to_vec()));
+    let mut h = on_map("hl-refused", DESKTOP, read_of(&fs), crate::map_tiles::no_network);
+    use_menus(&mut h, Some(menus_with_tags()));
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    // Lumbridge is in region (50, 50).
+    let t = tile_off_middle(&h, 0.0, 0.0);
+    tap_map(&mut h, 0.0, 0.0);
+    press_button(&mut h, &mark_label(t));
+    h.run_steps(2);
+    assert_eq!(changes(&h), 0, "nothing marked");
+    assert!(h.query_by_label_contains("50_50_thl.json can't be edited").is_some(), "says why");
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let tags = tab_label(&h, "NPC highlights");
+    press_label(&mut h, &tags);
+    h.run_steps(2);
+    assert!(disabled(&h, TAG_ALL), "the tags' file can't be read: no Tag all");
+}
+
+#[test]
+fn bottom_bar_per_tab_phone_desktop() {
+    let mut h = on_highlights("hl-bar-phone", PHONE, sample());
+    use_menus(&mut h, Some(menus_with_tags()));
+    let nav = h.get_by_role_and_label(Role::Button, "Highlights").rect();
+    let tag = h.get_by_role_and_label(Role::Button, TAG_ALL).rect();
+    assert!(tag.bottom() <= nav.top() + 0.5 && tag.top() > PHONE.y / 2.0, "at the bottom, over the navigation: {tag:?}");
+    assert!(h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_none());
+    to_markers(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_some() && h.query_by_role_and_label(Role::Button, TAG_ALL).is_none());
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    assert!(h.query_by_label("3203, 3205").is_none(), "a page on the phone");
+    assert!(h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_none() && h.query_by_role_and_label(Role::Button, "Done").is_some());
+    drop(h);
+    let mut h = on_map("hl-bar-desktop", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mark = h.get_by_role_and_label(Role::Button, MARK_A_TILE).rect();
+    assert!(mark.bottom() > DESKTOP.y * 0.8, "at the bottom: {mark:?}");
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    assert!(shows(&h, MARK_TITLE) && h.query_by_label("3203, 3205").is_some(), "the map pane marks in place, the list beside it");
+    assert!(disabled(&h, MARK_A_TILE), "while marking");
+    assert!(h.get_by_role_and_label(Role::Button, "Done").rect().left() >= map_rect(&h).left(), "the marking bar under the map");
+}
+
+#[test]
+fn empty_states_name_add_buttons() {
+    let mut h = on_highlights("hl-empty-add", PHONE, read_none(None));
+    assert!(shows(&h, NO_TAGS) && shows(&h, NO_TAGS_HOW));
+    assert!(NO_TAGS_HOW.starts_with("Tag all\u{2026}"), "names the button");
+    to_markers(&mut h);
+    assert!(shows(&h, NO_MARKERS) && shows(&h, NO_MARKERS_HOW));
+    assert!(NO_MARKERS_HOW.starts_with("Mark a tile\u{2026}"));
+}
+
+/// A folder that can't be read: said, with why, and nothing offers an edit.
+#[test]
+fn unreadable_folder_is_read_only() {
+    let mut h = on_highlights("hl-read-only", PHONE, read_none(Some("could not read Highlights: Permission denied")));
+    use_menus(&mut h, Some(menus_with_tags()));
+    assert!(shows(&h, READ_ONLY), "says nothing can be changed");
+    assert!(h.query_by_role_and_label(Role::Button, TAG_ALL).is_none() && h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_none());
+    assert!(h.query_by_label_contains("Remove").is_none());
+}
+
+/// The editing scenes on the phone (`h`): no text past the screen's edges, the bars'
+/// buttons on screen.
+pub(super) fn editing_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    use super::layout_tests::{buttons_on_screen, overflows};
+    set_read(h, sample());
+    use_menus(h, Some(menus_with_tags()));
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    out.extend(overflows(h, "highlights tags"));
+    out.extend(buttons_on_screen(h, "highlights tags", &[TAG_ALL]));
+    tag_all(h, "testman");
+    out.extend(overflows(h, "tag all"));
+    out.extend(buttons_on_screen(h, "tag all", &["Done"]));
+    press_button(h, "Done");
+    h.run_steps(2);
+    to_markers(h);
+    out.extend(buttons_on_screen(h, "markers", &[MARK_A_TILE]));
+    press_label(h, "3210, 3200");
+    h.run_steps(2);
+    out.extend(overflows(h, "marker page"));
+    out.extend(buttons_on_screen(h, "marker page", &[MOVE, REMOVE, BACK_TO_LIST]));
+    press_button(h, MOVE);
+    h.run_steps(2);
+    tap_map(h, OPEN_PPT, 0.0);
+    out.extend(overflows(h, "moving"));
+    out.extend(buttons_on_screen(h, "moving", &[CANCEL, "Move to 3211, 3200"]));
+    press_button(h, CANCEL);
+    press_button(h, BACK_TO_LIST);
+    h.run_steps(2);
+    press_button(h, MARK_A_TILE);
+    h.run_steps(2);
+    tap_map(h, 0.0, 0.0);
+    out.extend(overflows(h, "marking"));
+    out.extend(buttons_on_screen(h, "marking", &["Done"]));
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+}
+
+/// The editing scenes, each looked at by `look` (the wording sweep): Tag all, a marker's
+/// map page, its move, marking a tile (the menus and folder left as they were found).
+pub(super) fn editing_words(h: &mut AppHarness, look: &mut dyn FnMut(&AppHarness, &str)) {
+    let menus = app(h).menus.index.clone();
+    set_read(h, sample());
+    use_menus(h, Some(menus_with_tags()));
+    tag_all(h, "testman");
+    look(h, "tag all");
+    press_button(h, "Done");
+    h.run_steps(2);
+    to_markers(h);
+    look(h, "tile markers editable");
+    press_label(h, "3210, 3200");
+    h.run_steps(2);
+    look(h, "marker map");
+    press_button(h, MOVE);
+    h.run_steps(2);
+    tap_map(h, OPEN_PPT, 0.0);
+    look(h, "moving a marker");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    if app(h).highlights.mode_for_test() != MapMode::View || map_shown(h) {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    }
+    press_button(h, MARK_A_TILE);
+    h.run_steps(2);
+    look(h, "marking");
+    tap_map(h, 0.0, 0.0);
+    look(h, "marking, a tile picked");
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    }
+    let tags = tab_label(h, "NPC highlights");
+    press_label(h, &tags);
+    h.run_steps(2);
+    use_menus(h, menus);
+}
+
+/// The editing scenes fit a 360 dp phone at 100 %, at 110 % (327 pt) and in large text
+/// (Interface size 125 %).
+#[test]
+fn editing_fits_360_and_large_text() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut out = Vec::new();
+    for (size, scale) in [((360.0, 800.0), 100), ((327.0, 727.0), 100), ((360.0, 800.0), 125)] {
+        let mut h = super::layout_tests::phone_harness(&format!("hl-fit-{}-{scale}", size.0), size);
+        use_tiles(&mut h, &format!("hl-fit-{}-{scale}", size.0), crate::map_tiles::no_network);
+        h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(scale);
+        h.run_steps(3);
+        editing_scenes(&mut h, &mut out);
+    }
+    assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}
+
 // ---- Screenshots -----------------------------------------------------------------
 
 /// A fuller folder for the review PNGs: six tags, markers in three regions, a kept file.
@@ -1084,4 +1667,61 @@ fn map_screenshots() {
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "hl-4.5-offline-phone.png");
+}
+
+/// Review PNGs of editing (`.superpowers/shots/editor/hl-5.6-*.png`, git-ignored), wide
+/// (1280x800) and on a 360 dp phone at Interface size 125 % (288x640 pt): NPC highlights
+/// with a tag, Tag all, the marking map with a tile picked, a move under way, and a
+/// folder that can't be read. The map pictures are made up (`picture`).
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn editing_screenshots() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    for (name, wide) in [("wide", true), ("288", false)] {
+        let tag = format!("hl-5.6-shot-{name}");
+        let mut h = if wide { shot_harness(&tag, DESKTOP, 1.0) } else { super::layout_tests::shot_at(&tag, (288.0, 640.0), 2.625 * 1.25) };
+        use_tiles(&mut h, &tag, picture);
+        set_read(&mut h, shot_read());
+        use_menus(&mut h, Some(menus_with_tags()));
+        h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+        h.run_steps(3);
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(3);
+            save(h, &format!("hl-5.6-{what}-{name}.png"));
+        };
+        // A tag made here, with its Undo toast.
+        tag_all(&mut h, "testman");
+        press_label(&mut h, "Testman. no menu options");
+        h.run_steps(2);
+        shot(&mut h, "picker");
+        press_button(&mut h, "Done");
+        h.run_steps(2);
+        shot(&mut h, "tags");
+        // At 288 pt the second tab runs past the edge (see the report): tapped where seen.
+        let label = tab_label(&h, "Tile markers");
+        let r = h.get_by_label(&label).rect();
+        super::bank_tests::tap(&mut h, egui::pos2(r.left() + 24.0, r.center().y), egui::PointerButton::Primary);
+        h.run_steps(2);
+        press_button(&mut h, MARK_A_TILE);
+        h.run_steps(2);
+        tap_map(&mut h, 2.0 * OPEN_PPT, -OPEN_PPT);
+        step_until_painted(&mut h, LOADING_STRIP, false);
+        shot(&mut h, "mark-pick");
+        for _ in 0..2 {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+        }
+        press_label(&mut h, "2934, 3282");
+        h.run_steps(2);
+        press_button(&mut h, MOVE);
+        h.run_steps(2);
+        tap_map(&mut h, OPEN_PPT, -OPEN_PPT);
+        step_until_painted(&mut h, LOADING_STRIP, false);
+        shot(&mut h, "move");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        set_read(&mut h, read_none(Some("could not read Highlights: Permission denied")));
+        shot(&mut h, "read-only");
+    }
 }

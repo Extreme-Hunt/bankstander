@@ -46,9 +46,22 @@ pub struct AddRow {
     /// A warning on a second line under the label (Ground: a name the game doesn't
     /// know), in WARNING; read out after the label.
     pub note: Option<String>,
+    /// What else the row is, on a muted line under the label (Highlights' Tag all: the
+    /// NPC's menu options); read out after the label. Rows of one label differ by it.
+    pub detail: Option<String>,
 }
 
 impl AddRow {
+    /// What a tap on the native dialog names the row by (with its item id): its label,
+    /// and its detail line under it when it has one, so two rows of one label (one NPC
+    /// name with other options) are told apart.
+    pub fn tap_label(&self) -> String {
+        match &self.detail {
+            Some(d) => format!("{}\n{d}", self.label),
+            None => self.label.clone(),
+        }
+    }
+
     /// What its sprite's slot shows while it has no sprite (see `picker::fallback_letters`).
     pub fn letters(&self) -> String {
         picker::fallback_letters(&self.label)
@@ -224,7 +237,7 @@ impl AddDialog {
         }
         let mut reqs = crate::native_bus::requests();
         for (id, label) in reqs.take_taps(key) {
-            if let Some(i) = rows.iter().position(|r| r.id == id && r.label == label) {
+            if let Some(i) = rows.iter().position(|r| r.id == id && r.tap_label() == label) {
                 events.push(AddEvent::Tapped(i));
             }
         }
@@ -337,18 +350,20 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
 }
 
 /// One result row in the picker's look: the sprite's slot, the name, a ✓ when ticked
-/// and the id, and the row's note on a line under them, sensing `sense` (the bank's
-/// inspector drags its rows too). Its accessible name is the label, then the note
-/// (selected when ticked).
+/// and the id, and the row's detail (muted) and note (a warning) on lines under them,
+/// sensing `sense` (the bank's inspector drags its rows too). Its accessible name is the
+/// label, then the detail and the note (selected when ticked).
 pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense) -> egui::Response {
-    let note_h = r.note.as_ref().map_or(0.0, |_| ui.text_style_height(&egui::TextStyle::Small) + theme::SPACE_XS);
+    let small_h = ui.text_style_height(&egui::TextStyle::Small) + theme::SPACE_XS;
+    let lines = [&r.detail, &r.note];
+    let note_h = small_h * lines.iter().filter(|l| l.is_some()).count() as f32;
     let h = widgets::row_min().max(ui.text_style_height(&egui::TextStyle::Body) + note_h + 2.0 * theme::SPACE_S);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
     resp.widget_info(|| {
-        let name = match &r.note {
-            Some(n) => format!("{}. {n}", r.label),
-            None => r.label.clone(),
-        };
+        let mut name = r.label.clone();
+        for l in lines.into_iter().flatten() {
+            name = format!("{name}. {l}");
+        }
         WidgetInfo::selected(Role::Button, true, r.ticked, name)
     });
     if !ui.is_rect_visible(rect) {
@@ -378,12 +393,15 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
     // With a note, the name's line is the row less the note's line, which goes under it.
     let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - note_h));
     picker::paint_row_text(ui, line, text_x, &r.label, &right, r.ticked, hovered);
-    if let Some(note) = &r.note {
+    let mut y = line.bottom() - theme::SPACE_XS;
+    for (text, ink) in [(&r.detail, theme::MUTED), (&r.note, theme::WARNING)] {
+        let Some(text) = text else { continue };
         let small = egui::TextStyle::Small.resolve(ui.style());
-        let mut job = egui::text::LayoutJob::single_section(note.clone(), egui::TextFormat::simple(small, theme::WARNING));
+        let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(small, ink));
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - theme::SPACE_S - text_x).max(1.0));
         let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(text_x, line.bottom() - theme::SPACE_XS), g, theme::WARNING);
+        ui.painter().galley(pos2(text_x, y), g, ink);
+        y += small_h;
     }
     resp
 }
@@ -419,7 +437,7 @@ mod tests {
     }
 
     fn rows(labels: &[(&str, Option<i32>)]) -> Vec<AddRow> {
-        labels.iter().map(|&(l, id)| AddRow { label: l.into(), id, icon: None, ticked: false, note: None }).collect()
+        labels.iter().map(|&(l, id)| AddRow { label: l.into(), id, icon: None, ticked: false, note: None, detail: None }).collect()
     }
 
     #[test]
@@ -456,6 +474,24 @@ mod tests {
         assert!(!d.is_open());
         assert!(!crate::native_bus::requests().is_pending(key));
         assert_eq!(native.shown.len(), 1, "opened once");
+    }
+
+    /// Two rows of one label (an NPC name with other options) are told apart by their
+    /// detail line in a native tap.
+    #[test]
+    fn native_tap_tells_rows_of_one_label_apart() {
+        let mut native = Fake { opens: true, ..Default::default() };
+        let mut d = AddDialog::default();
+        d.open("native-detail-test", "Tag all NPCs", "Hint", DONE);
+        let row = |detail: &str| AddRow { label: "Testman".into(), id: None, icon: None, ticked: false, note: None, detail: Some(detail.into()) };
+        let rows = [row("Talk-to \u{b7} Bank"), row("no menu options")];
+        d.show_native(&mut native, &rows, false);
+        let key = native.shown[0].0;
+        assert_eq!(rows[1].tap_label(), "Testman\nno menu options");
+        assert!(crate::native_bus::requests().deliver(&format!("{}:3:Testman\nno menu options", key as i64)));
+        assert_eq!(d.show_native(&mut native, &rows, false), vec![AddEvent::Tapped(1)]);
+        assert!(crate::native_bus::requests().deliver(&format!("{}:3:Testman", key as i64)));
+        assert_eq!(d.show_native(&mut native, &rows, false), vec![], "the label alone names neither");
     }
 
     #[test]

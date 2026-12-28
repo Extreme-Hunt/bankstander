@@ -1,5 +1,6 @@
 //! The Highlights screen's model: tile markers grouped into places, and the grouping kept
-//! for a visit. No UI; `ui::highlights` draws it.
+//! for a visit; the place names searched, and the NPCs Tag all offers. No UI;
+//! `ui::highlights` draws it.
 //!
 //! A marker's place is the nearest of the game's world-map labels when they are known
 //! ([`LabelIndex`]), so markers near one name are one place; a marker with no label near
@@ -12,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use osrs_formats::{floor_name, TileMarker};
-use osrs_menus::{MapLabel, LABEL_LARGE};
+use osrs_menus::{MapLabel, NpcTag, LABEL_LARGE};
 
 use crate::session::HighlightsRead;
 
@@ -71,6 +72,76 @@ impl LabelIndex {
         }
         same.or(any).map(|(_, _, i)| &self.labels[i])
     }
+
+    /// The labels whose name holds `query` (any case; nothing for a blank query): those
+    /// whose name starts with it first, then A-Z, a name at one spot once; at most
+    /// `limit`.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&MapLabel> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(bool, String, &MapLabel)> = self.labels.iter().filter_map(|l| {
+            let lower = l.name.to_lowercase();
+            lower.contains(&q).then(|| (!lower.starts_with(&q), lower, l))
+        }).collect();
+        found.sort_by(|a, b| (a.0, &a.1, &a.2.name, a.2.x, a.2.y, a.2.plane).cmp(&(b.0, &b.1, &b.2.name, b.2.x, b.2.y, b.2.plane)));
+        found.dedup_by(|a, b| a.2.name == b.2.name && a.2.x == b.2.x && a.2.y == b.2.y);
+        found.into_iter().take(limit).map(|(_, _, l)| l).collect()
+    }
+}
+
+/// `name` as shown: without the game's markup (`<col=ff9040>`, `</col>` and the like),
+/// which some NPC names carry. Text with no `<` is returned as it is.
+pub fn strip_markup(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        match rest[open..].find('>') {
+            Some(close) => rest = &rest[open + close + 1..],
+            None => {
+                // A lone "<" is text.
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One NPC Tag all offers: an index into the menus' tags, and its name as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagChoice {
+    pub tag: usize,
+    /// The name without markup (see [`strip_markup`]): shown, and searched lower-cased.
+    pub shown: String,
+    lower: String,
+}
+
+/// The NPCs Tag all offers, in the order they are listed: by the name as shown (any case
+/// first, then as spelled), then by the options in their slots.
+pub fn tag_choices(tags: &[NpcTag]) -> Vec<TagChoice> {
+    let mut out: Vec<TagChoice> = tags
+        .iter()
+        .enumerate()
+        .map(|(tag, t)| {
+            let shown = strip_markup(&t.name);
+            TagChoice { tag, lower: shown.to_lowercase(), shown }
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.lower, &a.shown, &tags[a.tag].options).cmp(&(&b.lower, &b.shown, &tags[b.tag].options)));
+    out
+}
+
+/// The choices whose shown name holds `query` (any case); none for a blank query.
+pub fn matching<'a>(choices: &'a [TagChoice], query: &str) -> Vec<&'a TagChoice> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    choices.iter().filter(|c| c.lower.contains(&q)).collect()
 }
 
 /// Tile markers that are in one place.
@@ -200,6 +271,7 @@ impl PlaceCache {
     }
 
     /// Whether the places are of another read than `read` (or none yet).
+    #[cfg(test)]
     pub fn stale_for(&self, read: &Arc<HighlightsRead>) -> bool {
         !self.of.as_ref().is_some_and(|(r, _)| Arc::ptr_eq(r, read))
     }
@@ -366,5 +438,45 @@ mod tests {
         // An unreadable folder has no places.
         let bad = Arc::new(HighlightsRead::Unreadable("could not read Highlights".into()));
         assert!(cache.places(&bad, None, true).is_empty());
+    }
+
+    #[test]
+    fn markup_stripped_for_showing() {
+        assert_eq!(strip_markup("Testman"), "Testman");
+        assert_eq!(strip_markup("<col=ff9040>Testman</col>"), "Testman");
+        assert_eq!(strip_markup("Test <col=00ffff>guard</col> (level-3)"), "Test guard (level-3)");
+        assert_eq!(strip_markup("Odd < name"), "Odd < name", "a lone < is text");
+    }
+
+    /// Shown and sorted by the name without markup, kept by the tag's own (raw) name;
+    /// searched in any case.
+    #[test]
+    fn tag_choices_sort_and_search_by_shown_name() {
+        let tag = |name: &str, first: &str| NpcTag { name: name.into(), options: [first.into(), String::new(), String::new(), String::new(), String::new()] };
+        let tags = vec![tag("Zz testman", "Talk-to"), tag("<col=ff9040>Atest guard</col>", "Attack"), tag("btestman", ""), tag("Btestman", "Talk-to")];
+        let choices = tag_choices(&tags);
+        let shown: Vec<&str> = choices.iter().map(|c| c.shown.as_str()).collect();
+        assert_eq!(shown, ["Atest guard", "Btestman", "btestman", "Zz testman"]);
+        assert_eq!(tags[choices[0].tag].name, "<col=ff9040>Atest guard</col>", "the raw name is kept");
+        let found: Vec<&str> = matching(&choices, "TESTMAN").iter().map(|c| c.shown.as_str()).collect();
+        assert_eq!(found, ["Btestman", "btestman", "Zz testman"]);
+        assert!(matching(&choices, "col").is_empty(), "the markup is never searched");
+        assert!(matching(&choices, "  ").is_empty());
+    }
+
+    #[test]
+    fn place_search_prefix_first_each_spot_once() {
+        let ix = LabelIndex::new(&[
+            label("Testford Mill", 0, 10, 10, 0),
+            label("Old Testford", 0, 20, 20, 0),
+            label("Testford", 0, 30, 30, 1),
+            label("Testford", 1, 30, 30, 1),
+            label("Testford", 0, 900, 900, 1),
+            label("Kingdom of Testford", 0, 40, 40, LABEL_LARGE),
+        ]);
+        let found: Vec<(&str, u32)> = ix.search("testford", 10).iter().map(|l| (l.name.as_str(), l.x)).collect();
+        assert_eq!(found, [("Testford", 30), ("Testford", 900), ("Testford Mill", 10), ("Old Testford", 20)]);
+        assert_eq!(ix.search("testford", 2).len(), 2);
+        assert!(ix.search(" ", 10).is_empty());
     }
 }

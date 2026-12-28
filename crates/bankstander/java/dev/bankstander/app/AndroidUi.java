@@ -807,7 +807,8 @@ public final class AndroidUi {
     /**
      * Replaces the rows of add dialog {@code id} (ignored once it closed): each row's
      * label, item id ({@link #NO_ID} for none), sprite file (null for none), whether it
-     * shows a ✓ and its warning line under the label (null for none). Runs on the UI thread, after the dialog's own opening (both are posted
+     * shows a ✓, its warning line under the label and its muted detail line (null for
+     * none of either). Runs on the UI thread, after the dialog's own opening (both are posted
      * to the main looper in call order).
      *
      * The rows are updated in place, position by position, and views are only added or
@@ -817,7 +818,8 @@ public final class AndroidUi {
      * query) the list goes back to the top.
      */
     public static void setAddRows(final long id, final String[] labels, final int[] ids, final String[] icons,
-            final String[] letters, final boolean[] ticked, final String[] notes, final String noteText) {
+            final String[] letters, final boolean[] ticked, final String[] notes, final String[] details,
+            final String noteText) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -837,7 +839,8 @@ public final class AndroidUi {
                     st.list.addView(newRow(st));
                 }
                 for (int i = 0; i < labels.length; i++) {
-                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i], notes[i]);
+                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i], notes[i],
+                            details[i]);
                 }
                 if (newLabels) {
                     st.scroll.scrollTo(0, 0);
@@ -900,9 +903,13 @@ public final class AndroidUi {
         TextView name;
         /** A warning under the name (gone while the row has none). */
         TextView note;
+        /** What else the row is, muted under the name (gone while the row has none). */
+        TextView detail;
         TextView tick;
         TextView id;
         String label;
+        /** The detail line shown, null for none (a tap names the row by it too). */
+        String detailText;
         int itemId;
         String icon;
     }
@@ -963,10 +970,22 @@ public final class AndroidUi {
         rv.note.setSingleLine(true);
         rv.note.setEllipsize(TextUtils.TruncateAt.END);
         rv.note.setVisibility(View.GONE);
+        rv.detail = new TextView(act);
+        rv.detail.setTextColor(MUTED);
+        rv.detail.setTypeface(look.sans);
+        rv.detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+        rv.detail.setIncludeFontPadding(false);
+        rv.detail.setSingleLine(true);
+        rv.detail.setEllipsize(TextUtils.TruncateAt.END);
+        rv.detail.setVisibility(View.GONE);
         LinearLayout text = new LinearLayout(act);
         text.setOrientation(LinearLayout.VERTICAL);
         text.setPadding(0, Math.round(4 * look.pt), 0, Math.round(4 * look.pt));
         text.addView(rv.name);
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        detailLp.topMargin = Math.round(4 * look.pt);
+        text.addView(rv.detail, detailLp);
         LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         noteLp.topMargin = Math.round(4 * look.pt);
@@ -1001,8 +1020,11 @@ public final class AndroidUi {
                     return;
                 }
                 String item = now.itemId == NO_ID ? "" : Integer.toString(now.itemId);
+                // Rows of one label (an NPC name with other options) differ by their
+                // detail line: Rust's AddRow.tap_label.
+                String named = now.detailText == null ? now.label : now.label + "\n" + now.detailText;
                 synchronized (RESULTS) {
-                    RESULTS.add(st.id + ":3" + item + ":" + now.label);
+                    RESULTS.add(st.id + ":3" + item + ":" + named);
                 }
             }
         });
@@ -1015,13 +1037,19 @@ public final class AndroidUi {
      * isn't an item) in its place.
      */
     private static void bindRow(AddDialog st, View row, String label, int itemId, String icon, String letters,
-            boolean tick, String note) {
+            boolean tick, String note, String detail) {
         RowViews rv = (RowViews) row.getTag();
         String noteShown = note == null ? "" : note;
         if (!noteShown.contentEquals(rv.note.getText())) {
             rv.note.setText(noteShown);
         }
         rv.note.setVisibility(note == null ? View.GONE : View.VISIBLE);
+        String detailShown = detail == null ? "" : detail;
+        if (!detailShown.contentEquals(rv.detail.getText())) {
+            rv.detail.setText(detailShown);
+        }
+        rv.detail.setVisibility(detail == null ? View.GONE : View.VISIBLE);
+        rv.detailText = detail;
         if (!label.equals(rv.label)) {
             rv.name.setText(label);
         }

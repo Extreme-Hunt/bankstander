@@ -100,8 +100,7 @@ impl Screen {
         (Screen::Settings, "⚙", "Settings"),
     ];
 
-    /// Swaps, Bank, Ground items and Highlights: the open account's (each with an action,
-    /// but Highlights while it only shows).
+    /// Swaps, Bank, Ground items and Highlights: the open account's (each with an action).
     fn edits(self) -> bool {
         matches!(self, Screen::Swaps | Screen::Bank | Screen::Ground | Screen::Highlights)
     }
@@ -1489,13 +1488,20 @@ impl App {
                 });
             }
             Screen::Highlights => {
-                // No margin, as Ground items: Phase 5's action bar spans the full width.
+                // No margin, as Ground items: the action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    if let Some(w) = &self.ws {
-                        let built = self.menus.index.is_some();
-                        self.highlights.ui(ui, &self.room, &w.session.highlights(), built, self.menus.labels(), &mut self.map_tiles);
+                    if let Some(w) = &mut self.ws {
+                        let map_at = crate::settings::map_at(self.ctl.settings());
+                        let labels = self.menus.labels().cloned();
+                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.map_tiles, map_at);
                     }
                 });
+                // Where the marking map looked, kept for next time on this device.
+                if let Some((x, y, plane)) = self.highlights.take_looked() {
+                    if crate::settings::map_at(self.ctl.settings()) != Some((x, y, plane)) {
+                        self.ctl.save_settings(crate::settings::map_at_edit(x, y, plane));
+                    }
+                }
             }
         }
     }

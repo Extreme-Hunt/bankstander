@@ -257,6 +257,13 @@ impl MenuIndex {
         self
     }
 
+    /// This index with these NPC tags (`None`: an index saved before they were kept),
+    /// e.g. for tests elsewhere.
+    pub fn with_npc_tags(mut self, tags: Option<Vec<NpcTag>>) -> MenuIndex {
+        self.npc_tags = tags;
+        self
+    }
+
     /// The world map's place names, if they were built.
     pub fn labels(&self) -> Option<&[MapLabel]> {
         self.labels.as_deref()

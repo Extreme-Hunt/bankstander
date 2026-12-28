@@ -255,13 +255,13 @@ impl GroundView {
         let (found, cut) = first_matches(self.add_search.ids(db, &typed));
         for &id in found {
             let Some(item) = db.get(id) else { continue };
-            rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name), note: None });
+            rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name), note: None, detail: None });
             names.push(item.name.clone());
         }
         // An item listed by that very name (any case) is the exact row already.
         let item_named = names.iter().any(|n: &String| n.to_lowercase() == typed.to_lowercase());
         let mut typed_row = |label: String, name: String, note: Option<String>| {
-            rows.push(AddRow { label, id: None, icon: None, ticked: is_hidden(&name), note });
+            rows.push(AddRow { label, id: None, icon: None, ticked: is_hidden(&name), note, detail: None });
             names.push(name);
         };
         if typed.contains('*') {

@@ -251,7 +251,7 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
 }
 
 /// The dialog's buttons are wholly on screen.
-fn buttons_on_screen(h: &AppHarness, scene: &str, labels: &[&str]) -> Vec<String> {
+pub(super) fn buttons_on_screen(h: &AppHarness, scene: &str, labels: &[&str]) -> Vec<String> {
     let screen = h.ctx.content_rect().expand(0.5);
     let mut out = Vec::new();
     for l in labels {

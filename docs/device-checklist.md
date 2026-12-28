@@ -244,6 +244,22 @@ it doesn't, write what you saw under the item.
     - [ ] (e) Failure lines only, nothing lost: ________
     - [ ] (f) Refresh, Copy and Restore times: ________
 
+18b. **Editing Highlights on the phone.** Build the game menus first (Settings).
+    - (a) *Tag all.* Highlights › NPC highlights › **+ Tag all…**, type part of an NPC's
+      name. *Expected:* the native dialog lists each name with its menu options on a
+      muted second line; two rows of one name (other options) are told apart, and tapping
+      the second tags that one (check the options line in the list). A name the game
+      writes with a colour code shows without it. A tagged row is ticked.
+    - (b) *Mark and move.* Tile markers › **+ Mark a tile…**, tap a tile, **Mark x, y**;
+      then tap a marker row, **Move…**, tap a tile, **Move to x, y**. Save and open the
+      game. *Expected:* the bar's buttons stay above the navigation and the keyboard; the
+      game shows the marker at its new place; the toast's **Undo** works before Save.
+    - (c) *Large text.* With the phone's font size at its largest, repeat (a) and (b).
+      *Expected:* nothing runs off the screen; the bar's buttons are all reachable.
+    - [ ] (a) Second line shown, same names told apart, colour codes hidden: ________
+    - [ ] (b) Marker moved in the game, bar above navigation: ________
+    - [ ] (c) Large text fits: ________
+
 ## Desktop (Windows)
 
 19. **Default interface size and resizing** (egui-winit's monitor size; see `Display`

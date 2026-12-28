@@ -119,6 +119,8 @@ fn plain_screens(h: &mut AppHarness, size: &str, out: &mut Vec<String>) {
                 press_label(h, &tags);
                 h.run_steps(2);
             }
+            // Editing: Tag all, a marker's map page and its move, marking a tile.
+            super::highlights_tests::editing_words(h, &mut |h, scene| old_words(h, &format!("{size} {scene}"), out));
         }
         if screen == Screen::Swaps {
             press_label(h, "Shift-click swaps file");

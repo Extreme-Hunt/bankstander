@@ -8,7 +8,8 @@
 //! view are asked for, every frame they are drawn; a region whose picture can't be fetched
 //! (offline) or that has none is a plain grid, said by a strip over the map, and so is a
 //! picture still loading. The markers are always drawn: those on the floor shown filled,
-//! those on other floors dashed, the selected one outlined in gold.
+//! those on other floors dashed, the selected one outlined in gold. While marking or
+//! moving, the tile picked is drawn in gold and the marker being moved faded where it was.
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo};
 use osrs_formats::{floor_name, TileMarker};
@@ -105,6 +106,10 @@ pub struct MapMarks<'a> {
     pub markers: &'a [TileMarker],
     /// The marker selected (an index into `markers`), outlined.
     pub selected: Option<usize>,
+    /// The tile picked to mark, or to move a marker to (on the floor shown), in gold.
+    pub picked: Option<Tile>,
+    /// The marker being moved (an index into `markers`), faded where it was.
+    pub ghost: Option<usize>,
 }
 
 /// What happened on the map this frame.
@@ -112,7 +117,7 @@ pub struct MapMarks<'a> {
 pub struct MapOut {
     /// The tile under the pointer.
     pub hovered: Option<Tile>,
-    /// The tile tapped (marking and moving use it, from Phase 5; nothing does yet).
+    /// The tile tapped (marking and moving pick it).
     pub tapped: Option<Tile>,
 }
 
@@ -370,14 +375,22 @@ fn grid(painter: &egui::Painter, view: &MapView, rect: Rect, at: Rect, picture: 
     }
 }
 
+/// The marker being moved, where it was: faded and dashed.
+const GHOST_FILL: Color32 = Color32::from_rgba_premultiplied(0, 38, 38, 38);
+const GHOST_EDGE: Color32 = Color32::from_rgba_premultiplied(0, 128, 128, 128);
+/// The tile picked: the selected outline's gold, a quarter filled.
+const PICKED_FILL: Color32 = Color32::from_rgba_premultiplied(57, 52, 41, 64);
+
 /// The markers in view: on other floors dashed, then on the floor shown filled, then the
-/// selected one outlined.
+/// selected one outlined; the one being moved faded, the tile picked in gold.
 fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMarks) {
     let w = world_in_view(view, rect).expand(1.0);
     let in_view = |m: &TileMarker| w.contains(pos2(m.x as f32, m.y as f32));
     let ppt = view.ppt;
     let line = (ppt * 0.08).max(1.0);
-    for m in marks.markers.iter().filter(|m| m.plane != view.plane && in_view(m)) {
+    let ghost = marks.ghost.and_then(|i| marks.markers.get(i));
+    let not_ghost = |m: &&TileMarker| ghost.is_none_or(|g| !std::ptr::eq(*m, g));
+    for m in marks.markers.iter().filter(not_ghost).filter(|m| m.plane != view.plane && in_view(m)) {
         let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).shrink(ppt * 0.08);
         let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
         let dash = (ppt * 0.25).max(2.0);
@@ -385,13 +398,23 @@ fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMa
         painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(line, MARKER), dash, gap));
     }
     let fill = Color32::from_rgba_unmultiplied(0x00, 0xff, 0xff, 115);
-    for m in marks.markers.iter().filter(|m| m.plane == view.plane && in_view(m)) {
+    for m in marks.markers.iter().filter(not_ghost).filter(|m| m.plane == view.plane && in_view(m)) {
         let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0);
         painter.rect(r, 0.0, fill, Stroke::new(line, MARKER), StrokeKind::Inside);
     }
-    if let Some(m) = marks.selected.and_then(|i| marks.markers.get(i)).filter(|m| in_view(m)) {
+    if let Some(m) = ghost.filter(|m| in_view(m)) {
+        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0);
+        painter.rect_filled(r, 0.0, GHOST_FILL);
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(line, GHOST_EDGE), (ppt * 0.2).max(2.0), (ppt * 0.15).max(1.5)));
+    }
+    if let Some(m) = marks.selected.and_then(|i| marks.markers.get(i)).filter(|m| in_view(m) && marks.ghost.is_none()) {
         let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).expand(ppt * 0.15);
         painter.rect_stroke(r, 0.0, Stroke::new((ppt * 0.14).max(2.0), SELECTED), StrokeKind::Middle);
+    }
+    if let Some(t) = marks.picked {
+        let r = tile_rect(view, rect, t.x as f32, t.y as f32, 1.0);
+        painter.rect(r, 0.0, PICKED_FILL, Stroke::new((ppt * 0.12).max(2.0), SELECTED), StrokeKind::Inside);
     }
 }
 
@@ -449,11 +472,18 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
     });
 }
 
-/// What the marks mean: this marker (when one is selected), the markers on this floor,
-/// those on another.
+/// What the marks mean: where the marker being moved was and where it goes, the tile
+/// picked, this marker (when one is selected), the markers on this floor, those on
+/// another.
 fn legend(ui: &mut Ui, view: &MapView, marks: &MapMarks) {
     let mut rows: Vec<(u8, String)> = Vec::new();
-    if marks.selected.is_some() {
+    if marks.ghost.is_some() {
+        rows.push((3, "where it was".into()));
+    }
+    if marks.picked.is_some() {
+        rows.push((4, if marks.ghost.is_some() { "where it goes" } else { "picked" }.into()));
+    }
+    if marks.selected.is_some() && marks.ghost.is_none() {
         rows.push((0, "this marker".into()));
     }
     rows.push((1, format!("your markers, {}", floor_name(view.plane))));
@@ -471,6 +501,14 @@ fn legend(ui: &mut Ui, view: &MapView, marks: &MapMarks) {
                     }
                     1 => {
                         p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x00, 0xff, 0xff, 115), Stroke::new(1.0, MARKER), StrokeKind::Inside);
+                    }
+                    3 => {
+                        p.rect_filled(r, 0.0, GHOST_FILL);
+                        let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                        p.extend(egui::Shape::dashed_line(&c, Stroke::new(1.0, GHOST_EDGE), 2.5, 1.5));
+                    }
+                    4 => {
+                        p.rect(r, 0.0, PICKED_FILL, Stroke::new(2.0, SELECTED), StrokeKind::Inside);
                     }
                     _ => {
                         let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];

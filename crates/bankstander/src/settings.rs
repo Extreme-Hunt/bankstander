@@ -38,6 +38,8 @@ pub(crate) const DEVICE: &str = if cfg!(target_os = "android") { "phone." } else
 
 /// The account opened live last (this device's).
 const LAST_ACCOUNT: &str = "last_account";
+/// Where the Highlights map last looked while marking tiles (this device's): "x,y,floor".
+const MAP_AT: &str = "map_at";
 
 /// The app's own settings folder, in its private storage, beside the drafts (see
 /// `drafts::dir_for`): beside the app's own `…/cache` folder (desktop:
@@ -248,6 +250,20 @@ pub(crate) fn last_account(d: &Doc) -> Option<AccountId> {
 /// The change that keeps `a` as the account opened live last.
 pub(crate) fn last_account_edit(a: &AccountId) -> Edits {
     vec![(key(LAST_ACCOUNT), vec![a.key()])]
+}
+
+/// Where the Highlights map last looked while marking tiles, as kept in `d` (this
+/// device's): a world tile and its floor (0 to 3). A value that isn't one reads as none.
+pub(crate) fn map_at(d: &Doc) -> Option<(i32, i32, u8)> {
+    let v = d.get(&key(MAP_AT))?;
+    let mut parts = v.split(',').map(str::trim);
+    let (x, y, plane) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse::<u8>().ok()?);
+    (parts.next().is_none() && plane < 4).then_some((x, y, plane))
+}
+
+/// The change that keeps world tile `(x, y)` on floor `plane` as where the map last looked.
+pub(crate) fn map_at_edit(x: i32, y: i32, plane: u8) -> Edits {
+    vec![(key(MAP_AT), vec![format!("{x},{y},{plane}")])]
 }
 
 /// Whether `k`'s values are a list both devices add to (the edit-version answers): a
@@ -892,6 +908,22 @@ mod tests {
 
     fn prefs_on(p: &LocalPaths) -> Prefs {
         Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths: p.clone(), read_from: None, start: None, writer: Writer::spawn(Duration::from_secs(60), None) }
+    }
+
+    /// The map's last place round-trips as this device's key; anything else reads as none.
+    #[test]
+    fn map_at_round_trips_and_refuses_odd_values() {
+        let mut d = Doc::default();
+        assert_eq!(map_at(&d), None);
+        for (k, v) in map_at_edit(3095, 3241, 1) {
+            assert_eq!(k, format!("{DEVICE}map_at"));
+            d.set(&k, v.as_slice());
+        }
+        assert_eq!(map_at(&d), Some((3095, 3241, 1)));
+        for bad in ["", "3095,3241", "3095,3241,4", "a,b,0", "1,2,3,4"] {
+            d.set(&key(MAP_AT), &[bad][..]);
+            assert_eq!(map_at(&d), None, "{bad:?}");
+        }
     }
 
     /// The settings folder is in the app's private storage, beside the drafts: on Android
