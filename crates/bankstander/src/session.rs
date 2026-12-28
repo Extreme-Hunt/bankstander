@@ -1287,7 +1287,11 @@ impl Session {
             Model::SwapsAlt(m) => self.swaps_alt = m,
             Model::Prefs(m) => self.prefs = m,
             Model::Highlights(e) => {
+                // Kept since before a rebase, its edits are fitted to the folder as read now
+                // (a remove follows its entry to the line the game wrote; see
+                // `prune_highlight_edits`).
                 self.hl_edits = e;
+                self.prune_highlight_edits();
                 self.hl_view = OnceLock::new();
             }
         }
@@ -3941,6 +3945,25 @@ mod tests {
         rebase_from(&mut s, &fs, &l);
         assert_eq!(written_lines(&s, "45_51_thl.json"), None, "the game's line, not written again");
         assert_eq!(marked(&s).len(), 2);
+    }
+
+    /// An untag kept by an undo step follows the entry too: untagged, then a tile marked
+    /// (its step holds the untag), the game writes the tag padded; undoing the mark puts
+    /// back an untag of the line the folder has now, so the tag stays off.
+    #[test]
+    fn undo_step_remove_follows_an_entry_the_game_rewrote() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[CLERK_BARE, ELF]))]);
+        assert_eq!(s.untag(CLERK_BARE), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, CLERK]).as_bytes());
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!(s.undo(), Some(Kind::Highlights));
+        assert_eq!(tag_lines(&s), [ELF], "still untagged after the undo");
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF]);
+        assert!(marked(&s).is_empty());
+        assert_eq!(s.redo(), Some(Kind::Highlights));
+        assert_eq!(tag_lines(&s), [ELF], "and after the redo");
+        assert_eq!(marked(&s), [(2934, 3282, 0)]);
     }
 
     /// Two lines of one entry untagged, then the entry tagged again: its own line comes
