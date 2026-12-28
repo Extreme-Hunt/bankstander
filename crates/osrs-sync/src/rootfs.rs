@@ -515,13 +515,15 @@ fn not_run(e: &std::io::Error, what: &str) -> std::io::Error {
 /// a plain file prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's
 /// exit code>`. Each file's piece ends `|| true`, so a file refused by its checks (even a
 /// chunk's last) fails alone, never the command. Globbing is off, so error words are
-/// printed as they are. Externals: one `stat` and one `cat` per file.
+/// printed as they are. Externals: one `stat` and one `cat` per file. The size is cut from
+/// `stat`'s answer with `${e##*\|}`: Android's sh (mksh) reads a bare `|` in a pattern as
+/// "or", so `${e##*|}` there strips everything and the size comes out empty.
 fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
     let prefix = format!(
         "set -f; T={token}; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
          __osrs_r() {{ if ! e=$(LC_ALL=C stat -c '%F|%s' -- \"$2\" 2>&1); then case \"$e\" in *'No such file or directory'*) echo \"$T $1 M\";; \
          *) echo \"$T $1 E\" $e;; esac; return 0; fi; case \"$e\" in 'regular file|'*|'regular empty file|'*) ;; *) echo \"$T $1 E not a plain file\"; return 0;; esac; \
-         echo \"$T $1 D ${{e##*|}}\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; "
+         echo \"$T $1 D ${{e##*\\|}}\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; "
     );
     chunk_scripts(paths, &prefix, |i, p| {
         let s = path_str(p);
@@ -3154,6 +3156,25 @@ mod tests {
     /// What the command printed is read by size and end mark: a file's bytes never pass
     /// for an answer; `NotFound` only when the script said a file is missing; a file that
     /// changed while read, a failure, or no answer is an error.
+    /// Android's sh (mksh) reads a bare `|` in a `${v#..}`/`${v%..}` pattern as "or":
+    /// `${e##*|}` there strips the whole answer, so every phone read came out sizeless and
+    /// was taken for torn. The pipe in such a pattern is always escaped.
+    #[test]
+    fn no_bare_pipe_in_a_trim_pattern() {
+        let scripts = read_many_scripts(&[PathBuf::from("/data/a.json")], "OSRS_REC_p");
+        let s = &scripts[0].1;
+        assert!(s.contains("${e##*\\|}"), "{s}");
+        for (at, _) in s.match_indices("${") {
+            let body = &s[at..at + s[at..].find('}').unwrap()];
+            if let Some(p) = body.find(['#', '%']) {
+                let pat = body[p..].as_bytes();
+                for (k, &c) in pat.iter().enumerate() {
+                    assert!(c != b'|' || pat[k - 1] == b'\\', "bare | in the pattern of {body}}}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn read_many_is_one_command() {
         let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/it's.json"));
