@@ -335,37 +335,17 @@ pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> Highligh
 /// [`read_highlights`], with `also` read in the same batch and dropped (to be read from a
 /// job's memory next).
 fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[PathBuf]) -> HighlightsRead {
-    let none = || HighlightsRead::Read(Highlights::default());
-    let Some(base) = source_dir(l, source) else { return none() };
+    let Some(base) = source_dir(l, source) else { return HighlightsRead::Read(Highlights::default()) };
     let shape = Kind::Highlights.shape();
-    let unreadable = |e: io::Error| {
-        let osrs_sync::Shape::Folder { dir, .. } = shape else { return HighlightsRead::Unreadable(e.to_string()) };
-        HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display()))
-    };
-    let names = match osrs_sync::names_in(fs, &shape, &base) {
-        Ok(n) => n,
-        Err(e) => return unreadable(e),
-    };
-    let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(&base)).chain(also.iter().cloned()).collect();
-    if paths.is_empty() {
-        return none();
-    }
-    let read = fs.read_many(&paths);
-    if read.len() != paths.len() {
-        return unreadable(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
-    }
-    // The model knows the files by their own names, without the folder.
-    fn bare(n: &osrs_sync::RelName) -> &str {
-        n.as_str().split_once('/').map_or(n.as_str(), |(_, f)| f)
-    }
-    let mut files = Vec::with_capacity(names.len());
-    for (n, r) in names.iter().zip(read) {
-        match r {
-            Ok(d) => files.push((bare(n), d)),
-            Err(e) => return unreadable(e),
+    let set = match osrs_sync::read_set_with(fs, &shape, &base, also) {
+        Ok((set, _)) => set,
+        Err(e) => {
+            let osrs_sync::Shape::Folder { dir, .. } = shape else { return HighlightsRead::Unreadable(e.to_string()) };
+            return HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display()));
         }
-    }
-    HighlightsRead::Read(Highlights::from_files(files.iter().map(|(n, d)| (*n, d.as_slice()))))
+    };
+    // The model knows the files by their own names, without the folder.
+    HighlightsRead::Read(Highlights::from_files(set.iter().map(|(n, d)| (n.as_str().split_once('/').map_or(n.as_str(), |(_, f)| f), d.as_slice()))))
 }
 
 /// A new revision, never given out before in this run.
@@ -1566,6 +1546,21 @@ mod tests {
             assert!(w.session.original(k).is_some(), "{k:?} loaded");
         }
         assert!(w.session.locked_reason(FileKind::Preferences2).is_none());
+    }
+
+    /// A listed Highlights file that can't be read (here gone between the listing and the
+    /// read; the listing itself succeeds) makes the whole read unreadable, naming that
+    /// file; never a read without it.
+    #[test]
+    fn unreadable_file_is_unreadable_naming_it() {
+        let (fs, l) = seeded(PREFS);
+        fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":[]}"#);
+        fs.put(&game_highlight(&l, "50_50_thl.json"), br#"{"6":["0,1,1"]}"#);
+        fs.vanish_on_read(&game_highlight(&l, "groups_hl.json"));
+        let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let HighlightsRead::Unreadable(why) = &*w.highlights else { panic!("read as {:?}", w.highlights) };
+        assert!(why.contains("groups_hl.json"), "{why}");
+        assert!(FileKind::ALL.into_iter().all(|k| w.session.original(k).is_some()), "the three files loaded");
     }
 
     #[test]

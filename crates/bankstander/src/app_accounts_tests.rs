@@ -2243,6 +2243,27 @@ fn copy_into_edited_open_copy_refreshes_highlights_keeps_edits() {
     assert!(!newest_run(&h).iter().any(|t| t.contains("not reloaded")), "{:?}", newest_run(&h));
 }
 
+/// A Copy whose refresh of the source's open copy only removes a Highlights file (the
+/// game dropped its marker file since the last copy) reads the open copy's Highlights
+/// again: the marker is gone from the view too.
+#[test]
+fn copy_removing_a_highlights_file_from_open_copy_refreshes_highlights() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let dir = format!("{}/Highlights", norm(&main.base(&l).unwrap()));
+    fs.put(&format!("{dir}/50_50_thl.json"), br#"{"6":["0,1,1"]}"#);
+    fs.put(&format!("{dir}/51_50_thl.json"), br#"{"6":["0,2,2"]}"#);
+    let mut h = phone_on("acct-copy-hl-removed", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    open_copy_folder(&mut h, &l, &main);
+    assert_eq!(open_highlights(&h), Some((Vec::new(), 2)), "both in the copy");
+    fs.remove(&format!("{dir}/51_50_thl.json"));
+    copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
+    let copied = format!("{}/Highlights/51_50_thl.json", norm(&l.current_copies(&main)));
+    assert!(fs.get(&copied).is_none(), "the copy's refresh removed it: {:?}", newest_run(&h));
+    assert_eq!(open_highlights(&h), Some((Vec::new(), 1)), "read again");
+}
+
 /// The source's own copy in `current/` open (Open folder…) with unsaved edits: the confirm
 /// names them, as it does its game folder's, and offers Save and copy, which saves them
 /// into the copy first (backed up when the copy's refresh brings it in line), then copies

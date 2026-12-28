@@ -183,6 +183,46 @@ fn copy_cost() {
     assert_eq!(got.cmds, COPY_CMDS, "{got}");
 }
 
+/// A Copy from an account whose game Highlights changed since its last copy, while that
+/// account's copy is open with unsaved edits: its Highlights read again after the copy
+/// (the edits stay). Compared with the same Copy with nothing open.
+#[test]
+fn copy_into_edited_open_copy_cost() {
+    let run = |open: bool| {
+        let (fs, l) = perf_fs();
+        let main = AccountId::fixture(Place::U0);
+        let mut h = phone_counted(&format!("perf-copy-open-{open}"), fs.clone(), l.clone());
+        if open {
+            open_copy_folder(&mut h, &l, &main);
+            let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+            crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
+            h.run_steps(2);
+        }
+        let dir = game_file(&l, &main, FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+        fs.inner.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Banker||||||||||"]}"#);
+        for r in ["50_50", "50_51", "51_50"] {
+            fs.inner.put(&format!("{dir}/{r}_thl.json"), br#"{"6":["0,1,1"]}"#);
+        }
+        let got = cost(&mut h, &fs, |h| {
+            open_copy(h, MAIN);
+            copy_next(h, &["Test Alt · Work"]);
+            press_last(h, if open { "Copy without them" } else { "Copy" });
+        });
+        assert!(h.query_by_label_contains("Copied to 1 account").is_some(), "the toast");
+        if open {
+            let w = app(&h).ws.as_ref().unwrap();
+            assert!(matches!(&*w.highlights, crate::session::HighlightsRead::Read(x) if x.markers.len() == 3), "{:?}", w.highlights);
+            assert!(!w.session.dirty().is_empty(), "the edits stay");
+        }
+        got
+    };
+    let shut = run(false);
+    let open = run(true);
+    eprintln!("PERF copy A to 1, Highlights changed: {shut}");
+    eprintln!("PERF copy A to 1, Highlights changed, its copy open and edited: {open}");
+    assert_eq!((open.jobs, open.cmds), (shut.jobs, shut.cmds + COPY_OPEN_EXTRA_CMDS), "{shut}; {open}");
+}
+
 /// ⋯ "Back up now" on a card: one job; every game file read once, one set written.
 #[test]
 fn back_up_now_cost() {
@@ -329,6 +369,9 @@ const SAVE_JOBS: usize = 1;
 const SAVE_CMDS: usize = 27;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 70;
+// A Copy that writes the source's open, edited copy reads that copy's Highlights again
+// (Task 4.2) beyond what the same Copy costs with nothing open.
+const COPY_OPEN_EXTRA_CMDS: usize = 0;
 const BACKUP_JOBS: usize = 1;
 const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;

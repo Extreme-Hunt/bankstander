@@ -357,6 +357,33 @@ fn return_check_refreshes_highlights() {
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit stays");
 }
 
+/// A session edited while the quiet check ran: the check is dropped (a file the game
+/// changed is not read again; Save checks anyway), but the Highlights it read are taken,
+/// as no edit touches them.
+#[test]
+fn return_check_edited_meanwhile_still_takes_highlights() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-check-hl-edited", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let dir = game_file(&l, FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+    fs.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Banker||||||||||"]}"#);
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let mut played = osrs_formats::Prefs::parse(&fs.get(&prefs).unwrap()).unwrap();
+    played.hidden_ground_items_mut().push("Played item".into());
+    fs.put(&prefs, &played.to_bytes().unwrap());
+    // The edit lands before any frame takes the check's result in.
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| {
+        f.lines.remove(0);
+    });
+    wait_idle(&mut h);
+    assert_eq!(super::accounts_tests::open_highlights(&h), Some((vec!["Banker".to_string()], 0)), "taken");
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert_eq!(s.changes(), 1, "the edit stays");
+    assert!(!s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "the check itself dropped");
+}
+
 /// The strip shows on every screen and in every mode of one, on the phone, in landscape
 /// (the action in the top bar) and on the desktop (the bank's inspector, no action bar).
 #[test]

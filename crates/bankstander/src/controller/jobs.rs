@@ -313,7 +313,8 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
 
 /// The open session after a run that wrote some of its files.
 pub(crate) struct Reread {
-    /// Its revision when the run started.
+    /// Its source and revision when the run started.
+    pub(crate) source: SaveTarget,
     pub(crate) revision: u64,
     /// Its files read again, if the run wrote any of its three and it had no unsaved
     /// changes then.
@@ -351,19 +352,19 @@ impl OpenAtStart {
             Some(w) => w.highlights.clone(),
             None => Arc::new(read_highlights(fs, &self.layout, &self.source)),
         };
-        Some(Reread { revision: self.revision, ws, files, highlights })
+        Some(Reread { source: self.source, revision: self.revision, ws, files, highlights })
     }
 }
 
-/// Whether `rep` says it wrote a file of `source`: its game folder, or the folder
-/// (such as a copy in `current/`) it was opened from, its `Highlights/` included.
+/// Whether `rep` says it wrote (or removed) a file of `source`: its game folder, or the
+/// folder (such as a copy in `current/`) it was opened from, its `Highlights/` included.
 pub(super) fn wrote_to(rep: &Report, source: &SaveTarget, l: &Layout) -> bool {
     rep.lines.iter().any(|x| wrote_line_to(x, source, l))
 }
 
-/// Whether the line `x` says a file of `source` was written (see [`wrote_to`]).
+/// Whether the line `x` says a file of `source` was written or removed (see [`wrote_to`]).
 pub(super) fn wrote_line_to(x: &osrs_sync::ReportLine, source: &SaveTarget, l: &Layout) -> bool {
-    let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { return false };
+    let Some(Subject::Copied { to, .. } | Subject::Created { to, .. } | Subject::FileRemoved(to)) = &x.subject else { return false };
     match (to, source) {
         (End::Game { account, .. }, SaveTarget::Game(g)) => account == g,
         (End::Game { account, .. }, SaveTarget::Folder { dir, .. }) => account.base(l).as_deref() == Some(dir.as_path()),

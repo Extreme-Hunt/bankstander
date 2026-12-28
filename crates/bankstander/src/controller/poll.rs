@@ -714,7 +714,8 @@ impl Controller {
     /// not been edited since the run started; else its edits stay and `run` says so. Its
     /// Highlights read again are taken either way (and alone, when the run wrote only them).
     pub(super) fn apply_reread(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: &mut Run, r: Reread) {
-        let Some(w) = ws.as_mut() else { return };
+        // Only into the session the run started with (another opened meanwhile keeps its own).
+        let Some(w) = ws.as_mut().filter(|w| w.session.source == r.source) else { return };
         w.highlights = r.highlights;
         match r.ws {
             _ if !r.files => {}

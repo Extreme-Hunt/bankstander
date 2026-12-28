@@ -299,18 +299,28 @@ fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io:
 
 /// `shape`'s files in folder `base` and their bytes ([`names_in`], then all read in one
 /// batch, [`Fs::read_many`]: on the phone one root command). A file listed that can't be
-/// read (gone meanwhile included), or a batch that answers for fewer, is an error.
+/// read (gone meanwhile included), or a batch that answers for fewer, is an error; a
+/// file's names it.
 pub fn read_set(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
+    read_set_with(fs, shape, base, &[]).map(|(set, _)| set)
+}
+
+/// [`read_set`], with the files `also` read in the same batch: their reads, in order,
+/// beside the set (one that fails is only its own error). With none of `shape`'s files and
+/// nothing `also`, nothing is read.
+pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf]) -> io::Result<(FileSet, Vec<io::Result<Vec<u8>>>)> {
     let names = names_in(fs, shape, base)?;
-    if names.is_empty() {
-        return Ok(FileSet::new());
+    let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(base)).chain(also.iter().cloned()).collect();
+    if paths.is_empty() {
+        return Ok((FileSet::new(), Vec::new()));
     }
-    let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(base)).collect();
-    let read = fs.read_many(&paths);
-    if read.len() != names.len() {
-        return Err(io::Error::other(format!("{} files read of {}", read.len(), names.len())));
+    let mut read = fs.read_many(&paths);
+    if read.len() != paths.len() {
+        return Err(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
     }
-    names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n, d))).collect()
+    let extra = read.split_off(names.len());
+    let set = names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n.clone(), d)).map_err(|e| io::Error::new(e.kind(), format!("{n}: {e}")))).collect::<io::Result<FileSet>>()?;
+    Ok((set, extra))
 }
 
 /// For each `(shape, base)`, its files in `base` and what they are, sorted by name (empty
