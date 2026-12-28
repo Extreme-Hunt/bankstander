@@ -294,11 +294,15 @@ the app's copy in `current/<place>-<id>/`, backups and **Restore…** carry them
   Any other file there is left alone: never copied, never removed.
 - **Copies mirror the folder.** A Copy makes each ticked account's Highlights the same as
   the source's: files the source lacks are removed from the target, after the target's
-  backup. The app's copy in `current/` follows the game the same way. The confirm says
-  "Highlights: <from>'s replace each target's; a target keeps its own if <from> has none."
+  backup. The confirm says "Highlights replace each target's (a target keeps its own if
+  <from> has none)." With Highlights unticked, the source's Highlights aren't read at all.
+- **The app's copy follows the game.** Each Copy first brings the source's copy in
+  `current/` in line with its game, Highlights too: files the game no longer has go from
+  the copy. When the game has no Highlights files left, the copy's are all removed (after a
+  backup that holds them).
 - **A source with none is skipped.** When the source has no Highlights files (or its copy
   was made by an earlier version and has no such folder), the targets keep their own.
-  Copying never empties a folder.
+  Copying never empties a target's folder.
 - **All or nothing.** If a file in the game's folder can't be read or looks damaged, the
   app's copy of the folder stays as it was and Results says why.
 - **Restore is exact.** Restoring "Highlights (3 files)" leaves the game with exactly

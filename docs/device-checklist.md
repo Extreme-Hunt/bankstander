@@ -223,8 +223,9 @@ it doesn't, write what you saw under the item.
       folder; the game shows the tags and markers.
     - (b) *The game can write there.* On that account, tag an NPC and close the game.
       *Expected:* the file in `Highlights/` is updated.
-    - (c) *Exact Restore.* Mark a tile in a region that had none, close the game, then
-      restore an earlier backup's "Highlights (N files)".
+    - (c) *Exact Restore.* Press **Back up now** on the account first, so a backup without
+      the new region's file exists. Then mark a tile in a region that had none, close the
+      game, and restore that backup's "Highlights (N files)".
       *Expected:* that region's file is removed and the game no longer shows the marker.
     - (d) *Phone to PC.* Copy settings on the phone (which refreshes the source's copy in
       `current/`), sync the folder, then copy from that copy to a PC account on the desktop.
@@ -232,14 +233,16 @@ it doesn't, write what you saw under the item.
     - (e) *An older version on the other device.* With Keep backups on "Custom", let an
       earlier version delete backups that hold Highlights.
       *Expected:* one failure line per set it can't remove; no Highlights file is lost.
-    - (f) *Refresh time.* With four accounts that have Highlights, refresh Accounts.
-      *Expected:* no noticeably longer than without them (write down the time).
+    - (f) *Refresh time.* With four accounts that have Highlights, refresh Accounts. Then,
+      on an account with many marked regions (20 or more region files), time a Copy to
+      another account and a Restore of a backup with them.
+      *Expected:* no noticeably longer than without them (write down the times).
     - [ ] (a) Owner, mode and context match; the game shows them: ________
     - [ ] (b) The game updates the file: ________
     - [ ] (c) Exact Restore, marker gone: ________
     - [ ] (d) Shown on the PC: ________
     - [ ] (e) Failure lines only, nothing lost: ________
-    - [ ] (f) Refresh time: ________
+    - [ ] (f) Refresh, Copy and Restore times: ________
 
 ## Desktop (Windows)
 
@@ -280,8 +283,8 @@ it doesn't, write what you saw under the item.
     account to one without a `Highlights/` folder.
     *Expected:* the game shows the main account's tags and markers there (it reads files it
     didn't write); after closing the game the app reports no change, and a second Copy says
-    "Unchanged". Restore an older backup that lacks one region's file: that region's marker
-    is gone. With the client running, Copy and Restore are refused.
+    "Unchanged". Press **Back up now**, then mark a tile in a new region and close the game;
+    restore that backup (it lacks the region's file): that region's marker is gone. With the client running, Copy and Restore are refused.
     - [ ] Tags and markers shown after the Copy: ________
     - [ ] No change after closing; second Copy "Unchanged": ________
     - [ ] Older backup restored, marker gone: ________
