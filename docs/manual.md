@@ -104,6 +104,16 @@ How the app works, in detail. What it is and how to install it is in the
   The list reads A–Z, down each column on a wide window (the file keeps its own order). A
   name just added is scrolled into view and highlighted for a moment; a search that would
   hide it is cleared.
+- **Ground items: hidden or highlighted.** Two tabs, **Hidden · 96** and **Highlighted · 3**
+  (each with its count), list the names the game hides and those it highlights on the
+  ground (both kept in `preferences2.dat`). The Highlighted tab works as the Hidden one:
+  its own search and count, ✕ and the hold menu's Remove on each row, and **+ Highlight
+  items…**, the same add dialog (`Highlight exactly "ranarr"`, `Highlight all containing
+  "ranarr" (*ranarr*)`, ✓ on the names already highlighted). A name can be hidden or
+  highlighted, not both, as a line under the list says: highlighting a hidden name (in any
+  case) takes it off the hidden list, and the reverse; the Undo toast says so ("Moved
+  "Gold ring" from Hidden to Highlighted"), and the change sheet names it once under
+  Ground items. Switching tabs clears the search.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
