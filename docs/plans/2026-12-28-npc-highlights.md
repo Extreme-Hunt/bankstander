@@ -145,3 +145,7 @@ same three ticks; written kinds found by name.
   change that.
 - Drafts reject unknown names, so editing Highlights (Phase 4/5) needs a new draft key line
   or MAGIC 3.
+- `read_set` reads one file per root command: add `Fs::read_many` (default per file, `RootFs`
+  one command) before a Folder kind ships.
+- `stat_sets` adds one listing per folder set: batch it (or use 2.3's `list_set_tree`).
+- Refuse a set holding two names equal ignoring case (they become one file on Windows).
