@@ -192,6 +192,9 @@ pub struct HighlightsView {
     last_marked: Option<(i32, i32, u8)>,
     /// Where the marking map looked when it closed, for the app to keep (`take_looked`).
     looked: Option<(i32, i32, u8)>,
+    /// Marking or a move began this frame: an Undo toast left from the list goes, off
+    /// the map (`take_map_begun`).
+    map_begun: bool,
     /// Tag all's dialog, while open.
     add: AddDialog,
     /// Tag all's NPCs as listed, worked out once per game menus: those they were worked
@@ -301,6 +304,13 @@ impl HighlightsView {
         self.error.as_deref()
     }
 
+    /// Whether marking or a move began this frame, once: the app then takes down an Undo
+    /// toast left from an edit in the list (it would cover the map; Undo stays in the
+    /// top bar).
+    pub fn take_map_begun(&mut self) -> bool {
+        std::mem::take(&mut self.map_begun)
+    }
+
     /// Where the marking map looked when it last closed, once: the app keeps it as the
     /// device's `map_at` setting, where marking opens next time.
     pub fn take_looked(&mut self) -> Option<(i32, i32, u8)> {
@@ -350,6 +360,7 @@ impl HighlightsView {
             self.clear_notes();
         }
         self.bar_edit = false;
+        let was_view = self.mode == MapMode::View;
         // The bar's Undo is of the edit just made: another edit, an undo or a save ends it.
         if let Some((_, ToastAction::Undo(revision, _))) = &self.snack {
             if *revision != session.revision() {
@@ -450,6 +461,7 @@ impl HighlightsView {
         // Where the marking map opens: where it last looked, else the tile last marked
         // this run, else Lumbridge.
         self.open_mark_at(map_at);
+        self.map_begun |= was_view && self.mode != MapMode::View;
     }
 
     /// The bottom bar (or the top bar's slot): "+ Tag all…" on NPC highlights, "+ Mark a
@@ -888,14 +900,15 @@ impl HighlightsView {
         let mut act = None;
         match (&self.mode, moving, selected) {
             (MapMode::Mark, ..) => {
-                // Always one line, so the buttons never move under a finger as a tile is
-                // picked.
+                // Always one line of one height, so neither the buttons nor the map move
+                // under a finger as a tile is picked or marked.
                 if !self.snack_line(ui) {
-                    match self.picked {
-                        None => widgets::muted(ui, pick_hint()),
-                        Some(t) if marked(t) => widgets::muted(ui, marked_already(t)),
-                        Some(t) => widgets::muted(ui, picked_line(t, plane)),
-                    }
+                    let text = match self.picked {
+                        None => pick_hint(),
+                        Some(t) if marked(t) => marked_already(t),
+                        Some(t) => picked_line(t, plane),
+                    };
+                    bar_text(ui, self.line_height(ui), &text);
                 }
                 let commit = self.picked.filter(|&t| editable && !marked(t));
                 let text = self.picked.map_or_else(|| MARK_NONE.to_owned(), mark_label);
@@ -910,7 +923,7 @@ impl HighlightsView {
             }
             (MapMode::Move { key }, Some(m), _) => {
                 let key = key.clone();
-                widgets::muted(ui, move_hint());
+                bar_text(ui, self.line_height(ui), &move_hint());
                 let mk = &h.markers[m];
                 let commit = self.picked.filter(|&t| editable && !marked(t) && (t.x, t.y, plane) != (mk.x, mk.y, mk.plane));
                 let text = self.picked.map_or_else(|| MOVE_NONE.to_owned(), move_label);
@@ -924,7 +937,11 @@ impl HighlightsView {
             }
             (_, _, Some(s)) => {
                 let key = h.markers[s].key.clone();
-                self.snack_line(ui);
+                // The line a move's Undo takes, kept while there is none (as while moving),
+                // so the map stays where it was across Move…, the move and its Undo.
+                if !self.snack_line(ui) {
+                    bar_line(ui, self.line_height(ui), 0.0, |_| {});
+                }
                 let mut pressed = (false, false);
                 ui.add_enabled_ui(editable, |ui| {
                     ui.horizontal(|ui| {
@@ -946,19 +963,34 @@ impl HighlightsView {
         act
     }
 
+    /// The tallest text the map bar's line may show in this mode (a long one wraps on a
+    /// narrow phone): while marking, the hint or the tile picked; else the move's hint
+    /// (the marker's bar and the move's are one height).
+    fn line_height(&self, ui: &Ui) -> f32 {
+        let far = Tile { x: 9999, y: 9999 };
+        let texts = match self.mode {
+            MapMode::Mark => vec![pick_hint(), marked_already(far), picked_line(far, FLOORS as u8 - 1)],
+            _ => vec![move_hint()],
+        };
+        texts.iter().map(|t| muted_height(ui, t)).fold(0.0, f32::max)
+    }
+
     /// The Undo of the edit just made, as one line of the bar ("Marked tile 3224, 3219"
     /// and its Undo button), if there is one; whether it was drawn.
     fn snack_line(&mut self, ui: &mut Ui) -> bool {
         let Some((text, action)) = &self.snack else { return false };
         let mut pressed = false;
         // The Undo at the right, the text in the rest of the line (cut short if need be).
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::right_to_left(Align::Center), |ui| {
-            let r = widgets::button(ui, UNDO);
-            // Read out with what it undoes, as a toast's Undo is.
-            r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{UNDO} {text}")));
-            pressed = r.clicked();
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate());
+        let at_least = self.line_height(ui);
+        bar_line(ui, at_least, widgets::button_height(ui), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let r = widgets::button(ui, UNDO);
+                // Read out with what it undoes, as a toast's Undo is.
+                r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{UNDO} {text}")));
+                pressed = r.clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate());
+                });
             });
         });
         if pressed {
@@ -995,6 +1027,33 @@ impl HighlightsView {
             self.picked = None;
         }
     }
+}
+
+/// One line of the map's bar over its buttons (the hint, the tile picked, or the Undo of
+/// the edit just made): at least a button's height and `at_least` (the tallest text that
+/// may take its place), what `add` puts there (`content_h` tall) centred in it, so the
+/// bar (and the map above it) keeps its height as one takes another's place.
+fn bar_line(ui: &mut Ui, at_least: f32, content_h: f32, add: impl FnOnce(&mut Ui)) {
+    let h = widgets::button_height(ui).max(at_least);
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(w, h), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_size(vec2(w, h));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(((h - content_h) / 2.0).max(0.0));
+        add(ui);
+    });
+}
+
+/// [`bar_line`] of a muted `text`, wrapped.
+fn bar_text(ui: &mut Ui, at_least: f32, text: &str) {
+    let h = muted_height(ui, text);
+    bar_line(ui, at_least, h, |ui| widgets::muted(ui, text));
+}
+
+/// How tall `text` is as a muted line (`widgets::muted`) wrapped in the width there is.
+fn muted_height(ui: &Ui, text: &str) -> f32 {
+    let font = TextStyle::Small.resolve(ui.style());
+    ui.painter().layout(text.to_owned(), font, theme::MUTED, ui.available_width()).size().y
 }
 
 /// A plain button (`left`) and the primary one (`right`, enabled when `enabled`) taking

@@ -1095,8 +1095,8 @@ fn tag_all(h: &mut AppHarness, query: &str) {
 fn tap_map(h: &mut AppHarness, dx: f32, dy: f32) {
     let at = map_rect(h).center() + vec2(dx, dy);
     super::bank_tests::tap(h, at, egui::PointerButton::Primary);
-    // A pick can change the bar's height (a refusal or an Undo line goes): settled.
-    h.run_steps(4);
+    // A pick can take a refusal's line out of the bar (which then gets shorter): settled.
+    h.run_steps(3);
 }
 
 /// The tile `dx`, `dy` points from the map's middle.
@@ -1514,9 +1514,10 @@ fn unreadable_folder_is_read_only() {
 }
 
 /// The editing scenes on the phone (`h`): no text past the screen's edges, the bars'
-/// buttons on screen.
+/// buttons on screen, and once edited (the top bar's Undo and count showing) no two tap
+/// targets laid over each other (the account's chip over Undo, say).
 pub(super) fn editing_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
-    use super::layout_tests::{buttons_on_screen, overflows};
+    use super::layout_tests::{buttons_on_screen, overflows, overlapping_targets};
     // The tabs with the fuller folder's counts fit (cut short if need be).
     set_read(h, shot_read());
     h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
@@ -1531,8 +1532,14 @@ pub(super) fn editing_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     tag_all(h, "testman");
     out.extend(overflows(h, "tag all"));
     out.extend(buttons_on_screen(h, "tag all", &["Done"]));
-    press_button(h, "Done");
+    // A tag made: the top bar gets its Undo and a count.
+    press_label(h, "Testman. no menu options");
     h.run_steps(2);
+    press_button(h, "Done");
+    // Its Undo toast (laid over the list by design) taken down.
+    h.state_mut().as_mut().unwrap().toasts.drop_snacks();
+    h.run_steps(2);
+    out.extend(overlapping_targets(h, "highlights tags, edited"));
     to_markers(h);
     out.extend(buttons_on_screen(h, "markers", &[MARK_A_TILE]));
     // Its place searched for, so its row is at the top of the list on any screen.
@@ -1641,6 +1648,77 @@ fn move_undo_in_the_marker_bar() {
     press_button(&mut h, "Undo Moved tile 3210, 3200 to 3211, 3200");
     h.run_steps(3);
     assert!(marker_at(&h, 3210, 3200, 1) && changes(&h) == 0);
+}
+
+/// The map never moves under the finger: a Mark (its Undo line in place of the hint), its
+/// Undo, Move… begun and the move (its Undo line in the marker's bar) leave the map where
+/// it was, on a phone and at 288 pt. (An edit made first: a session's first edit brings
+/// the top bar's Undo, beside which a folder's chip takes a row of its own, by the top
+/// bar's fit rule, on every screen.)
+#[test]
+fn map_stays_put_under_the_finger() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    for (tag, size) in [("hl-still-phone", PHONE), ("hl-still-288", vec2(288.0, 640.0))] {
+        let mut h = on_map(tag, size, sample(), crate::map_tiles::no_network);
+        let cross = h.get_all_by_role(Role::Button).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Remove "))).unwrap().rect().center();
+        super::bank_tests::tap(&mut h, cross, egui::PointerButton::Primary);
+        h.run_steps(2);
+        assert_eq!(changes(&h), 1, "{tag}: an edit first");
+        press_button(&mut h, MARK_A_TILE);
+        h.run_steps(2);
+        let dy = OPEN_PPT * 2.0;
+        let t = tile_off_middle(&h, 0.0, dy);
+        tap_map(&mut h, 0.0, dy);
+        let before = map_rect(&h);
+        press_button(&mut h, &mark_label(t));
+        h.run_steps(2);
+        assert!(app(&h).highlights.snack_for_test().is_some(), "{tag}: the Undo line");
+        assert_eq!(map_rect(&h), before, "{tag}: after the Mark");
+        assert_eq!(tile_off_middle(&h, 0.0, dy), t, "{tag}: the tile still under the finger");
+        press_button(&mut h, &format!("Undo Marked tile {}, {}", t.x, t.y));
+        h.run_steps(2);
+        assert_eq!(map_rect(&h), before, "{tag}: after its Undo");
+        press_button(&mut h, "Done");
+        h.run_steps(2);
+        press_label(&mut h, "3210, 3200");
+        h.run_steps(2);
+        let shown = map_rect(&h);
+        press_button(&mut h, MOVE);
+        h.run_steps(2);
+        assert_eq!(map_rect(&h), shown, "{tag}: Move… begun");
+        tap_map(&mut h, OPEN_PPT, 0.0);
+        press_button(&mut h, "Move to 3211, 3200");
+        h.run_steps(2);
+        assert!(app(&h).highlights.snack_for_test().is_some(), "{tag}: the move's Undo line");
+        assert_eq!(map_rect(&h), shown, "{tag}: after the move");
+    }
+}
+
+/// An Undo toast left from an edit in the list never covers the map once marking or a
+/// move begins: it goes (Undo is still in the top bar).
+#[test]
+fn list_toast_goes_when_marking_or_moving_begins() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = on_map("hl-toast-goes", PHONE, sample(), crate::map_tiles::no_network);
+    let remove_first = |h: &mut AppHarness| {
+        let cross = h.get_all_by_role(Role::Button).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Remove "))).unwrap().rect().center();
+        super::bank_tests::tap(h, cross, egui::PointerButton::Primary);
+        h.run_steps(2);
+        assert_eq!(app(h).toasts.texts_for_test().len(), 1, "the remove toasts");
+    };
+    remove_first(&mut h);
+    press_button(&mut h, MARK_A_TILE);
+    h.run_steps(2);
+    assert!(app(&h).toasts.texts_for_test().is_empty(), "gone when marking begins: {:?}", app(&h).toasts.texts_for_test());
+    press_button(&mut h, "Done");
+    h.run_steps(2);
+    remove_first(&mut h);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    assert_eq!(app(&h).toasts.texts_for_test().len(), 1, "a marker's map alone leaves it");
+    press_button(&mut h, MOVE);
+    h.run_steps(2);
+    assert!(app(&h).toasts.texts_for_test().is_empty(), "gone when a move begins");
 }
 
 /// Why an edit was refused goes once what it was about is no longer shown: a new pick,
@@ -1892,3 +1970,4 @@ fn editing_screenshots() {
         shot(&mut h, "read-only");
     }
 }
+

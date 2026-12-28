@@ -1507,6 +1507,11 @@ impl App {
                 if let Some(a) = self.highlights.take_undo() {
                     self.toast_action(ui.ctx(), a);
                 }
+                // An Undo toast left from the list never covers the map marking or a move
+                // begins on.
+                if self.highlights.take_map_begun() {
+                    self.toasts.drop_snacks();
+                }
                 // Where the marking map looked, kept for next time on this device.
                 if let Some((x, y, plane)) = self.highlights.take_looked() {
                     if crate::settings::map_at(self.ctl.settings()) != Some((x, y, plane)) {

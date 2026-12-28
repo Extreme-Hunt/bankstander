@@ -715,7 +715,7 @@ fn painted_sizes_follow_the_compact_spec() {
 /// by `widgets::note_chrome`) are checked as they are, against each other too. The rects
 /// are the unclipped slots accesskit reads (egui hit-tests the clipped ones, which are no
 /// larger), so an overlap that straddles the chrome's top is not seen.
-fn overlapping_targets<S>(h: &Harness<'_, S>, scene: &str) -> Vec<String> {
+pub(super) fn overlapping_targets<S>(h: &Harness<'_, S>, scene: &str) -> Vec<String> {
     let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
     let own: Vec<_> = crate::ui::widgets::chrome_for_test(&h.ctx).iter().map(|id| id.accesskit_id()).collect();
     let in_chrome = |n: &egui_kittest::Node<'_>| std::iter::successors(n.parent(), |p| p.parent()).any(|p| own.contains(&p.accesskit_node().locate().0));

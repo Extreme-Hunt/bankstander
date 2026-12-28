@@ -24,7 +24,8 @@ How the app works, in detail. What it is and how to install it is in the
   game", and its card says "copy open"; another folder reads its name ("mine/") over
   "Folder · not the live game". Where that can't be read whole beside Undo (a phone),
   the chip has a full-width row of its own under the bar's buttons (still too narrow:
-  the account goes first, then the profile). The bar's menu then starts with **Back to
+  the account goes first, then the profile); so has an account's own chip on a screen
+  too narrow for even its profile beside Undo. The bar's menu then starts with **Back to
   the live game**,
   which opens the account itself (a folder that is no account's closes), asking first
   about unsaved changes.
