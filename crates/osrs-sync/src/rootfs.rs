@@ -2553,11 +2553,14 @@ mod tests {
         assert!(!sh(&is_dir_script(&p(&root))).0);
         // The namespace probe runs and says one or the other.
         assert_ne!(ns_probe_result(sh(NS_PROBE).1.as_bytes()), Probe::NoAnswer);
-        // The app-data scripts (chown, chcon) at least parse.
+        // The app-data scripts (chown, chcon) at least parse: no syntax error said. Not by
+        // `set -n`'s exit status: mksh (Android's sh) ends `set -n; { …; } && exit 1` with 1
+        // though nothing ran (seen on the phone), where dash and bash end it with 0.
         for s in [write_script(&p(&staged), Path::new(GAME_FILE)), perms_script(Path::new(GAME_FILE))] {
             let (ok, _, err) = sh(&format!("set -n; {s}"));
-            assert!(ok, "{err}: {s}");
+            assert!(ok || err.trim().is_empty(), "{err}: {s}");
         }
+        assert!(!sh("set -n; { true; ").2.trim().is_empty(), "a syntax error is said");
     }
 
     /// The flush probe in a real `sh`: a per-file flush that also "works" on a path that

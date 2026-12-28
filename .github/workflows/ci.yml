@@ -3,12 +3,12 @@
 # Linux runs the whole local gate, scripts/check.sh --strict: the scripts' own tests,
 # clippy, the tests, the root-script tests (in sh, dash and mksh, Android's own sh), cargo
 # deny and cargo apk check, with the Android NDK, platform and build tools docs/building.md
-# names (the runner image has
-# the SDK and a JDK 17; the pinned packages are installed on top). Windows (the GNU host,
-# as the app is built there; the runner image's MinGW-w64 links and runs windres for the
-# exe's icon) runs clippy and the tests. macOS has its own workflow (ci-macos.yml), as its
-# runners are often not acquired at all. The root-script tests run on Linux only: they stand
-# in for the phone's toybox shell, whose stat is GNU-style (macOS's BSD stat is not).
+# names (the runner image has the SDK and a JDK 17; the pinned packages are installed on
+# top). Windows (the GNU host, as the app is built there; the runner image's MinGW-w64 links
+# and runs windres for the exe's icon) runs clippy and the tests. macOS has its own workflow
+# (ci-macos.yml), as its runners are often not acquired at all. The root-script tests run on
+# Linux only: they stand in for the phone's toybox shell, whose stat is GNU-style (macOS's
+# BSD stat is not).
 #
 # The build and tests need no system packages: winit, wgpu and rfd load or talk to the
 # system libraries at run time, and the tests are headless (egui_kittest).
