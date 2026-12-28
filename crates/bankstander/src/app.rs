@@ -264,7 +264,8 @@ struct MenusState {
     /// The menus, if built (swap editing falls back without them).
     index: Option<Arc<MenuIndex>>,
     /// The saved menus being read at start-up (off the UI thread: the file is large): the
-    /// index, if it is of this app's format, and whether an older app's is saved instead.
+    /// index to use, and whether an older app saved it (it is then built again; format 3
+    /// is used meanwhile, without its place names).
     load: Option<Receiver<(Option<MenuIndex>, bool)>>,
     /// A newer cache the start-up check found, offered by "Update menus".
     available: Option<u32>,
@@ -483,9 +484,10 @@ impl App {
             let Ok(bytes) = std::fs::read(osrs_menus::index_path(&menus::menus_dir(&cache))) else {
                 return (None, false);
             };
-            let ix = osrs_menus::parse_index(&bytes);
-            let old = ix.is_none() && osrs_menus::older_index(&bytes);
-            (ix, old)
+            match osrs_menus::parse_index(&bytes) {
+                Some(ix) => (Some(ix), false),
+                None => (osrs_menus::parse_older_index(&bytes), osrs_menus::older_index(&bytes)),
+            }
         };
         self.menus.load = Some(spawn(&Repaint::of(ctx), read, |m| {
             log::warn!("reading the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
@@ -493,10 +495,12 @@ impl App {
         }));
     }
 
-    /// Menus an older app saved (of an older format, so not loaded) are built again in the
-    /// background as "Build menus" builds them, without its Results entry: installed when
-    /// saved; a failure (offline) is only logged, and the next start tries again. Menus
-    /// never built are offered, never built unasked ([`App::offer_build`]).
+    /// Menus an older app saved (of an older format) are built again in the background as
+    /// "Build menus" builds them, without its Results entry: installed when saved; a
+    /// failure (offline) is only logged, and the next start tries again. Until then format
+    /// 3's menus are in use, without place names (its are where the map draws each place);
+    /// an earlier format's are not loaded. Menus never built are offered, never built
+    /// unasked ([`App::offer_build`]).
     fn rebuild_old_menus(&mut self, ctx: &egui::Context) {
         let dir = menus::menus_dir(&self.cache_dir);
         let src = self.menus.source;

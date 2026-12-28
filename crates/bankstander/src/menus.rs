@@ -183,6 +183,8 @@ pub fn rebuild(
             index = index.with_labels(Some(old.to_vec()));
         }
     }
+    // Not saved, the index built is dropped too: a start-up rebuild of an older app's
+    // menus then downloads it all again at the next start (rare; kept simple).
     save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
     note_check(dir, now, index.cache_id, &validators);
     Ok(Refreshed::Built(index))

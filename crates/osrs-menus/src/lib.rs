@@ -52,7 +52,8 @@ const WORLDMAP_COMPOSITE: u32 = 1;
 
 const FILE: &str = "menus.json";
 /// Bumped when the saved shape changes; an older file then loads as `None`, and the app,
-/// seeing it is of an older format ([`older_index`]), builds it again at start-up. 2: inventory options kept per slot, with sub-ops.
+/// seeing it is of an older format ([`older_index`]), builds it again at start-up (format
+/// 3 is used meanwhile, without its labels: [`parse_older_index`]). 2: inventory options kept per slot, with sub-ops.
 /// 3: object (loc) actions added. (The map labels and NPC tags came later without a bump:
 /// an older index reads as having none, and an older app ignores them.) 4: map labels where
 /// the place is in the world, not where the world map draws it (dungeons moved).
@@ -582,6 +583,18 @@ pub fn older_index(bytes: &[u8]) -> bool {
         format: u32,
     }
     serde_json::from_slice::<Saved>(bytes).is_ok_and(|s| s.format < FORMAT)
+}
+
+/// The format before this one, whose shape is this one's: only its labels differ (where
+/// the world map draws each place, not where it is).
+const FORMAT_DRAWN_LABELS: u32 = 3;
+
+/// An index an older app saved that can be used until it is built again: format 3, read
+/// without its labels (they are where the world map draws each place). `None` for any
+/// other bytes; earlier formats' shapes differ.
+pub fn parse_older_index(bytes: &[u8]) -> Option<MenuIndex> {
+    let ix = serde_json::from_slice::<MenuIndex>(bytes).ok().filter(|ix| ix.format == FORMAT_DRAWN_LABELS)?;
+    Some(ix.with_labels(None))
 }
 
 #[cfg(test)]
@@ -1117,6 +1130,13 @@ mod tests {
         let old = saved.replace("\"format\":4", "\"format\":3");
         assert_eq!(parse_index(old.as_bytes()), None);
         assert!(older_index(old.as_bytes()), "an older app's index");
+        let labelled = String::from_utf8(index_bytes(&build_from(CACHE, &labelled_cache()).unwrap()).unwrap()).unwrap();
+        let old3 = labelled.replacen(&format!("\"format\":{FORMAT}"), "\"format\":3", 1);
+        let used = parse_older_index(old3.as_bytes()).expect("format 3 used meanwhile");
+        assert_eq!((used.labels(), used.item("lobster").map(|i| i.inventory_ops())), (None, Some(strings(&["Eat", "Drop"]))), "without its labels, its menus as saved");
+        for not_used in [labelled.clone(), labelled.replacen(&format!("\"format\":{FORMAT}"), "\"format\":2", 1)] {
+            assert_eq!(parse_older_index(not_used.as_bytes()), None, "only format 3");
+        }
         for not_older in [saved.to_string(), saved.replace("\"format\":4", "\"format\":5"), "not json".into(), "{}".into(), r#"{"format":"3"}"#.into()] {
             assert!(!older_index(not_older.as_bytes()), "{not_older}");
         }

@@ -1164,54 +1164,104 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     assert!(h.query_by_label(STATUS_2778).is_some());
 }
 
-/// Menus an older version saved (of an older format, so not loaded) are built again at
-/// start-up without the user asking, quietly: nothing in Results.
+/// Writes, as menus an older version (format 3) saved, `sample_menus(2777)` with a place
+/// name into the app's menus folder; returns that folder.
+fn save_format_3_menus(a: &App) -> std::path::PathBuf {
+    let dir = crate::menus::menus_dir(&a.cache_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let label = osrs_menus::MapLabel { name: "God Wars Dungeon".into(), x: 2966, y: 10098, plane: 0, size: osrs_menus::LABEL_SMALL };
+    let ix = sample_menus(2777).with_labels(Some(vec![label]));
+    let saved = String::from_utf8(osrs_menus::index_bytes(&ix).unwrap()).unwrap();
+    let older = saved.replacen(r#""format":4"#, r#""format":3"#, 1);
+    assert_ne!(older, saved, "the format as saved");
+    std::fs::write(osrs_menus::index_path(&dir), older).unwrap();
+    dir
+}
+
+static OLDER_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Menus an older version saved (format 3) are built again at start-up without the user
+/// asking, once, quietly (nothing in Results), and saved in this version's format.
 #[test]
 fn start_up_rebuilds_menus_an_older_version_saved() {
     let mut h = harness("menus-older", vec2(1000.0, 1400.0));
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    let dir = crate::menus::menus_dir(&a.cache_dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let saved = String::from_utf8(osrs_menus::index_bytes(&sample_menus(2777)).unwrap()).unwrap();
-    let older = saved.replacen(r#""format":4"#, r#""format":3"#, 1);
-    assert_ne!(older, saved, "the format as saved");
-    std::fs::write(osrs_menus::index_path(&dir), older).unwrap();
-    a.menus.source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
+    let dir = save_format_3_menus(a);
+    a.menus.source = crate::menus::Source {
+        caches_json: caches_2778,
+        build: |_| {
+            OLDER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(sample_menus(2778))
+        },
+    };
     a.load_menus(&ctx);
     wait_menus(&mut h);
+    assert_eq!(OLDER_BUILDS.load(std::sync::atomic::Ordering::SeqCst), 1, "built once, unasked");
     assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)), "built and in use");
-    assert_eq!(osrs_menus::load_index(&dir), Some(sample_menus(2778)), "saved");
+    let bytes = std::fs::read(osrs_menus::index_path(&dir)).unwrap();
+    assert_eq!(osrs_menus::parse_index(&bytes), Some(sample_menus(2778)), "saved in this version's format");
+    assert!(!osrs_menus::older_index(&bytes));
     assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
     assert!(h.query_by_label(STATUS_2778).is_some());
-
-    // Offline: only logged; the menus stay unbuilt, and the next start tries again.
-    let mut h = harness("menus-older-offline", vec2(1000.0, 1400.0));
-    to_settings(&mut h);
-    let a = h.state_mut().as_mut().unwrap();
-    let dir = crate::menus::menus_dir(&a.cache_dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(osrs_menus::index_path(&dir), saved.replacen(r#""format":4"#, r#""format":3"#, 1)).unwrap();
-    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
-    a.load_menus(&ctx);
-    wait_menus(&mut h);
-    assert!(app(&h).menus.index.is_none());
-    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
-    assert!(osrs_menus::older_index(&std::fs::read(osrs_menus::index_path(&dir)).unwrap()), "the older file kept");
 }
 
-/// No saved menus at start-up: nothing is built unasked (they are offered instead).
+static OFFLINE_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Offline, menus an older version saved stay in use (items, NPCs, tags; no place names:
+/// theirs are where the map draws each place), the failure only logged, and the file kept
+/// for the next start to try again.
+#[test]
+fn offline_start_up_keeps_menus_an_older_version_saved() {
+    let mut h = harness("menus-older-offline", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    let dir = save_format_3_menus(a);
+    let older = std::fs::read(osrs_menus::index_path(&dir)).unwrap();
+    a.menus.source = crate::menus::Source {
+        caches_json: |v| {
+            OFFLINE_ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            offline(v)
+        },
+        build: |_| unreachable!("nothing to build from offline"),
+    };
+    a.load_menus(&ctx);
+    wait_menus(&mut h);
+    assert_eq!(OFFLINE_ASKS.load(std::sync::atomic::Ordering::SeqCst), 1, "tried once");
+    let ix = app(&h).menus.index.clone().expect("the older menus in use");
+    assert_eq!(ix.npc("Banker"), Some(&["Talk-to".to_string(), "Bank".into(), "Collect".into()][..]), "its NPCs");
+    assert_eq!(ix.item("Ardougne cloak 3"), sample_menus(2777).item("Ardougne cloak 3"), "its items");
+    assert_eq!(ix.labels(), None, "no place names");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
+    assert!(h.query_by_label("Game menus from cache 2777 (build 243): 1\u{a0}item, 1\u{a0}NPC").is_some(), "in use, not \"not built yet\"");
+    assert_eq!(std::fs::read(osrs_menus::index_path(&dir)).unwrap(), older, "kept for the next start");
+}
+
+static NONE_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// No saved menus at start-up: nothing is asked or built unasked (they are offered).
 #[test]
 fn start_up_builds_no_menus_never_built() {
     let mut h = harness("menus-none", vec2(1000.0, 1400.0));
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus.source = crate::menus::Source { caches_json: |_| unreachable!("nothing asked"), build: |_| unreachable!() };
+    a.menus.source = crate::menus::Source {
+        caches_json: |v| {
+            NONE_ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            caches_2778(v)
+        },
+        build: |_| {
+            NONE_ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(sample_menus(2778))
+        },
+    };
     a.load_menus(&ctx);
     wait_menus(&mut h);
-    assert!(app(&h).menus.index.is_none() && !app(&h).menus_busy());
+    assert_eq!(NONE_ASKS.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing asked or built");
+    assert!(app(&h).menus.index.is_none());
     assert_eq!(app(&h).ctl.log_len_for_test(), 0);
     assert!(h.query_by_label("Game menus not built yet; Build makes them (until then, options come from the swap file)").is_some());
 }
