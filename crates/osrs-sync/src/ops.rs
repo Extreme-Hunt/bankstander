@@ -396,17 +396,18 @@ type SyncedNow = (RelName, u64, Option<u64>);
 
 /// Brings `a`'s sync records in line with the files `done` synced: each record file
 /// (`synced.txt`, the Highlights record) gets the lines of its own files, in one write of
-/// its own, so one that fails never keeps the other from being written. The lines of each
-/// kind in `whole` (synced as a whole: its files are exactly those in `done`) are
-/// replaced, so a file it no longer has loses its line. A record file this run has
+/// its own, so one that fails never keeps the other from being written. A file of `gone`,
+/// whose copy this run removed (a mirror), loses its line; every other line is kept as it
+/// was, so a copy file the run neither wrote nor removed (a Copy from an account lacking
+/// it) keeps its copy hash and is still told when edited. A record file this run has
 /// nothing for is left alone, and none is made empty. An account without a copy folder
 /// gets none (no folder is made for it). A record that can't be written is a failed
 /// line, but not a failure of the run (see `Report::fail_record`).
-fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], whole: &[Kind], rep: &mut Report) {
-    if done.is_empty() && whole.is_empty() {
+fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], gone: &[RelName], rep: &mut Report) {
+    if done.is_empty() && gone.is_empty() {
         return;
     }
-    debug_assert!(done.iter().all(|(n, _, _)| record_file_for(n).is_some()), "a synced file no record holds");
+    debug_assert!(done.iter().map(|(n, _, _)| n).chain(gone).all(|n| record_file_for(n).is_some()), "a synced file no record holds");
     match fs.is_dir(&l.current_copies(a)) {
         Ok(true) => {}
         Ok(false) => return,
@@ -414,17 +415,17 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], who
     }
     for rf in RECORD_FILES {
         let part: Vec<&SyncedNow> = done.iter().filter(|(n, _, _)| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
-        let replaced: Vec<Kind> = whole.iter().copied().filter(|k| record_file_of(*k).name == rf.name).collect();
-        if !part.is_empty() || !replaced.is_empty() {
-            record_part(fs, l, a, rf, &part, &replaced, rep);
+        let removed: Vec<&RelName> = gone.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
+        if !part.is_empty() || !removed.is_empty() {
+            record_part(fs, l, a, rf, &part, &removed, rep);
         }
     }
 }
 
-/// [`record_synced`] of one record file `rf`: its lines `part`, the lines of the kinds
-/// `whole` replaced. Written only when it gets this run's lines, loses some, or was
-/// damaged (then started afresh).
-fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, part: &[&SyncedNow], whole: &[Kind], rep: &mut Report) {
+/// [`record_synced`] of one record file `rf`: its lines `part`, the lines of `gone`
+/// dropped (a file in both keeps this run's line). Written only when it gets this run's
+/// lines, loses some, or was damaged (then started afresh).
+fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, part: &[&SyncedNow], gone: &[&RelName], rep: &mut Report) {
     let failed = |rep: &mut Report, e: &io::Error| rep.fail_record(format!("Could not record the {}sync state of {}: {}", rf.about, a.key(), why(e)));
     // A record that can't be read is not written over with this run's lines alone: the
     // other files' lines would be lost. A damaged one (read, but not understood) is moved
@@ -447,10 +448,9 @@ fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, part: &[
         }
         Err(e) => return failed(rep, &e),
     };
-    // A line kept for its copy hash (`None`: keep what the record says), even when its
-    // kind's lines are replaced.
+    // Each line as it was: a copy hash not known (`None`) is kept from it.
     let was = record.clone();
-    record.retain(|n, _| !whole.iter().any(|k| k.shape().owns(n)));
+    record.retain(|n, _| !gone.contains(&n));
     if part.is_empty() && record.len() == was.len() && !fresh {
         return;
     }
@@ -495,17 +495,19 @@ pub(crate) struct CopyEdits<'a> {
 
 impl<'a> CopyEdits<'a> {
     /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`); `names` the files the
-    /// operation may write; `origin` the operation. Only the records of those files are
-    /// read.
-    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, names: &[RelName], origin: Origin) -> Self {
+    /// operation may write, `kinds` the kinds it writes (a folder kind's copy files may be
+    /// written or removed though none of them is named); `origin` the operation. The
+    /// records of those files and kinds are read, and no other.
+    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, names: &[RelName], kinds: &[Kind], origin: Origin) -> Self {
         let copies = names.iter().map(|n| (n.clone(), l.current_rel(a, n))).collect();
         let records = RECORD_FILES
             .into_iter()
-            .filter(|rf| names.iter().any(|n| (rf.accepts)(n)))
+            .filter(|rf| names.iter().any(|n| (rf.accepts)(n)) || kinds.iter().any(|k| record_file_of(*k).name == rf.name))
             .map(|rf| (rf.name, crate::synced::read_strict(fs, rf, l, a).ok()))
             .collect();
+        let folders = kinds.iter().copied().filter(|k| k.single().is_none());
         let mut kinds: Vec<(Kind, Option<bool>)> = Vec::new();
-        for k in names.iter().filter_map(folder_kind_of) {
+        for k in names.iter().filter_map(folder_kind_of).chain(folders) {
             if !kinds.iter().any(|(had, _)| *had == k) {
                 kinds.push((k, None));
             }
@@ -522,13 +524,13 @@ impl<'a> CopyEdits<'a> {
     }
 
     /// The copy hash `name`'s record line holds: `None` when it is the app's own (no line
-    /// with a copy hash), `Some(None)` when its record couldn't be read.
+    /// with a copy hash, or no record file holds such a name), `Some(None)` when its
+    /// record couldn't be read, or was never read (an unknown state is backed up).
     fn synced_copy(&self, name: &RelName) -> Option<Option<u64>> {
         let rf = record_file_for(name)?;
         match self.records.iter().find(|(n, _)| *n == rf.name).map(|(_, r)| r) {
             Some(Some(r)) => r.get(name).and_then(|r| r.copy).map(Some),
-            Some(None) => Some(None),
-            None => None,
+            Some(None) | None => Some(None),
         }
     }
 
@@ -593,7 +595,10 @@ impl<'a> CopyEdits<'a> {
                 }
             }
         }
-        // A kind already found unedited may have files written since: it stays out.
+        // Each folder kind's copy folder is read again here, as the set is taken: what is
+        // backed up is what is there now, before anything of the kind is written (its
+        // files waited for this set). A kind already found unedited may have files
+        // written since: it stays out.
         for (kind, _) in self.kinds.iter().filter(|(_, known)| *known != Some(false)) {
             match self.edited_kind(fs, *kind) {
                 Ok(Some(set)) => files.extend(set),
@@ -727,7 +732,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     }
     let names: Vec<RelName> = files.iter().map(|(_, n)| n.clone()).collect();
     // A pull is the first step of a Copy from `a` (its copy refreshed before it is copied).
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, Origin::CopyFrom(a.clone()));
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, Kind::ALL, Origin::CopyFrom(a.clone()));
     for (kind, name) in files {
         let (src, dst) = (name.path_in(&base), l.current_rel(a, &name));
         if !game_has(fs, a, &name, &src, rep) {
@@ -1283,7 +1288,8 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     let mut snap = GameSnapshot::of(l, a, origin.clone()).ok_or(Refused::NoPcClient)?;
     let backup_dir = l.backup_dir_for(a);
     let names: Vec<RelName> = files.iter().map(|f| f.0.clone()).collect();
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, origin.clone());
+    let kinds: Vec<Kind> = names.iter().filter_map(|n| Kind::owning(n).or_else(|| folder_kind_of(n))).collect();
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, &kinds, origin.clone());
     let mut cur_ready = None;
     let mirror_label = current_label(a);
     // The files whose game file and copy both hold what was written.
@@ -3336,7 +3342,7 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let before = record_of(&fs, &l, &a()).unwrap();
         let mut rep = Report::default();
-        record_synced(&fs, &l, &a(), &[(hl("groups_hl.json"), 1, Some(1)), (hl("50_50_thl.json"), 2, None)], &[Kind::Highlights], &mut rep);
+        record_synced(&fs, &l, &a(), &[(hl("groups_hl.json"), 1, Some(1)), (hl("50_50_thl.json"), 2, None)], &[], &mut rep);
         assert_eq!(rep.record_failures, 0, "{:#?}", rep.lines);
         assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "synced.txt as it was");
         assert_eq!(hl_record_of(&fs, &l, &a()).unwrap(), format!("{}{}", line("Highlights/50_50_thl.json", 2, None), line("Highlights/groups_hl.json", 1, Some(1))));
@@ -3388,32 +3394,78 @@ pub(crate) mod tests {
         assert_eq!(record_of(&fs, &l, &a()).unwrap(), line("entryswaps.dat", 2, Some(2)));
     }
 
-    /// A kind synced whole has exactly the lines of this run's files: a file it no longer
-    /// has loses its line (a copy hash not known is kept from the line it had); the other
-    /// record and the other kinds keep theirs.
+    /// A file whose copy the run removed (`gone`) loses its line; every other line stays
+    /// as it was but for this run's files (a copy hash not known kept from the line it
+    /// had); the other record keeps its lines.
     #[test]
-    fn whole_kind_lines_replaced() {
+    fn removed_copies_lose_their_lines() {
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let synced = record_of(&fs, &l, &a()).unwrap();
         let mut rep = Report::default();
         let all = [(hl("groups_hl.json"), 1, Some(1)), (hl("50_50_thl.json"), 2, Some(2)), (hl("51_51_thl.json"), 3, Some(3))];
-        record_synced(&fs, &l, &a(), &all, &[Kind::Highlights], &mut rep);
+        record_synced(&fs, &l, &a(), &all, &[], &mut rep);
         assert_eq!(hl_record_of(&fs, &l, &a()).unwrap().lines().count(), 3);
-        record_synced(&fs, &l, &a(), &[(hl("groups_hl.json"), 9, None)], &[Kind::Highlights], &mut rep);
-        assert_eq!(hl_record_of(&fs, &l, &a()).unwrap(), line("Highlights/groups_hl.json", 9, Some(1)));
-        // Not whole: lines are only added or changed.
-        record_synced(&fs, &l, &a(), &[(hl("50_50_thl.json"), 5, Some(5))], &[], &mut rep);
-        assert_eq!(hl_record_of(&fs, &l, &a()).unwrap(), format!("{}{}", line("Highlights/50_50_thl.json", 5, Some(5)), line("Highlights/groups_hl.json", 9, Some(1))));
-        // Whole, and none now: the record is left with no line (an empty file).
-        record_synced(&fs, &l, &a(), &[], &[Kind::Highlights], &mut rep);
+        record_synced(&fs, &l, &a(), &[(hl("groups_hl.json"), 9, None)], &[hl("51_51_thl.json")], &mut rep);
+        assert_eq!(hl_record_of(&fs, &l, &a()).unwrap(), format!("{}{}", line("Highlights/50_50_thl.json", 2, Some(2)), line("Highlights/groups_hl.json", 9, Some(1))));
+        // Every copy removed: the record is left with no line (an empty file).
+        record_synced(&fs, &l, &a(), &[], &[hl("groups_hl.json"), hl("50_50_thl.json")], &mut rep);
         assert_eq!(hl_record_of(&fs, &l, &a()).as_deref(), Some(""));
         assert_eq!(rep.record_failures, 0, "{:#?}", rep.lines);
         assert_eq!(record_of(&fs, &l, &a()).unwrap(), synced, "synced.txt untouched throughout");
-        // A one-file kind synced whole without its file loses its line alone.
-        record_synced(&fs, &l, &a(), &[], &[FileKind::EntrySwapsAlt.into()], &mut rep);
+        // A one-file kind's removed copy loses its line alone.
+        record_synced(&fs, &l, &a(), &[], &[RelName::of(FileKind::EntrySwapsAlt)], &mut rep);
         let now_synced = record_of(&fs, &l, &a()).unwrap();
         assert!(now_synced.lines().count() == 2 && !now_synced.contains("entryswapsalt.dat"), "{now_synced}");
+    }
+
+    /// A Copy from another account writes the target's game files only: the lines of the
+    /// target's copy files it neither wrote nor removed (its source lacking them) keep
+    /// their copy hashes, so an edited copy file is still told as edited afterwards.
+    #[test]
+    fn cross_account_copy_keeps_lines_of_copies_not_written() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "copy");
+        let (groups, x) = (hl("groups_hl.json"), hl("51_51_thl.json"));
+        fs.put(&hl_copy(&l, &b(), "51_51_thl.json"), br#"{"6":["0,1,1"]}"#);
+        let mut rep = Report::default();
+        record_synced(&fs, &l, &b(), &[(groups.clone(), 1, Some(1)), (x.clone(), 2, Some(crate::synced::sync_hash(&x, br#"{"6":["0,1,1"]}"#)))], &[], &mut rep);
+        // B's copy of the region file is then edited by hand.
+        fs.put(&hl_copy(&l, &b(), "51_51_thl.json"), br#"{"6":["0,1,1","0,2,2"]}"#);
+        // A Copy A -> B: A has groups_hl.json only; B's game file of the region goes, its
+        // copy is not touched, so no copy is named gone.
+        record_synced(&fs, &l, &b(), &[(groups.clone(), 7, None)], &[], &mut rep);
+        let text = hl_record_of(&fs, &l, &b()).unwrap();
+        assert!(text.contains(&line("Highlights/groups_hl.json", 7, Some(1))), "{text}");
+        assert!(text.contains(&format!("Highlights/51_51_thl.json {:016x} ", 2)), "the region file's line kept: {text}");
+        let dir = l.backup_dir_for(&b());
+        let mut edits = CopyEdits::of(&fs, &l, &b(), &dir, &[], &[Kind::Highlights], Origin::CopyFrom(b()));
+        assert!(matches!(edits.before(&fs, &x, &l.current_rel(&b(), &x)), Some(Before::Edits(_))), "B's edited copy still told");
+        assert_eq!(rep.record_failures, 0, "{:#?}", rep.lines);
+    }
+
+    /// The records of the kinds an operation writes are read whatever files it names (a
+    /// pull from a game with no Highlights files still knows the copy's), and a file whose
+    /// record was never read counts as edited: an unknown state is backed up.
+    #[test]
+    fn records_of_the_kinds_written_are_read() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "copy");
+        let x = hl("51_51_thl.json");
+        fs.put(&hl_copy(&l, &a(), "51_51_thl.json"), br#"{"6":["0,1,1"]}"#);
+        let mut rep = Report::default();
+        record_synced(&fs, &l, &a(), &[(x.clone(), 2, Some(3))], &[], &mut rep);
+        let es = RelName::of(FileKind::EntrySwaps);
+        let dir = l.backup_dir_for(&a());
+        let edits = CopyEdits::of(&fs, &l, &a(), &dir, std::slice::from_ref(&es), &[FileKind::EntrySwaps.into(), Kind::Highlights], Origin::CopyFrom(a()));
+        assert!(edits.records.iter().any(|(n, r)| *n == "synced-highlights.txt" && r.is_some()), "read with no Highlights name");
+        let want = vec![(x.clone(), br#"{"6":["0,1,1"]}"#.to_vec())];
+        assert_eq!(edits.to_back_up(&fs, &mut rep), Some(want), "the edited copy of the kind written goes into the set");
+        // The Highlights record never read: its files count as edited.
+        let edits = CopyEdits::of(&fs, &l, &a(), &dir, std::slice::from_ref(&es), &[FileKind::EntrySwaps.into()], Origin::CopyFrom(a()));
+        assert!(!edits.records.iter().any(|(n, _)| *n == "synced-highlights.txt"), "today's kinds read synced.txt only");
+        assert!(edits.edited_bytes(&x, br#"{"6":["0,1,1"]}"#));
+        assert!(!edits.edited_bytes(&es, &bytes("copy", &a(), FileKind::EntrySwaps)), "synced.txt read: no line, the app's own");
     }
 
     /// A record file this run has nothing for is never made, nor written: an empty part
@@ -3429,14 +3481,14 @@ pub(crate) mod tests {
         record_synced(&fs, &l, &b(), &[(hl("groups_hl.json"), 1, Some(1))], &[], &mut rep);
         assert_eq!(record_of(&fs, &l, &b()), None, "no synced.txt made");
         assert!(hl_record_of(&fs, &l, &b()).is_some());
-        // Whole with nothing to say: no record there, none made.
-        record_synced(&fs, &l, &c(), &[], &[Kind::Highlights], &mut rep);
+        // A copy gone with no record there: none made.
+        record_synced(&fs, &l, &c(), &[], &[hl("groups_hl.json")], &mut rep);
         assert_eq!(hl_record_of(&fs, &l, &c()), None);
         assert_eq!(record_of(&fs, &l, &c()), None);
         // A record whose lines don't change isn't written again.
         let blocked = norm(&crate::synced::record_path(&crate::synced::SYNCED_HIGHLIGHTS, &l, &a()));
         fs.put(&blocked, line("Highlights/notes.json", 1, None).as_bytes());
-        record_synced(&fs, &l, &a(), &[(RelName::of(FileKind::Preferences2), 2, Some(2))], &[FileKind::Preferences2.into()], &mut rep);
+        record_synced(&fs, &l, &a(), &[(RelName::of(FileKind::Preferences2), 2, Some(2))], &[RelName::of(FileKind::EntrySwapsAlt)], &mut rep);
         fs.fail_writes_under(&blocked);
         record_synced(&fs, &l, &a(), &[], &[], &mut rep);
         record_synced(&fs, &l, &a(), &[(RelName::of(FileKind::EntrySwaps), 3, Some(3))], &[], &mut rep);
@@ -3460,12 +3512,12 @@ pub(crate) mod tests {
         let mut rep = Report::default();
         record_synced(&fs, &l, &a(), &done, &[], &mut rep);
         let dir = l.backup_dir_for(&a());
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &[groups.clone(), es.clone()], Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &[groups.clone(), es.clone()], &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Nothing)), "a reordered copy is no edit");
         assert!(matches!(edits.before(&fs, &es, &l.current_rel(&a(), &es)), Some(Before::Nothing)));
         fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited\n");
         fs.put(&hl_copy(&l, &a(), "groups_hl.json"), br#"{"6":["2|Man|Attack"]}"#);
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &[groups.clone(), es.clone()], Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &[groups.clone(), es.clone()], &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &es, &l.current_rel(&a(), &es)), Some(Before::Edits(_))));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Edits(_))));
         // A copy check reads both: the game's Highlights file changed since its line.
@@ -3517,12 +3569,12 @@ pub(crate) mod tests {
         let names = [es.clone(), groups.clone()];
         let shown = |v: Option<Vec<(RelName, Vec<u8>)>>| v.map(|v| v.into_iter().map(|(n, d)| (n.to_string(), d)).collect::<Vec<_>>());
         // Nothing edited (a.hl has no line: the app's own): no set, no wait.
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Nothing)));
         assert_eq!(shown(edits.to_back_up(&fs, &mut rep)), Some(vec![]));
         // One file edited (not the one written): the whole kind goes, and waits.
         fs.put(&hl_copy(&l, &a(), "50_50_thl.json"), br#"{"6":["0,3200,3200","0,3201,3201"]}"#);
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Edits(_))));
         assert!(matches!(edits.before(&fs, &es, &l.current_rel(&a(), &es)), Some(Before::Nothing)));
         let want: Vec<(String, Vec<u8>)> = [("Highlights/50_50_thl.json", &br#"{"6":["0,3200,3200","0,3201,3201"]}"#[..]), ("Highlights/a.hl", b"old"), ("Highlights/groups_hl.json", files[0].1)]
@@ -3533,13 +3585,13 @@ pub(crate) mod tests {
         // A damaged Highlights record: its files count as edited; synced.txt's still not.
         let rec = norm(&crate::synced::record_path(&crate::synced::SYNCED_HIGHLIGHTS, &l, &a()));
         fs.put(&rec, b"damaged");
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &es, &l.current_rel(&a(), &es)), Some(Before::Nothing)));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Edits(_))));
         assert_eq!(shown(edits.to_back_up(&fs, &mut rep)), Some(want));
         // A copy folder that can't be listed: waits, and the set fails with a line.
         fs.fail_reads_under(&norm(&l.current_copies(&a()).join("Highlights")));
-        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, Origin::CopyFrom(a()));
+        let mut edits = CopyEdits::of(&fs, &l, &a(), &dir, &names, &[], Origin::CopyFrom(a()));
         assert!(matches!(edits.before(&fs, &groups, &l.current_rel(&a(), &groups)), Some(Before::Edits(_))));
         let mut rep = Report::default();
         assert_eq!(shown(edits.to_back_up(&fs, &mut rep)), None);

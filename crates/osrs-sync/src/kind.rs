@@ -261,7 +261,9 @@ fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelNa
 
 /// The files of a folder-shaped `shape` in its folder `dir`, from that folder's listing
 /// `listed` (see [`folder_names`]). Two of them named alike but for case are an
-/// `InvalidData` error (one file on Windows), so every caller refuses such a folder.
+/// `InvalidData` error (one file on Windows), so every caller refuses such a folder. Only
+/// the names the shape carries are compared: a file it never carries (`X.JSONX`, a `.bak`)
+/// clashes with nothing, since it never travels.
 fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io::Result<Vec<RelName>> {
     let entries = match listed {
         Ok(e) => e,

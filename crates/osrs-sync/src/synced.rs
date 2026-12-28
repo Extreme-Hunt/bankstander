@@ -128,10 +128,9 @@ pub(crate) fn record_file_for(rel: &RelName) -> Option<&'static RecordFile> {
 
 /// The record file holding the lines of `kind`'s files.
 pub(crate) fn record_file_of(kind: Kind) -> &'static RecordFile {
-    if kind.single().is_some() {
-        &SYNCED
-    } else {
-        &SYNCED_HIGHLIGHTS
+    match kind {
+        Kind::File(_) => &SYNCED,
+        Kind::Highlights => &SYNCED_HIGHLIGHTS,
     }
 }
 
@@ -245,7 +244,8 @@ mod tests {
             assert!(!same_content(&groups, other, a));
         }
         // Escapes are read, and written back one way.
-        assert_eq!(sync_hash(&groups, br#"{"6":["ab"]}"#), sync_hash(&groups, br#"{"6":["ab"]}"#));
+        assert_eq!(sync_hash(&groups, br#"{"6":["\u0061b"]}"#), sync_hash(&groups, br#"{"6":["ab"]}"#));
+        assert!(same_content(&groups, br#"{"\u0036":["\u0061b"]}"#, br#"{"6":["ab"]}"#));
     }
 
     /// Every other file hashes as its bytes: the three game files (as `synced.txt` has
@@ -258,7 +258,7 @@ mod tests {
             let r = rel(name);
             assert_eq!(sync_hash(&r, reordered.0), content_hash(reordered.0), "{name}");
             assert!(!same_content(&r, reordered.0, reordered.1), "{name}");
-            assert!(same_content(&r, reordered.0, reordered.0), "{name}");
+            assert!(!same_content(&r, br#"{"6":[]}"#, br#"{"6": []}"#), "{name}: whitespace counts");
         }
         let groups = rel("Highlights/groups_hl.json");
         for odd in [
