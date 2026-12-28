@@ -405,8 +405,8 @@ pub(crate) struct Cached<'a> {
 /// A picture, decoded with `decode`: from the cache at `at.png`, or fetched with `fetch`
 /// and cached.
 ///
-/// - Only bytes that `decode` takes are cached; a cached file it doesn't take is deleted
-///   and fetched again.
+/// - Only bytes that `decode` takes are cached; a cached file it doesn't take (or panics
+///   on) is deleted and fetched again.
 /// - "The source has none" ([`IconError::NotFound`]) is remembered by an empty file at
 ///   `at.none`; until it is [`NO_ICON_RECHECK`] old (by `now`), the answer is given
 ///   without asking. Any other failure is not remembered.
@@ -419,7 +419,14 @@ pub(crate) fn load_or_fetch_at(
 ) -> Result<egui::ColorImage, IconError> {
     let Cached { png: path, none, what, source } = *at;
     if let Ok(bytes) = std::fs::read(path) {
-        match decode(&bytes) {
+        // A cached file the decoder panics on is as unusable as one it refuses: deleted
+        // and fetched afresh, so it can't fail every try.
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes)))
+            .unwrap_or_else(|p| {
+                let m = crate::background::panic_message(p.as_ref());
+                Err(format!("the decoder panicked: {}", crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED)))
+            });
+        match decoded {
             Ok(img) => return Ok(img),
             Err(e) => {
                 log::warn!("cached {what} can't be used ({e}); fetching it again");

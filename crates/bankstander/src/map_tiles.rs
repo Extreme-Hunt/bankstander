@@ -9,14 +9,19 @@
 //! for in the newest frame first; a tile no frame asked for in the last
 //! [`STALE_FRAMES`] frames is dropped before it is uploaded; "no picture there" (a 404)
 //! is remembered (`.none`) and asked again after a week; any other failure is
-//! [`TileState::Offline`], tried again after [`RETRY_AFTER`] and never remembered. At
-//! most [`MAX_TEXTURES`] textures are kept, the least recently drawn let go first. The
-//! cache is pruned to [`CACHE_CAP`] by modification time once a run, off the UI thread.
+//! [`TileState::Offline`], tried again after [`RETRY_AFTER`] and never remembered; after
+//! such a failure no tile is fetched until [`RETRY_AFTER`] has passed, then one, and a
+//! success lets the rest go (see [`Backoff`]). About [`MAX_TEXTURES`] textures are kept,
+//! the least recently drawn let go first, but never one drawn this frame or the last (a
+//! map showing more has them all). The cache is pruned to [`CACHE_CAP`] by modification
+//! time once a run, off the UI thread.
 //! Nothing starts (no thread, no request, no prune) until a tile is first asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
@@ -26,13 +31,14 @@ use crate::icons::{decode_sized, load_or_fetch_at, Cached, Done, Pool, RETRY_AFT
 
 /// Decoding threads.
 const WORKERS: usize = 2;
-/// The most map textures kept at once (24 × 256 KB).
+/// The map textures kept (24 × 256 KB), more only while more are drawn.
 const MAX_TEXTURES: usize = 24;
 /// A map picture's side, in pixels: anything else is refused from its header.
 const SIDE: u32 = 256;
 /// The map pictures cache is pruned to this many bytes, newest kept.
 pub(crate) const CACHE_CAP: u64 = 40 << 20;
-/// A cached picture drawn again is dated afresh (for the prune) once it is this old.
+/// A cached picture drawn again is dated afresh (for the prune) once it is this old; a
+/// half-written file (`.osrs-tmp`) this old is left over and pruned.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One map picture: region (`rx`, `ry`) on `floor` (0 to 3).
@@ -85,10 +91,99 @@ impl std::fmt::Debug for TileState {
 /// Decodes a map picture (the tests swap it).
 type Decode = fn(&[u8]) -> Result<egui::ColorImage, String>;
 
+/// Why a worker gave no picture.
+#[derive(Debug)]
+enum Fail {
+    /// No picture there (a 404, or remembered).
+    NotFound,
+    /// Not fetched: the network failed, or the [`Backoff`] held it back. With the
+    /// backoff's [`Backoff::recoveries`] then: one that has moved on since was offline
+    /// in a spell that is over.
+    Offline(u64),
+    /// Fetched but unusable (not a 256×256 PNG), or its job panicked; logged.
+    Bad(String),
+}
+
 /// The workers and what they send back, once started.
 struct Running {
     pool: Pool<TileKey>,
-    done: Receiver<(TileKey, Done<Result<egui::ColorImage, IconError>>)>,
+    done: Receiver<(TileKey, Done<Result<egui::ColorImage, Fail>>)>,
+}
+
+/// Shared by the workers, so that offline the app doesn't keep asking: after a fetch
+/// fails (other than a 404), no tile is fetched until [`RETRY_AFTER`] has passed since,
+/// then one at a time; one that reaches the server ends the spell.
+#[derive(Default)]
+struct Backoff {
+    spell: Mutex<Spell>,
+    /// Offline spells that have ended.
+    recoveries: AtomicU64,
+}
+
+#[derive(Default)]
+struct Spell {
+    /// The last failure of the spell going on.
+    failed_at: Option<Instant>,
+    /// A fetch is trying whether the spell is over.
+    probing: bool,
+}
+
+impl Backoff {
+    /// Whether a fetch may go out at `now`: always outside a spell; in one, a single
+    /// fetch once [`RETRY_AFTER`] has passed since its last failure.
+    fn begin(&self, now: Instant) -> bool {
+        let Ok(mut s) = self.spell.lock() else { return true };
+        match s.failed_at {
+            None => true,
+            Some(at) if !s.probing && now.saturating_duration_since(at) >= RETRY_AFTER => {
+                s.probing = true;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// A fetch [`Backoff::begin`] let out ended: it `reached` the server (a picture or a
+    /// 404) or not. True when this failure starts a spell: the one to log.
+    fn end(&self, reached: bool, now: Instant) -> bool {
+        let Ok(mut s) = self.spell.lock() else { return false };
+        s.probing = false;
+        if reached {
+            if s.failed_at.take().is_some() {
+                self.recoveries.fetch_add(1, Ordering::SeqCst);
+            }
+            false
+        } else {
+            s.failed_at.replace(now).is_none()
+        }
+    }
+
+    fn recoveries(&self) -> u64 {
+        self.recoveries.load(Ordering::SeqCst)
+    }
+
+    /// `fetch(k)` if the spell lets it go out (else offline without asking); a failure
+    /// that starts a spell is logged.
+    fn fetch(&self, k: TileKey, fetch: Fetch) -> Result<Vec<u8>, IconError> {
+        if !self.begin(Instant::now()) {
+            return Err(IconError::Failed("offline: waiting before asking again".into()));
+        }
+        let r = match std::panic::catch_unwind(|| fetch(k)) {
+            Ok(r) => r,
+            Err(p) => {
+                self.end(false, Instant::now());
+                std::panic::resume_unwind(p)
+            }
+        };
+        if let Err(IconError::Failed(e)) = &r {
+            if self.end(false, Instant::now()) {
+                log::warn!("map pictures can't be fetched (asking again in {} s): {e}", RETRY_AFTER.as_secs());
+            }
+        } else if self.end(true, Instant::now()) {
+            log::info!("map pictures can be fetched again");
+        }
+        r
+    }
 }
 
 pub struct MapTiles {
@@ -109,6 +204,10 @@ pub struct MapTiles {
     none: HashSet<TileKey>,
     /// When each tile last failed (offline): asked again after [`RETRY_AFTER`].
     offline: HashMap<TileKey, Instant>,
+    backoff: Arc<Backoff>,
+    /// The backoff's spells ended, as last seen: one more, and the offline tiles are
+    /// asked for again at once.
+    recoveries: u64,
 }
 
 impl MapTiles {
@@ -131,6 +230,8 @@ impl MapTiles {
             pending: HashMap::new(),
             none: HashSet::new(),
             offline: HashMap::new(),
+            backoff: Arc::default(),
+            recoveries: 0,
         }
     }
 
@@ -189,8 +290,21 @@ impl MapTiles {
                 }
             });
             let (tx, done) = channel();
-            let (dir, fetch, decode) = (self.dir.clone(), self.fetch, self.decode);
-            let pool = Pool::start(self.workers, tx, move |key, _| load_tile(&dir, key, fetch, decode, SystemTime::now()));
+            let (dir, fetch, decode, backoff) = (self.dir.clone(), self.fetch, self.decode, Arc::clone(&self.backoff));
+            let pool = Pool::start(self.workers, tx, move |key, _| {
+                let epoch = backoff.recoveries();
+                let mut offline = false;
+                let fetched = |k| {
+                    let r = backoff.fetch(k, fetch);
+                    offline = matches!(r, Err(IconError::Failed(_)));
+                    r
+                };
+                load_tile(&dir, key, fetched, decode, SystemTime::now()).map_err(|e| match e {
+                    IconError::NotFound => Fail::NotFound,
+                    IconError::Failed(_) if offline => Fail::Offline(epoch),
+                    IconError::Failed(e) => Fail::Bad(e),
+                })
+            });
             Running { pool, done }
         })
     }
@@ -202,12 +316,18 @@ impl MapTiles {
             self.frame = frame;
             running.pool.now(frame);
         }
+        let recoveries = self.backoff.recoveries();
+        if recoveries != self.recoveries {
+            // Back online: the tiles that failed are asked for again at once.
+            self.recoveries = recoveries;
+            self.offline.clear();
+        }
         while let Ok((key, done)) = running.done.try_recv() {
             let wanted = self.pending.remove(&key).unwrap_or(0);
             let result = match done {
                 Done::Ran(r) => r,
                 Done::Dropped => continue,
-                Done::Panicked(e) => Err(IconError::Failed(e)),
+                Done::Panicked(e) => Err(Fail::Bad(e)),
             };
             match result {
                 // No frame asked for it lately (the map moved on): not uploaded.
@@ -215,21 +335,36 @@ impl MapTiles {
                 Ok(img) => {
                     self.offline.remove(&key);
                     let name = format!("map-{}-{}-{}", key.floor, key.rx, key.ry);
-                    self.textures.insert(key, (ctx.load_texture(name, img, egui::TextureOptions::LINEAR), wanted));
-                    while self.textures.len() > MAX_TEXTURES {
-                        let Some(oldest) = self.textures.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| *k) else { break };
-                        self.textures.remove(&oldest);
-                    }
+                    self.textures.insert(key, (ctx.load_texture(name, img, egui::TextureOptions::LINEAR), frame));
                 }
-                Err(IconError::NotFound) => {
+                Err(Fail::NotFound) => {
                     self.offline.remove(&key);
                     self.none.insert(key);
                 }
-                Err(IconError::Failed(e)) => {
+                // Offline in a spell that ended meanwhile: asked for again at the next get.
+                Err(Fail::Offline(epoch)) if epoch != recoveries => {}
+                Err(Fail::Offline(_)) => {
+                    self.offline.insert(key, Instant::now());
+                }
+                Err(Fail::Bad(e)) => {
                     log::warn!("map picture {}: {e}", file_stem(key));
                     self.offline.insert(key, Instant::now());
                 }
             }
+        }
+        self.evict();
+    }
+
+    /// Lets go of the least recently drawn textures over [`MAX_TEXTURES`], but never one
+    /// drawn this frame or the last (a frame asks for its tiles one by one, so those not
+    /// asked yet this frame were drawn the last): a map showing more keeps them all, and
+    /// the count comes back down once it shows fewer.
+    fn evict(&mut self) {
+        let frame = self.frame;
+        while self.textures.len() > MAX_TEXTURES {
+            let oldest = self.textures.iter().filter(|(_, (_, used))| used.saturating_add(1) < frame).min_by_key(|(_, (_, used))| *used).map(|(k, _)| *k);
+            let Some(oldest) = oldest else { break };
+            self.textures.remove(&oldest);
         }
     }
 }
@@ -258,7 +393,13 @@ fn none_path(cache_dir: &Path, k: TileKey) -> PathBuf {
 /// cached (see `icons::load_or_fetch_at`: only a picture `decode` takes is cached; a 404
 /// is remembered for a week; any other failure is not remembered). A cached picture used
 /// again is dated afresh once a day old, so the prune keeps what is looked at.
-fn load_tile(cache_dir: &Path, k: TileKey, fetch: Fetch, decode: Decode, now: SystemTime) -> Result<egui::ColorImage, IconError> {
+fn load_tile(
+    cache_dir: &Path,
+    k: TileKey,
+    fetch: impl FnOnce(TileKey) -> Result<Vec<u8>, IconError>,
+    decode: Decode,
+    now: SystemTime,
+) -> Result<egui::ColorImage, IconError> {
     let png = tile_path(cache_dir, k);
     let what = format!("map picture {}", file_stem(k));
     let at = Cached { png: &png, none: &none_path(cache_dir, k), what: &what, source: "GitHub" };
@@ -285,7 +426,8 @@ fn decode_tile(png: &[u8]) -> Result<egui::ColorImage, String> {
 }
 
 /// Deletes the oldest cached map pictures (and no-picture marks), by modification time,
-/// until those left take at most `cap` bytes. Other files in the folder are left alone.
+/// until those left take at most `cap` bytes, and half-written files (`.osrs-tmp`) older
+/// than a day. Other files in the folder are left alone.
 pub(crate) fn prune(cache_dir: &Path, cap: u64) -> std::io::Result<()> {
     let dir = tiles_dir(cache_dir);
     let entries = match std::fs::read_dir(&dir) {
@@ -293,14 +435,24 @@ pub(crate) fn prune(cache_dir: &Path, cap: u64) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let now = SystemTime::now();
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        let ours = name.to_str().is_some_and(|n| n.ends_with(".png") || n.ends_with(".none"));
+        let Some(name) = name.to_str() else { continue };
         let Ok(meta) = entry.metadata() else { continue };
-        if ours && meta.is_file() {
-            files.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), entry.path()));
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if name.ends_with(".png") || name.ends_with(".none") {
+            files.push((modified, meta.len(), entry.path()));
+        } else if name.ends_with(osrs_sync::TMP_SUFFIX) && now.duration_since(modified).is_ok_and(|age| age > TOUCH_AFTER) {
+            // Left over by a write that never finished (one going on is younger).
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                log::warn!("pruning {}: {e}", entry.path().display());
+            }
         }
     }
     // Newest first; ties by name, so the same files are kept every time.
@@ -461,12 +613,13 @@ mod tests {
         assert!(!none_path(&dir, k).exists() && !tile_path(&dir, k).exists(), "never remembered as no picture");
         // Tried again after a while; still offline while it is, never "loading".
         tiles.offline.insert(k, Instant::now() - RETRY_AFTER);
+        tiles.backoff.spell.lock().unwrap().failed_at = Some(Instant::now() - RETRY_AFTER);
         assert!(matches!(tiles.get(&ctx, k), TileState::Offline));
         assert!(tiles.busy(), "asked again");
         settle(&mut tiles, &ctx);
         assert!(matches!(tiles.get(&ctx, k), TileState::Offline));
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
-        // Back online, cached meanwhile: ready.
+        // Cached meanwhile: ready, read from the cache though the backoff holds fetches.
         osrs_sync::write_atomic(&tile_path(&dir, k), &png_of(SIDE, SIDE)).unwrap();
         tiles.offline.insert(k, Instant::now() - RETRY_AFTER);
         tiles.get(&ctx, k);
@@ -498,6 +651,150 @@ mod tests {
         assert!(tiles.textures.contains_key(&keys[0]) && tiles.textures.contains_key(&keys[MAX_TEXTURES]));
         // Asked for again, it loads again (from the cache).
         assert!(matches!(tiles.get(&ctx, keys[1]), TileState::Loading));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A map showing more tiles than the cap gets them all, each decoded once (never let
+    /// go while drawn, so never loaded again); once it shows a few, the count comes back
+    /// under the cap.
+    #[test]
+    fn more_tiles_drawn_than_the_cap_all_ready_decoded_once() {
+        static DECODES: AtomicUsize = AtomicUsize::new(0);
+        fn counted(png: &[u8]) -> Result<egui::ColorImage, String> {
+            DECODES.fetch_add(1, Ordering::SeqCst);
+            decode_tile(png)
+        }
+        for n in [MAX_TEXTURES + 1, 40] {
+            DECODES.store(0, Ordering::SeqCst);
+            let dir = tmp_dir(&format!("soft-cap-{n}"));
+            let mut tiles = MapTiles::with(&dir, tile, WORKERS, counted);
+            let ctx = egui::Context::default();
+            let keys: Vec<TileKey> = (0..n as u8).map(|i| key(0, i, 60)).collect();
+            let mut rounds = 0;
+            loop {
+                // One frame of the map: every tile asked for, the results collected.
+                let all = keys.iter().filter(|&&k| ready(&tiles.get(&ctx, k))).count() == n;
+                if all {
+                    break;
+                }
+                settle(&mut tiles, &ctx);
+                next_frame(&ctx);
+                rounds += 1;
+                assert!(rounds < 20, "{n} tiles never all ready");
+            }
+            for _ in 0..3 {
+                next_frame(&ctx);
+                assert!(keys.iter().all(|&k| ready(&tiles.get(&ctx, k))), "{n}: all stay ready while drawn");
+            }
+            assert_eq!(DECODES.load(Ordering::SeqCst), n, "{n}: each decoded once");
+            assert_eq!(tiles.textures.len(), n);
+            // Now only a few are drawn.
+            for _ in 0..3 {
+                next_frame(&ctx);
+                for &k in &keys[..3] {
+                    assert!(ready(&tiles.get(&ctx, k)));
+                }
+            }
+            assert!(tiles.textures.len() <= MAX_TEXTURES, "{n}: back under the cap, {}", tiles.textures.len());
+            assert!(keys[..3].iter().all(|k| tiles.textures.contains_key(k)), "those drawn are kept");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Offline, the workers don't keep asking: after a failure no tile is fetched for
+    /// 30 s, then one; when it gets through, the rest are asked for at once. Only the
+    /// first failure of each offline spell is logged.
+    #[test]
+    fn offline_backoff_asks_one_tile_then_resumes() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        const MARK: &str = "backoff-test-down";
+        fn flaky(_: TileKey) -> Result<Vec<u8>, IconError> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            if ONLINE.load(Ordering::SeqCst) {
+                Ok(png_of(SIDE, SIDE))
+            } else {
+                Err(IconError::Failed(MARK.into()))
+            }
+        }
+        crate::test_log::init();
+        let logged = || crate::test_log::lines().iter().filter(|l| l.contains(MARK)).count();
+        let dir = tmp_dir("backoff");
+        let mut tiles = MapTiles::with(&dir, flaky, 1, decode_tile);
+        let ctx = egui::Context::default();
+        let keys: Vec<TileKey> = (0..5).map(|i| key(0, 70 + i, 50)).collect();
+        let ask_all = |tiles: &mut MapTiles| {
+            for &k in &keys {
+                tiles.get(&ctx, k);
+            }
+            settle(tiles, &ctx);
+        };
+        // 30 s on, for the spell and for each tile.
+        let later = |tiles: &mut MapTiles| {
+            tiles.backoff.spell.lock().unwrap().failed_at = Some(Instant::now() - RETRY_AFTER);
+            for at in tiles.offline.values_mut() {
+                *at = Instant::now() - RETRY_AFTER;
+            }
+        };
+        ask_all(&mut tiles);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "one failure, the others held back");
+        assert!(keys.iter().all(|&k| matches!(tiles.get(&ctx, k), TileState::Offline)));
+        assert_eq!(logged(), 1);
+        later(&mut tiles);
+        ask_all(&mut tiles);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2, "30 s on, one tile is tried");
+        assert!(keys.iter().all(|&k| matches!(tiles.get(&ctx, k), TileState::Offline)));
+        assert_eq!(logged(), 1, "the same spell is logged once");
+        // Back online: the one tried gets through, then the rest.
+        ONLINE.store(true, Ordering::SeqCst);
+        later(&mut tiles);
+        ask_all(&mut tiles);
+        ask_all(&mut tiles);
+        assert!(keys.iter().all(|&k| ready(&tiles.get(&ctx, k))), "all fetched once back online");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2 + keys.len());
+        // A new spell is logged again.
+        ONLINE.store(false, Ordering::SeqCst);
+        ask_all(&mut tiles);
+        tiles.get(&ctx, key(0, 90, 50));
+        settle(&mut tiles, &ctx);
+        assert_eq!(logged(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backoff_spells() {
+        let b = Backoff::default();
+        let t = Instant::now();
+        assert!(b.begin(t));
+        assert!(b.end(false, t), "the first failure starts a spell");
+        assert!(!b.begin(t + Duration::from_secs(29)), "held back");
+        assert!(b.begin(t + RETRY_AFTER), "one tried");
+        assert!(!b.begin(t + RETRY_AFTER), "only one at a time");
+        assert!(!b.end(false, t + RETRY_AFTER), "the same spell");
+        assert!(!b.begin(t + RETRY_AFTER + Duration::from_secs(1)), "held back again");
+        assert!(b.begin(t + 2 * RETRY_AFTER));
+        assert!(!b.end(true, t + 2 * RETRY_AFTER));
+        assert_eq!(b.recoveries(), 1);
+        assert!(b.begin(t + 2 * RETRY_AFTER) && b.begin(t + 2 * RETRY_AFTER), "free again");
+    }
+
+    /// A cached file the decoder panics on is deleted and fetched afresh.
+    #[test]
+    fn cached_file_that_panics_the_decoder_is_fetched_afresh() {
+        fn fragile(png: &[u8]) -> Result<egui::ColorImage, String> {
+            if png.ends_with(b"POISON") {
+                panic!("decoder fell over");
+            }
+            decode_tile(png)
+        }
+        let dir = tmp_dir("poison");
+        let k = key(0, 50, 50);
+        let mut bad = png_of(SIDE, SIDE);
+        bad.extend_from_slice(b"POISON");
+        osrs_sync::write_atomic(&tile_path(&dir, k), &bad).unwrap();
+        let img = load_tile(&dir, k, tile, fragile, SystemTime::now()).unwrap();
+        assert_eq!(img.resolution(), [256, 256]);
+        assert_eq!(std::fs::read(tile_path(&dir, k)).unwrap(), png_of(SIDE, SIDE), "replaced");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -599,9 +896,11 @@ mod tests {
         file("0_53_50.png", 400, 20); // over the cap
         file("0_54_50.png", 100, 30); // fits, but older than one that didn't
         file("notes.txt", 5000, 40); // not ours
+        file("0_55_50.png.osrs-tmp", 10, 0); // a write going on
+        file("0_56_50.png.osrs-tmp", 10, 25 * 3600); // left over
         prune(&dir, 1000).unwrap();
         let left: HashSet<String> = std::fs::read_dir(&tiles).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        let want: HashSet<String> = ["0_50_50.png", "0_51_50.png", "0_52_50.none", "0_54_50.png", "notes.txt"].iter().map(|s| s.to_string()).collect();
+        let want: HashSet<String> = ["0_50_50.png", "0_51_50.png", "0_52_50.none", "0_54_50.png", "notes.txt", "0_55_50.png.osrs-tmp"].iter().map(|s| s.to_string()).collect();
         assert_eq!(left, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
