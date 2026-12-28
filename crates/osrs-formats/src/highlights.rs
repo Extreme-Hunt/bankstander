@@ -372,11 +372,8 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
             None => (close..close, format!(r#""6":{}"#, json_text(&added))),
         },
     };
-    let mut out = data[..bom].to_vec();
-    out.extend_from_slice(text[..at.start].as_bytes());
-    out.extend_from_slice(new.as_bytes());
-    out.extend_from_slice(text[at.end..].as_bytes());
-    Ok(Some(out))
+    let body = &data[bom..];
+    Ok(Some([&data[..bom], &body[..at.start], new.as_bytes(), &body[at.end..]].concat()))
 }
 
 /// Lines as a compact JSON list.
@@ -475,9 +472,11 @@ fn skip_value(b: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// The top-level object's members, each its key and its value's span, and where its
-/// closing brace is.
-fn members(text: &str) -> Option<(Vec<(String, Range<usize>)>, usize)> {
+/// An object's members, each its key and its value's span.
+type Members = Vec<(String, Range<usize>)>;
+
+/// The top-level object's members and where its closing brace is.
+fn members(text: &str) -> Option<(Members, usize)> {
     let b = text.as_bytes();
     let mut i = skip_space(b, 0);
     (b.get(i) == Some(&b'{')).then_some(())?;
