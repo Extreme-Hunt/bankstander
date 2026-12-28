@@ -149,3 +149,8 @@ same three ticks; written kinds found by name.
   one command) before a Folder kind ships.
 - `stat_sets` adds one listing per folder set: batch it (or use 2.3's `list_set_tree`).
 - Refuse a set holding two names equal ignoring case (they become one file on Windows).
+- Two record files (from the Task 2.2 review): `CopyEdits::of`, `target_conflicts` and
+  `record_synced` read and write only `SYNCED` today. With `SYNCED_HIGHLIGHTS` they must merge
+  both records (keys are already `RelName`), or an edited Highlights copy is taken as the app's
+  own and overwritten unbacked; `record_synced` splits by record file, one failing must not skip
+  the other, an empty part creates no file. Add a test where kind order and name order disagree.
