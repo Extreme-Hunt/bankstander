@@ -2553,14 +2553,16 @@ mod tests {
         assert!(!sh(&is_dir_script(&p(&root))).0);
         // The namespace probe runs and says one or the other.
         assert_ne!(ns_probe_result(sh(NS_PROBE).1.as_bytes()), Probe::NoAnswer);
-        // The app-data scripts (chown, chcon) at least parse: no syntax error said. Not by
-        // `set -n`'s exit status: mksh (Android's sh) ends `set -n; { …; } && exit 1` with 1
-        // though nothing ran (seen on the phone), where dash and bash end it with 0.
+        // The app-data scripts (chown, chcon) at least parse: each as the body of a function
+        // defined and never called, which every shell parses without running. Not `set -n`:
+        // mksh (Android's sh) still makes a redirection's file under it, and ends
+        // `set -n; { …; } && exit 1` with 1 (both seen on the phone and in CI).
+        let parses = |s: &str| sh(&format!("__osrs_parse() {{\n{s}\n}}"));
         for s in [write_script(&p(&staged), Path::new(GAME_FILE)), perms_script(Path::new(GAME_FILE))] {
-            let (ok, _, err) = sh(&format!("set -n; {s}"));
-            assert!(ok || err.trim().is_empty(), "{err}: {s}");
+            let (ok, _, err) = parses(&s);
+            assert!(ok && err.trim().is_empty(), "{err}: {s}");
         }
-        assert!(!sh("set -n; { true; ").2.trim().is_empty(), "a syntax error is said");
+        assert!(!parses("{ true; ").0, "a syntax error fails");
     }
 
     /// The flush probe in a real `sh`: a per-file flush that also "works" on a path that
