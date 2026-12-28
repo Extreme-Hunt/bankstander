@@ -2,7 +2,7 @@
 //! flipped byte and seeded random edits of the real-shaped fixtures are refused or read,
 //! never a panic. `OSRS_MUTATIONS=<n>` runs a longer sweep (see osrs-mutate).
 
-use osrs_formats::{read_tags, Prefs, SwapFile};
+use osrs_formats::{options_line, read_tags, region_of, Highlights, Prefs, SwapFile};
 use osrs_mutate::assert_no_panic;
 
 const SWAPS: &[u8] = include_bytes!("fixtures/swaps_u0.dat");
@@ -46,5 +46,20 @@ fn no_panic_preferences2() {
             let _ = p.to_bytes();
             let _ = Prefs::merge(&p, &p, &p);
         }
+    });
+}
+
+/// Highlights files, synthesised: both shapes the model reads, under their own names.
+#[test]
+fn no_panic_highlights() {
+    let groups: &[u8] = br#"{"6":["2|Banker|Talk-to||Bank|Collect||||||","2|Goblin (level-2)||Attack||||||||"],"0":[1,null,{}]}"#;
+    let tiles: &[u8] = br#"{"6":["1,3,5","0,63,63"]}"#;
+    assert_no_panic("highlights", &[groups, tiles], |b| {
+        let h = Highlights::from_files([("groups_hl.json", b), ("50_50_thl.json", b), ("other.json", b)]);
+        for t in &h.tags {
+            let _ = options_line(&t.options);
+        }
+        // A file name is input too.
+        let _ = region_of(&String::from_utf8_lossy(b));
     });
 }
