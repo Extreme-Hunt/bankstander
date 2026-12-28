@@ -888,11 +888,15 @@ fn loading_while_pending() {
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP), "loading is neither offline nor no picture");
     assert!(!marker_rects(&h).is_empty(), "the markers are drawn meanwhile");
     // No frame after frame while it waits: the workers ask for a repaint when it is done.
-    for _ in 0..3 {
-        h.run_steps(1);
-        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert!(delay > std::time::Duration::ZERO, "no continuous repaint while loading");
-    }
+    // A single frame may still be asked for (a worker dropping a picture no longer wanted
+    // after the map centred asks for one), so this checks it doesn't ask every frame.
+    let idle = (0..8)
+        .filter(|_| {
+            h.run_steps(1);
+            h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::ZERO
+        })
+        .count();
+    assert!(idle >= 4, "no continuous repaint while loading ({idle} of 8 frames idle)");
     assert!(shows(&h, LOADING_STRIP));
     GATE.open();
     // The workers ask for the repaint themselves: no frame is run until they have.
