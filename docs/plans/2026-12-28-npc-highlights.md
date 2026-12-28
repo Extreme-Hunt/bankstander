@@ -162,3 +162,9 @@ same three ticks; written kinds found by name.
 - On the phone a named subfolder root can't read lists as empty (`list_set_tree` matches names
   by pattern), so its set records the kind as complete and empty: refuse to restore a kind from
   such a set, or add a readability check to the script, before a Folder kind ships.
+- Whole folder kinds in every backup caller (from the Task 2.3 re-review): `back_up` records a
+  folder kind as complete, so each caller must pass all of its files. `take_snapshot` does;
+  `CopyEdits::ready` (ops.rs) passes only the edited copies and must pass the whole Highlights
+  set when any of its files is edited, or an exact restore from that set removes the others.
+  Also correct the `list_set_tree` doc (fs.rs): a set with nothing else readable isn't listed,
+  and a prune still removes the set's other files (only the unreadable folder stays).
