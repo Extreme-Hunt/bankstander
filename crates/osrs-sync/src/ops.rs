@@ -3993,6 +3993,12 @@ pub(crate) mod tests {
         Some(norm(Path::new(&rest.trim_matches('"').replace("\\\\", "/"))))
     }
 
+    /// The paths of a batch logged by `Counting` (`write_many ["a", "b"]`), as `logged`.
+    fn logged_many(x: &str, what: &str) -> Vec<String> {
+        let Some(rest) = x.strip_prefix(what).and_then(|r| r.strip_prefix(" [")).and_then(|r| r.strip_suffix(']')) else { return Vec::new() };
+        rest.split("\", \"").map(|p| norm(Path::new(&p.trim_matches('"').replace("\\\\", "/")))).collect()
+    }
+
     /// `a`'s game Highlights file `name`.
     fn game_hl_path(l: &Layout, acct: &AccountId, name: &str) -> String {
         norm(&hl(name).path_in(&acct.base(l).unwrap()))
@@ -4053,7 +4059,7 @@ pub(crate) mod tests {
         let log = counted.log();
         let game_write = log.iter().position(|x| logged(x, "write").as_deref() == Some(game_hl_path(&l, &a(), "groups_hl.json").as_str())).unwrap_or_else(|| panic!("{log:#?}"));
         let backup_dir = norm(&l.backup_dir_for(&a()));
-        let last_backup = log.iter().rposition(|x| logged(x, "write").is_some_and(|p| p.starts_with(&backup_dir))).expect("a backup written");
+        let last_backup = log.iter().rposition(|x| logged_many(x, "write_many").iter().any(|p| p.starts_with(&backup_dir))).expect("a backup written");
         assert!(last_backup < game_write, "every backup before the write: {log:#?}");
         let set = &crate::backup::list_backups(fs, &l, &a())[0];
         let names: Vec<String> = set.files.iter().map(|f| f.name.to_string()).collect();
@@ -4122,7 +4128,7 @@ pub(crate) mod tests {
         let made = log.iter().position(|x| x.starts_with("create_game_dir") && x.contains("Highlights")).unwrap_or_else(|| panic!("made with create_game_dir: {log:#?}"));
         assert!(!log.iter().any(|x| logged(x, "create_dir_all").as_deref() == Some(dir.as_str())), "never create_dir_all in the game: {log:#?}");
         let backup_dir = norm(&l.backup_dir_for(&a()));
-        let snap = log.iter().position(|x| logged(x, "write").is_some_and(|p| p.starts_with(&backup_dir))).expect("the snapshot");
+        let snap = log.iter().position(|x| logged_many(x, "write_many").iter().any(|p| p.starts_with(&backup_dir))).expect("the snapshot");
         assert!(snap < made, "after the snapshot: {log:#?}");
         assert_eq!(fs.get(&hl_copy(&l, &a(), "45_51_thl.json")).unwrap(), region, "its copy too");
         // With `Highlights/` there, a new region file needs no folder made.
@@ -6302,10 +6308,12 @@ pub(crate) mod tests {
             assert_eq!(extra(&five), extra(&none) + 1, "a command per target for Highlights");
             // Pinned (before the review fixes, five files: 93, 138, 64, 28, 63, 2; none: 53,
             // 76, 32, 20, 39, 2; before a restore read its game files in one batch, 55 and
-            // 36). Of those with five files, writes: 25, 42, 16, 8, 22, 0.
+            // 36; before a backup set's files were written in one batch, five: 70, 104,
+            // 43, 26, 52, 2; none: 49, 71, 30, 18, 34, 2). Of those with five files, writes
+            // (not a set's): 17, 26, 8, 8, 14, 0.
             let totals = |c: &[(&str, usize, usize)]| c.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
-            assert_eq!(totals(&five), [70, 104, 43, 26, 52, 2], "{five:?}");
-            assert_eq!(totals(&none), [49, 71, 30, 18, 34, 2], "{none:?}");
+            assert_eq!(totals(&five), [63, 90, 36, 26, 45, 2], "{five:?}");
+            assert_eq!(totals(&none), [47, 67, 28, 18, 32, 2], "{none:?}");
         }
     }
 }

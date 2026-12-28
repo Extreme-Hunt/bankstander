@@ -373,7 +373,14 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
     let Some(data) = data else {
         let mut seen = BTreeSet::new();
         let lines: Vec<&str> = add.iter().copied().filter(|l| seen.insert(identity(file, region, l))).collect();
-        return Ok((!lines.is_empty()).then(|| format!(r#"{{"6":{}}}"#, json_text(&lines)).into_bytes()));
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        let out = format!(r#"{{"6":{}}}"#, json_text(&lines)).into_bytes();
+        if out.len() > MAX_FILE {
+            return Err(refused(KeptWhy::TooLarge));
+        }
+        return Ok(Some(out));
     };
     editable(file, data)?;
     let bom = if data.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
@@ -924,6 +931,12 @@ mod tests {
         assert_eq!(got, Err(EditRefused::NotEditable { file: "50_50_thl.json".into(), why: KeptWhy::TooLarge }));
         // Shrinking it is fine.
         assert!(apply(&[("50_50_thl.json", &data)], &[], &[edit("50_50_thl.json", line)]).is_ok());
+        // A file made anew past 1 MiB is refused too.
+        let lines: Vec<String> = (0..2000).map(|n| format!("2|Zz {n} {}|Talk-to|||||||||", "x".repeat(600))).collect();
+        let adds: Vec<LineEdit> = lines.iter().map(|l| edit(GROUPS, l)).collect();
+        let got = apply_edits(std::iter::empty(), &adds, &[]).map(|f| f.values().map(Vec::len).collect::<Vec<_>>());
+        assert_eq!(got, Err(EditRefused::NotEditable { file: GROUPS.into(), why: KeptWhy::TooLarge }));
+        assert!(apply_edits(std::iter::empty(), &adds[..10], &[]).is_ok(), "a small one is made");
     }
 
     #[test]

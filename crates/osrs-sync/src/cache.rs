@@ -278,6 +278,19 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    /// One batch, each file noted as a write notes it.
+    fn write_many(&self, files: &[(PathBuf, &[u8])]) -> Vec<io::Result<()>> {
+        let r = self.inner.write_many(files);
+        let mut m = self.memo();
+        for ((p, d), r) in files.iter().zip(&r) {
+            match r {
+                Ok(()) => m.wrote(p, d),
+                Err(_) => m.forget(p),
+            }
+        }
+        r
+    }
+
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
         {
             let m = self.memo();

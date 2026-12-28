@@ -424,7 +424,7 @@ const MAX_ROUNDS: u32 = 1000;
 /// folder: named for `now` in the first round whose name (and temporary name) nothing in
 /// `dir` has, never over anything. The set claims its hidden temporary folder
 /// ([`Fs::create_dir`], which fails when anything is there: another writer's is never
-/// shared, and the next round is tried), writes its files into it, then renames it to
+/// shared, and the next round is tried), writes its files into it (one batch), then renames it to
 /// the set's name in one step ([`Fs::rename_dir`], which also records `origin`), so a
 /// set is whole or not there. A name in a subfolder (a folder-shaped kind's file) has
 /// that subfolder made in the temporary folder first ([`Fs::create_dir`]), and so is
@@ -471,17 +471,11 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
         }
     };
     let folder = dir.join(&name);
-    let mut written: Vec<PathBuf> = Vec::new();
+    // Its files in one batch (on the phone one root command per chunk of many).
+    let batch: Vec<(PathBuf, &[u8])> = files.iter().map(|(rel, data)| (rel.path_in(&temp), *data)).collect();
+    let mut written: Vec<PathBuf> = batch.iter().map(|(p, _)| p.clone()).collect();
     let mut made: Vec<PathBuf> = subs.iter().map(|s| temp.join(s)).collect();
-    let mut result = Ok(());
-    for (rel, data) in files {
-        let p = rel.path_in(&temp);
-        written.push(p.clone());
-        result = fs.write(&p, data);
-        if result.is_err() {
-            break;
-        }
-    }
+    let mut result = fs.write_many(&batch).into_iter().find(Result::is_err).unwrap_or(Ok(()));
     let token = origin.token();
     if result.is_ok() {
         result = fs.rename_dir(&temp, &folder, Some(&token));
@@ -917,7 +911,7 @@ mod tests {
         snap(&fs, now());
         assert_eq!(fs.of("rename_dir"), 1, "{:?}", fs.calls());
         assert_eq!(fs.of("list_set_tree"), 1, "{:?}", fs.calls());
-        assert_eq!(fs.of("write"), 3, "{:?}", fs.calls());
+        assert_eq!((fs.of("write_many"), fs.of("write")), (1, 0), "its three files in one batch: {:?}", fs.calls());
         assert_eq!(fs.inner.list_dir("/bk".as_ref()).unwrap(), ["2026-12-02_19-54-32Z"]);
         assert_eq!(fs.inner.get(&format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}")).unwrap(), b"", "marked complete");
         assert_eq!(list_backups_in(&fs, "/bk".as_ref())[0].files.len(), 3, "the mark is no file of the set");

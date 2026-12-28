@@ -32,6 +32,12 @@ pub struct Entry {
 pub trait Fs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>>;
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()>;
+    /// [`Fs::write`] of each of `files` (a path and its bytes), in order, each put in place
+    /// whole as a write puts one: on the phone one root command per chunk of many (a
+    /// backup set's files, written into its temporary folder). Each answered alone.
+    fn write_many(&self, files: &[(std::path::PathBuf, &[u8])]) -> Vec<io::Result<()>> {
+        files.iter().map(|(p, d)| self.write(p, d)).collect()
+    }
     /// `None` means the file is missing; a check that fails for any other reason is an
     /// error, never `None`.
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>>;
@@ -237,6 +243,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
         (**self).write(p, data)
+    }
+    fn write_many(&self, files: &[(std::path::PathBuf, &[u8])]) -> Vec<io::Result<()>> {
+        (**self).write_many(files)
     }
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
         (**self).info(p)
@@ -1230,6 +1239,14 @@ pub mod counting {
         fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
             self.count_at("write", &p);
             self.inner.write(p, data)
+        }
+        /// One call (one root command on the phone), however many files; none for none.
+        fn write_many(&self, files: &[(std::path::PathBuf, &[u8])]) -> Vec<io::Result<()>> {
+            if !files.is_empty() {
+                let paths: Vec<&std::path::PathBuf> = files.iter().map(|(p, _)| p).collect();
+                self.count_at("write_many", &paths);
+            }
+            self.inner.write_many(files)
         }
         fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
             self.count_at("info", &p);

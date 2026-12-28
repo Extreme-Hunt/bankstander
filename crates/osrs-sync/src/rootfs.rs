@@ -624,7 +624,28 @@ fn parse_list_entries_many(dirs: &[PathBuf], token: &str, success: bool, stdout:
 /// it said went; a refusal (a link: the symlink error), a failure, or no answer is an
 /// error. `success`: the command itself ran (not refused by `su`).
 fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<()>> {
-    let failed = || su_failure("su rm failed", stdout, stderr);
+    parse_each_done(paths, success, stdout, stderr, "su rm failed")
+}
+
+/// Writes each of `paths` as [`write_script_with`] writes one (with `flush`), the bytes
+/// of each from its file in `staged` (the app's own scratch file), in chunks as
+/// [`chunk_scripts`] cuts them: each file's write in a subshell of its own (its `exit`
+/// ends only it), its stderr taken as its answer's words and its stdout (a flush probed,
+/// a folder not flushed) passed on, then `<i> O` or `<i> E <words>` (see
+/// [`parse_each_done`]). A file whose path is not in `staged` is not written.
+fn write_many_scripts(paths: &[PathBuf], staged: &std::collections::HashMap<PathBuf, PathBuf>, flush: Option<Flush>) -> Vec<(usize, String)> {
+    chunk_scripts(paths, "set -f; exec 3>&1; ", |i, p| match staged.get(p) {
+        Some(from) => format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_with(from, p, flush)),
+        None => format!("echo '{i} E not staged'; "),
+    })
+}
+
+/// What a script of pieces each saying `<i> O` (done) or `<i> E <words>` printed, for
+/// each of its `paths` in order: `Ok` only for a path it said was done; a failure or no
+/// answer is an error (`what`, with its words). `success`: the command itself ran (not
+/// refused by `su`). Other lines are passed over.
+fn parse_each_done(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str, what_failed: &str) -> Vec<std::io::Result<()>> {
+    let failed = || su_failure(what_failed, stdout, stderr);
     if !success {
         return paths.iter().map(|_| Err(failed())).collect();
     }
@@ -635,11 +656,11 @@ fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &
         let (Some(Ok(i)), Some(what)) = (it.next().map(str::parse::<usize>), it.next()) else { continue };
         match what {
             "O" => said.insert(i, Ok(())),
-            "E" => said.insert(i, Err(su_failure("su rm failed", b"", it.next().unwrap_or_default()))),
+            "E" => said.insert(i, Err(su_failure(what_failed, b"", it.next().unwrap_or_default()))),
             _ => None,
         };
     }
-    (0..paths.len()).map(|i| said.remove(&i).unwrap_or_else(|| Err(std::io::Error::other("su rm: no answer")))).collect()
+    (0..paths.len()).map(|i| said.remove(&i).unwrap_or_else(|| Err(std::io::Error::other(format!("{what_failed}: no answer"))))).collect()
 }
 
 /// Whether the game runs: `pidof` exits 0 if so, 1 if not (see [`interpret_pidof`]).
@@ -1711,6 +1732,68 @@ impl Fs for RootFs {
         result
     }
 
+    /// One root command per chunk of them (see `write_many_scripts`), each file put in
+    /// place as `write` puts one; the bytes staged first, all of them. A path `write`
+    /// would refuse, or one given twice, fails alone.
+    fn write_many(&self, files: &[(PathBuf, &[u8])]) -> Vec<std::io::Result<()>> {
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let twice = |i: usize| files[..i].iter().any(|(p, _)| *p == files[i].0);
+        let mut staged: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+        let staging = std::fs::create_dir_all(&self.tmp_dir).and_then(|_| {
+            for (i, (p, d)) in files.iter().enumerate() {
+                if shell_path(p).is_err() || twice(i) {
+                    continue;
+                }
+                let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let tmp = self.tmp_dir.join(format!("osrs-{}-{n}.tmp", std::process::id()));
+                staged.insert(p.clone(), tmp.clone());
+                std::fs::write(&tmp, d)?;
+            }
+            Ok(())
+        });
+        let result = match staging {
+            Err(e) => files.iter().map(|_| Err(std::io::Error::new(e.kind(), format!("could not stage the files to write: {e}")))).collect(),
+            Ok(()) => {
+                let flush = self.shell().state.flush();
+                let found = std::cell::Cell::new(None);
+                let unsynced = std::cell::Cell::new(false);
+                let paths: Vec<PathBuf> = files.iter().enumerate().filter(|(i, _)| !twice(*i)).map(|(_, (p, _))| p.clone()).collect();
+                let got = self.batch(
+                    &paths,
+                    |ask| write_many_scripts(ask, &staged, flush),
+                    |chunk, out| {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        unsynced.set(unsynced.get() || text.lines().any(|l| l.trim() == DIR_UNSYNCED));
+                        if found.get().is_none() && text.lines().any(|l| l.trim().starts_with("OSRS_FSYNC=")) {
+                            found.set(Some(parse_flush(&out.stdout)));
+                        }
+                        parse_each_done(chunk, out.success(), &out.stdout, &out.stderr_text(), "su write failed")
+                    },
+                    "su write failed",
+                );
+                if unsynced.get() {
+                    log::warn!("files written, but a folder of theirs could not be flushed");
+                }
+                if let (None, Some(f)) = (flush, found.get()) {
+                    self.shell().state.set_flush(Some(f));
+                }
+                let mut got = got.into_iter();
+                (0..files.len())
+                    .map(|i| match twice(i) {
+                        true => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "given twice to write")),
+                        false => got.next().unwrap_or_else(|| Err(std::io::Error::other("su write failed: no answer"))),
+                    })
+                    .collect()
+            }
+        };
+        for tmp in staged.values() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
+
     fn info(&self, p: &Path) -> std::io::Result<Option<FileInfo>> {
         shell_path(p)?;
         let out = self.run(&info_script(p))?;
@@ -2633,6 +2716,56 @@ mod tests {
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
+    /// `write_many` through a real `sh`, in one command: each file whole (a name with a
+    /// space and a quote, every byte value), none left half written or as a temporary
+    /// file; one whose folder is missing fails alone, and so does one at a link; the flush
+    /// probed is remembered. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_write_many_behaves() {
+        for shell in some_shells() {
+            write_many_behaves(&shell);
+        }
+    }
+
+    fn write_many_behaves(shell: &str) {
+        let (launch, shells) = sh_shells(shell);
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(30));
+        let top = format!("/tmp/osrs-sync-writemany-{shell}-{}", std::process::id());
+        let root = format!("{top}/a/b/c");
+        let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
+        fs.create_dir_all(&p("set/Highlights")).unwrap();
+        fs.write(&p("target"), b"t").unwrap();
+        let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{root}/target")), sh_quote(&format!("{root}/set/link")), sh_quote(&format!("{root}/set/link")))).status().is_ok_and(|s| s.success());
+        let every: Vec<u8> = (0..=255u8).chain(b"\n0 O\n1 E x\n".iter().copied()).collect();
+        let files: Vec<(PathBuf, &[u8])> = vec![
+            (p("set/it's here.dat"), b"one"),
+            (p("set/Highlights/groups_hl.json"), &every),
+            (p("set/gone/x.json"), b"no folder"),
+            (p("set/link"), b"through a link"),
+            (p("set/empty.dat"), b""),
+        ];
+        let got = fs.write_many(&files);
+        assert!(got[0].is_ok() && got[1].is_ok() && got[4].is_ok(), "{shell}: {got:?}");
+        assert!(got[2].is_err(), "{shell}: {got:?}");
+        assert_eq!(fs.read(&p("set/it's here.dat")).unwrap(), b"one");
+        assert_eq!(fs.read(&p("set/Highlights/groups_hl.json")).unwrap(), every);
+        assert_eq!(fs.read(&p("set/empty.dat")).unwrap(), b"");
+        if link_made {
+            assert!(got[3].is_err(), "{shell}: {got:?}");
+            assert_eq!(fs.read(&p("target")).unwrap(), b"t", "{shell}: nothing written through the link");
+        }
+        // (Git Bash's `ln -s` may copy: a plain file "link" then, written over.)
+        let mut names = fs.list_dir(&p("set")).unwrap();
+        names.sort();
+        names.retain(|n| n != "link");
+        assert_eq!(names, ["Highlights", "empty.dat", "it's here.dat"], "{shell}: no temporary file left");
+        assert!(state.flush().is_some(), "{shell}: the flush probed is kept");
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
     /// A set's temporary folder and its kinds' folders are made in one script: the claim
     /// as `create_dir`'s, then one `mkdir` of the folders in it, removed again with the
     /// claimed folder (and said apart from the claim's "taken") when it fails.
@@ -2743,6 +2876,52 @@ mod tests {
         assert!(fs.list_dir(&p("many")).unwrap().is_empty(), "{shell}: all gone");
         assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
+    /// Many files are written in one root command: each file's write (as `write`'s
+    /// script, from its own staged file) in a subshell of its own, its stderr its answer's
+    /// words; a flush probed there is remembered for the next writes. A path refused, or
+    /// given twice, fails alone, unsent.
+    #[test]
+    fn write_many_is_one_command() {
+        let (a, b) = (PathBuf::from("/sdcard/x/a.dat"), PathBuf::from("/sdcard/x/it's.json"));
+        let staged: std::collections::HashMap<PathBuf, PathBuf> = [(a.clone(), PathBuf::from("/tmp/s0")), (b.clone(), PathBuf::from("/tmp/s1"))].into();
+        let scripts = write_many_scripts(&[a.clone(), b.clone()], &staged, Some(Flush::File(0)));
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].0, 2);
+        let s = &scripts[0].1;
+        assert!(s.starts_with("set -f; exec 3>&1; "), "{s}");
+        let one = |i: usize, from: &str, p: &Path| format!("if e=$( ( {} ) 2>&1 1>&3 ); then echo '{i} O'; else echo '{i} E' $e; fi; ", write_script_with(Path::new(from), p, Some(Flush::File(0))));
+        assert!(s.contains(&one(0, "/tmp/s0", &a)) && s.ends_with(&one(1, "/tmp/s1", &b)), "{s}");
+        let got = parse_each_done(&[a.clone(), b.clone()], true, b"OSRS_FSYNC=2
+0 O
+1 E OSRS_SYMLINK
+", "", "su write failed");
+        assert!(got[0].is_ok());
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("symlink"), "{got:?}");
+        // Through `RootFs`: one command for all, the flush it probed kept.
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = sent.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if !s.contains("exec 3>&1") {
+                return ok("");
+            }
+            seen.lock().unwrap().push(s.to_string());
+            ok("OSRS_FSYNC=1\n0 O\n1 O\n2 O\n")
+        });
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        let c = PathBuf::from("/sdcard/x/c.dat");
+        let files: Vec<(PathBuf, &[u8])> = vec![(a.clone(), b"1"), (PathBuf::from("relative"), b"2"), (b.clone(), b"3"), (a.clone(), b"4"), (c, b"5")];
+        let got = fs.write_many(&files);
+        assert!(got[0].is_ok() && got[2].is_ok() && got[4].is_ok(), "{got:?}");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "refused alone");
+        assert_eq!(got[3].as_ref().unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "given twice");
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "one command: {sent:?}");
+        assert_eq!(sent[0].matches("2>&1 1>&3").count(), 3, "three files in it");
+        assert_eq!(state.flush(), Some(Flush::File(1)), "the probed flush kept");
+        assert!(fs.write_many(&[]).is_empty());
     }
 
     /// What a `remove_files_scripts` script prints is read per path: an answer missing or out of

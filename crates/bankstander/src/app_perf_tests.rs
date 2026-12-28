@@ -430,28 +430,30 @@ const OPEN_JOBS: usize = 3;
 const OPEN_CMDS: usize = 19;
 const CHECK_CMDS: usize = 2;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 27;
+// A backup set's files are written in one batch (one root command per chunk of many,
+// 2026-12-28): one command for the snapshot however many files it holds (save 27, save
+// of Highlights 29, of both 32, of Highlights with 30 region files 60, copy 70, Back up
+// now 20, restore 39 before).
+const SAVE_CMDS: usize = 25;
 // A save of Highlights edits (Task 5.4), its folder there: as a save of one file, with
-// the snapshot's one more file (the account's Highlights file, one write), and the copy's
-// `Highlights/` checked before its file is written there (one `is_dir`); the Highlights
-// record is its own file, written instead of `synced.txt`. With an edited swaps file too:
-// that file's game write, copy write and `synced.txt` write besides.
-const SAVE_HL_CMDS: usize = 29;
-const SAVE_BOTH_CMDS: usize = 32;
-// The same save with 30 region files besides: the snapshot's 30 more writes, and one
-// more read batch: the read-back reads the other Highlights files again in one command
-// (the game check before the write emptied the job's memory; with one file there was
-// nothing else to read).
-const SAVE_HL_REGIONS_CMDS: usize = 60;
+// the copy's `Highlights/` checked before its file is written there (one `is_dir`); the
+// Highlights record is its own file, written instead of `synced.txt`. With an edited
+// swaps file too: that file's game write, copy write and `synced.txt` write besides.
+const SAVE_HL_CMDS: usize = 26;
+const SAVE_BOTH_CMDS: usize = 29;
+// The same save with 30 region files besides: one more read batch: the read-back reads
+// the other Highlights files again in one command (the game check before the write
+// emptied the job's memory; with one file there was nothing else to read).
+const SAVE_HL_REGIONS_CMDS: usize = 27;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 70;
+const COPY_CMDS: usize = 69;
 // A Copy that writes the source's open, edited copy reads that copy's Highlights again
 // (Task 4.2) beyond what the same Copy costs with nothing open.
 const COPY_OPEN_EXTRA_CMDS: usize = 0;
 const BACKUP_JOBS: usize = 1;
-const BACKUP_CMDS: usize = 20;
+const BACKUP_CMDS: usize = 18;
 const RESTORE_JOBS: usize = 1;
-const RESTORE_CMDS: usize = 39;
+const RESTORE_CMDS: usize = 37;
 // The Backups list (2026-12-22): its listing (one command for the folder and its sets),
 // then the game's files, read once for "same as now" (a backup file is read only when its
 // size is the game file's). Since Task 3.5: the game's Highlights folder listed, then its
