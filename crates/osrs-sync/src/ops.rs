@@ -5380,6 +5380,19 @@ pub(crate) mod tests {
             assert!(matches!(&refused, Err(Refused::CheckFailed(w)) if w.contains("could not be read")), "{refused:?}");
             assert_eq!(game_set(&fs.fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y), (THL2, Z)]), "the game's kept");
             assert!(fs.fs.game_removals().is_empty());
+            // A Copy to another account: the target's own folder, which says what it has
+            // (what is created, what goes): that kind left as the target has it, said.
+            let (fs, l) = setup();
+            fs.put(&game_hl(&l, &b(), GROUPS), Z);
+            fs.put(&game_hl(&l, &b(), THL2), Z);
+            let before = game_set(&fs, &l, &b());
+            let fs = FailFirstListing::new(fs, game_dir(&l, &b()));
+            let rep = push(&fs, &l, &PushSource::From(a()), &[b()], Kind::ALL, now(), &crate::Versions::default()).unwrap();
+            assert!(fs.failed());
+            assert!(texts(&rep).iter().any(|t| t.starts_with(&format!("{}: Highlights/ not copied: could not read", b().key()))), "{:#?}", texts(&rep));
+            assert!(!texts(&rep).iter().any(|t| t.contains("Highlights/") && (t.ends_with("(new file)") || t.ends_with("removed"))), "{:#?}", texts(&rep));
+            assert_eq!(game_set(&fs.fs, &l, &b()), before, "the target's kept");
+            assert!(fs.fs.game_removals().is_empty());
         }
 
         /// A removal that fails is a failed line, never "already gone": the file stays

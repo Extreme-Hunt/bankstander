@@ -2633,9 +2633,6 @@ mod tests {
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
-    /// Through a real shell: `rename_dir` moves a folder with its files and never over
-    /// anything there (a folder or a file); `remove_empty_dirs` removes empty folders only,
-    /// never one with files, a file, a link or a missing name, and many in few commands.
     /// A set's temporary folder and its kinds' folders are made in one script: the claim
     /// as `create_dir`'s, then one `mkdir` of the folders in it, removed again with the
     /// claimed folder (and said apart from the claim's "taken") when it fails.
@@ -2679,6 +2676,9 @@ mod tests {
         }
     }
 
+    /// Through a real shell: `rename_dir` moves a folder with its files and never over
+    /// anything there (a folder or a file); `remove_empty_dirs` removes empty folders only,
+    /// never one with files, a file, a link or a missing name, and many in few commands.
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_rename_and_remove_dirs_behave() {
