@@ -528,7 +528,8 @@ fn record_synced_with(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow]
         Err(e) => return rep.fail_record(format!("Could not record the sync state of {}: {}", a.key(), why(&e))),
     }
     let of = |rf: &RecordFile, names: &'_ [RelName]| -> Vec<RelName> { names.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).cloned().collect() };
-    let parts: Vec<(&RecordFile, Vec<&SyncedNow>, Vec<RelName>, Vec<RelName>)> = RECORD_FILES
+    // Each record file this run changes: its lines, those dropped, those whose game is gone.
+    let parts: Vec<_> = RECORD_FILES
         .into_iter()
         .map(|rf| {
             let part: Vec<&SyncedNow> = done.iter().filter(|(n, _, _)| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
