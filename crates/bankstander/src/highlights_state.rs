@@ -46,9 +46,14 @@ impl LabelIndex {
     /// `plane` if any is that near, else one on any floor. Equally near, the name first
     /// in order wins.
     pub fn nearest(&self, x: u32, y: u32, plane: u8) -> Option<&str> {
+        self.nearest_label(x, y, plane).map(|l| l.name.as_str())
+    }
+
+    /// The label [`LabelIndex::nearest`] names the tile by.
+    pub fn nearest_label(&self, x: u32, y: u32, plane: u8) -> Option<&MapLabel> {
         let r = LABEL_RADIUS;
-        let mut same: Option<(u64, &str)> = None;
-        let mut any: Option<(u64, &str)> = None;
+        let mut same: Option<(u64, &str, usize)> = None;
+        let mut any: Option<(u64, &str, usize)> = None;
         for bx in x.saturating_sub(r) / BUCKET..=x.saturating_add(r) / BUCKET {
             for by in y.saturating_sub(r) / BUCKET..=y.saturating_add(r) / BUCKET {
                 for &i in self.buckets.get(&(bx, by)).into_iter().flatten() {
@@ -58,7 +63,7 @@ impl LabelIndex {
                     if d > u64::from(r * r) {
                         continue;
                     }
-                    let this = Some((d, l.name.as_str()));
+                    let this = Some((d, l.name.as_str(), i));
                     if l.plane == plane && (same.is_none() || this < same) {
                         same = this;
                     }
@@ -68,7 +73,7 @@ impl LabelIndex {
                 }
             }
         }
-        same.or(any).map(|(_, name)| name)
+        same.or(any).map(|(_, _, i)| &self.labels[i])
     }
 }
 
@@ -84,18 +89,22 @@ pub struct Place {
 const REGION: i32 = 64;
 
 /// What a place is known by, in the order places are listed: those named by a label by
-/// name, then those named by position by their region's centre, west to east, then south
-/// to north (numbers in order, not as text).
+/// name (then by the label's position), then those named by position by their region's
+/// centre, west to east, then south to north (numbers in order, not as text). A label is
+/// known by its name and position, so two labels of one name are two places.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum PlaceKey {
-    Label(String),
+    Label(String, u32, u32, u8),
     Around(i32, i32),
 }
 
 impl PlaceKey {
-    fn name(&self) -> String {
+    /// Its name; `shared`: another place has the same label name, so the label's
+    /// position tells them apart ("Upper level (near 3200, 9600)").
+    fn name(&self, shared: bool) -> String {
         match self {
-            PlaceKey::Label(n) => n.clone(),
+            PlaceKey::Label(n, x, y, _) if shared => format!("{n} (near {x}, {y})"),
+            PlaceKey::Label(n, ..) => n.clone(),
             PlaceKey::Around(x, y) => format!("Around {x}, {y}"),
         }
     }
@@ -108,15 +117,23 @@ fn around(m: &TileMarker) -> PlaceKey {
 }
 
 /// `markers` grouped into places: by the nearest label where `labels` has one (listed by
-/// name), else by map region (named "Around x, y", listed by position).
+/// name; a name two places share has the label's position added), else by map region
+/// (named "Around x, y", listed by position).
 pub fn group_markers(markers: &[TileMarker], labels: Option<&LabelIndex>) -> Vec<Place> {
     let mut by_key: BTreeMap<PlaceKey, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
-        let near = labels.and_then(|l| l.nearest(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
-        let key = near.map_or_else(|| around(m), |n| PlaceKey::Label(n.to_owned()));
+        let near = labels.and_then(|l| l.nearest_label(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
+        let key = near.map_or_else(|| around(m), |l| PlaceKey::Label(l.name.clone(), l.x, l.y, l.plane));
         by_key.entry(key).or_default().push(i);
     }
-    by_key.into_iter().map(|(key, markers)| Place { name: key.name(), markers }).collect()
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for key in by_key.keys() {
+        if let PlaceKey::Label(n, ..) = key {
+            *uses.entry(n.as_str()).or_default() += 1;
+        }
+    }
+    let shared = |key: &PlaceKey| matches!(key, PlaceKey::Label(n, ..) if uses[n.as_str()] > 1);
+    by_key.iter().map(|(key, markers)| Place { name: key.name(shared(key)), markers: markers.clone() }).collect()
 }
 
 /// The places of one Highlights read, kept while it is shown: grouped again only for
@@ -151,6 +168,12 @@ impl PlaceCache {
             self.groupings += 1;
         }
         &self.places
+    }
+
+    /// Whether the places shown were grouped with labels (as they were when the list was
+    /// opened): else they are named by position.
+    pub fn grouped_with_labels(&self) -> bool {
+        self.of.as_ref().is_some_and(|(_, l)| *l)
     }
 
     /// Whether the places are of another read than `read` (or none yet).
@@ -252,6 +275,18 @@ mod tests {
         let named: Vec<(String, Vec<usize>)> = group_markers(&ms, Some(&ix)).into_iter().map(|p| (p.name, p.markers)).collect();
         let want = [("Aston", vec![2]), ("Testville", vec![0, 3]), ("Around 5024, 5024", vec![1])];
         assert_eq!(named, want.map(|(n, m)| (n.to_string(), m)), "by label name first, then by position");
+    }
+
+    #[test]
+    fn same_name_far_apart_two_places_told_apart() {
+        let ix = LabelIndex::new(&[label("Upper level", 0, 3200, 9600, 0), label("Upper level", 0, 2600, 9500, 0), label("Testville", 0, 3200, 3200, 0)]);
+        let ms = [marker(0, 3205, 9605), marker(0, 2601, 9501), marker(0, 3199, 9599), marker(0, 3201, 3201)];
+        let named: Vec<(String, Vec<usize>)> = group_markers(&ms, Some(&ix)).into_iter().map(|p| (p.name, p.markers)).collect();
+        let want = [("Testville", vec![3]), ("Upper level (near 2600, 9500)", vec![1]), ("Upper level (near 3200, 9600)", vec![0, 2])];
+        assert_eq!(named, want.map(|(n, m)| (n.to_string(), m)), "two places, each with its label's position; a unique name plain");
+        // Only one of them with markers near: plain.
+        let names: Vec<String> = group_markers(&ms[..1], Some(&ix)).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Upper level"]);
     }
 
     #[test]

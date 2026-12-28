@@ -90,6 +90,9 @@ pub struct HighlightsView {
     /// The map has been put somewhere this visit (else, with no marker picked, it goes to
     /// the first place).
     map_placed: bool,
+    /// Whether the game menus were built when the list was opened: the line about place
+    /// names says what the grouping shown was made with, not what came since.
+    built_on_entry: bool,
 }
 
 /// One row of a list: all are one height, so only those in view are laid out.
@@ -148,6 +151,7 @@ impl HighlightsView {
         if entering {
             self.map_open = false;
             self.map_placed = false;
+            self.built_on_entry = menus_built;
         }
         let h = match &**read {
             HighlightsRead::Read(h) => h,
@@ -204,6 +208,8 @@ impl HighlightsView {
     fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, labels: Option<&LabelIndex>, mut entering: bool) -> Option<usize> {
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         let sides = Margin { top: 0, ..margin };
+        // Grouped before the line about place names is drawn, which reads how.
+        self.places.places(read, labels, entering);
         let counts = [format!("{TAGS_TAB} \u{b7} {}", h.tags.len()), format!("{MARKERS_TAB} \u{b7} {}", h.markers.len())];
         layout::readable(ui, READABLE_W, |ui| {
             Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -213,6 +219,7 @@ impl HighlightsView {
                     self.filter.clear();
                     self.selected = None;
                     entering = true;
+                    self.built_on_entry = menus_built;
                 }
                 ui.add_space(theme::SPACE_S);
                 let hint = match self.tab {
@@ -224,8 +231,9 @@ impl HighlightsView {
                     r.request_focus();
                 }
                 unreadable_line(ui, self.tab, h);
-                if self.tab == Tab::Markers && labels.is_none() && !h.markers.is_empty() {
-                    widgets::muted(ui, if menus_built { NO_LABELS } else { BUILD_MENUS });
+                // As the places shown were grouped (the labels there on entry).
+                if self.tab == Tab::Markers && !self.places.grouped_with_labels() && !h.markers.is_empty() {
+                    widgets::muted(ui, if self.built_on_entry { NO_LABELS } else { BUILD_MENUS });
                 }
                 ui.add_space(theme::SPACE_XS);
             })

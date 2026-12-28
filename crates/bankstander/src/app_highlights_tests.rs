@@ -192,9 +192,15 @@ fn no_labels_groups_by_position_and_says_build() {
     assert!(app(&h).menus.index.is_none());
     assert!(shows(&h, BUILD_MENUS), "says to build the menus");
     assert!(!shows(&h, NO_LABELS));
-    // Built without labels (an older index): said so, with what to do.
+    // Built without labels (an older index) while the list shows: the line is as the
+    // grouping was made until the list is opened again; then it says so, with what to do.
     h.state_mut().as_mut().unwrap().menus.index = Some(Arc::new(super::sample_menus(2778)));
     h.run_steps(2);
+    assert!(shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "as on entry");
+    let tags = tab_label(&h, "NPC highlights");
+    press_label(&mut h, &tags);
+    h.run_steps(2);
+    to_markers(&mut h);
     assert!(!shows(&h, BUILD_MENUS));
     assert_eq!(painted(&h, NO_LABELS).first().map(|p| p.1), Some(theme::MUTED), "says the menus have no place names");
     assert!(shows(&h, "Around 3232, 3232"), "still by position");
@@ -280,7 +286,7 @@ fn labels_arriving_mid_visit_dont_regroup() {
     h.run_steps(5);
     assert!(shows(&h, "Around 3232, 3232") && !shows(&h, "Testville"), "not regrouped mid-visit");
     assert_eq!(app(&h).highlights.places_for_test().groupings(), n);
-    assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "the line follows the menus");
+    assert!(shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "the line stays with the list it explains");
     // A new read while the list shows is grouped again, still as on entry (by position).
     set_read(&mut h, sample_with_far_marker());
     assert!(shows(&h, "Around 3232, 3232") && !shows(&h, "Testville"));
@@ -291,6 +297,7 @@ fn labels_arriving_mid_visit_dont_regroup() {
     h.run_steps(3);
     to_markers(&mut h);
     assert!(shows(&h, "Testville") && !shows(&h, "Around 3232, 3232"), "labels known on entry are used");
+    assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "the line goes with the names coming");
     assert!(shows(&h, "Around 3872, 3872"), "a marker near no label keeps its position name");
     // The labels are made once for the menus in use, not per frame; new menus, new labels.
     let made = |h: &mut AppHarness| h.state_mut().as_mut().unwrap().menus.labels().map(|l| l as *const LabelIndex);
