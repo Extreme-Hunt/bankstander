@@ -60,7 +60,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
     - Known limit: on a landscape phone the Backups list is shorter than one row; the last row's Restore needs a small scroll (header too tall). `backups_list_fits_and_scrolls` (app_layout_tests.rs) works around it with a scroll-back-up loop: remove that loop when row sizing or the header is fixed.
   - [x] Phase 4: viewing (screen, place names from the game map, map pictures fetched and cached, the map) — task, whole-phase and fix-wave reviews; before the next release: the plan's Phase 4 device checks (PC and phone, incl. pinch zoom and hover hidden on touch)
     - Known: the ignored wgpu screenshot test `layout_tests::compact_288_screenshots` panicked at app_bank_tests.rs:53 when run by accident; not run by check.sh, not yet looked into
-  - [ ] Phase 5: editing; device checks
+  - [ ] Phase 5: editing; device checks — in tasks in the plan
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
