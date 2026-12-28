@@ -164,8 +164,22 @@ pub(crate) fn read_merged<'n>(fs: &dyn Fs, l: &Layout, a: &AccountId, names: imp
 /// `a`'s record `rf` before a run writes it: empty when there is none, an error when it
 /// can't be read (only a read's `NotFound` is "none": every `Fs` says that only for a file
 /// that is surely missing), and `InvalidData` when it is damaged (see [`damaged_path`]).
+#[cfg(test)]
 pub(crate) fn read_strict(fs: &dyn Fs, rf: &RecordFile, l: &Layout, a: &AccountId) -> io::Result<Record> {
-    match fs.read(&record_path(rf, l, a)) {
+    strict(rf, fs.read(&record_path(rf, l, a)))
+}
+
+/// [`read_strict`] of each of `rfs`, in one batch (`Fs::read_many`: on the phone one root
+/// command for both record files).
+pub(crate) fn read_strict_many(fs: &dyn Fs, rfs: &[&RecordFile], l: &Layout, a: &AccountId) -> Vec<io::Result<Record>> {
+    let paths: Vec<PathBuf> = rfs.iter().map(|rf| record_path(rf, l, a)).collect();
+    let mut read = if paths.is_empty() { Vec::new() } else { fs.read_many(&paths) }.into_iter();
+    rfs.iter().map(|rf| strict(rf, read.next().unwrap_or_else(|| Err(io::Error::other("no answer"))))).collect()
+}
+
+/// The record `rf` as `read` it (see [`read_strict`]).
+fn strict(rf: &RecordFile, read: io::Result<Vec<u8>>) -> io::Result<Record> {
+    match read {
         Ok(b) => parse(rf, &b).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is not a sync record")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Record::new()),
         Err(e) => Err(e),

@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn kinds_are_the_three_files_in_order() {
+    fn kinds_are_the_three_files_then_highlights() {
         assert_eq!(Kind::ALL.len(), FileKind::ALL.len() + 1, "the three files, then Highlights");
         assert_eq!(Kind::ALL.last(), Some(&Kind::Highlights));
         assert_eq!(Kind::Highlights.order(), FileKind::ALL.len());

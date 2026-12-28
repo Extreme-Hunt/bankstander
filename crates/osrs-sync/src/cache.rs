@@ -359,6 +359,27 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    /// Always asked, as `create_dir` is; the folders made in a new folder made in a listed
+    /// one are known to be empty, anything else is forgotten.
+    fn create_dir_with(&self, p: &Path, subs: &[&str]) -> io::Result<()> {
+        let r = self.inner.create_dir_with(p, subs);
+        let mut m = self.memo();
+        let listed = || {
+            let (Some(dir), Some(name)) = (p.parent(), name_of(p)) else { return false };
+            m.entries.get(dir).is_some_and(|e| e.iter().any(|e| e.name == name))
+        };
+        match &r {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && listed() => {}
+            Ok(()) if m.made_in_listed(p) => {
+                for s in subs {
+                    m.made_in_listed(&p.join(s));
+                }
+            }
+            _ => m.forget(p),
+        }
+        r
+    }
+
     /// Always asked (it may give the folder its owner and label, or find one in the way).
     /// Its `Ok` can't tell a folder made from one found (another writer may have made and
     /// filled it since this job listed its folder), so the folder is only known to be one
@@ -839,6 +860,22 @@ mod tests {
         assert_eq!(c.total(), 1, "{:?}", c.calls());
         fs.create_dir_all(Path::new("/x/none")).unwrap();
         assert_eq!(fs.list_entries(Path::new("/x/none")).unwrap(), Vec::<Entry>::new(), "made since: there, empty");
+    }
+
+    /// A folder made with its folders in a listed folder: each known empty after,
+    /// without asking; a name taken that the listing has changes nothing.
+    #[test]
+    fn a_folder_made_with_its_folders_is_known() {
+        let (c, fs) = setup();
+        fs.list_entries(Path::new("/d")).unwrap();
+        fs.create_dir_with(Path::new("/d/.t"), &["H"]).unwrap();
+        c.reset();
+        let names: Vec<String> = fs.list_entries(Path::new("/d/.t")).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["H"]);
+        assert!(fs.list_entries(Path::new("/d/.t/H")).unwrap().is_empty());
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        assert_eq!(fs.create_dir_with(Path::new("/d/sub"), &["H"]).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("create_dir_with", 1)]));
     }
 
     /// What the job writes, makes or removes is what it reads after, without asking.

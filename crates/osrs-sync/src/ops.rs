@@ -518,19 +518,29 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], gon
         Ok(false) => return,
         Err(e) => return rep.fail_record(format!("Could not record the sync state of {}: {}", a.key(), why(&e))),
     }
-    for rf in RECORD_FILES {
-        let part: Vec<&SyncedNow> = done.iter().filter(|(n, _, _)| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
-        let removed: Vec<&RelName> = gone.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
-        if !part.is_empty() || !removed.is_empty() {
-            record_part(fs, l, a, rf, &part, &removed, rep);
-        }
+    let parts: Vec<(&RecordFile, Vec<&SyncedNow>, Vec<&RelName>)> = RECORD_FILES
+        .into_iter()
+        .map(|rf| {
+            let part: Vec<&SyncedNow> = done.iter().filter(|(n, _, _)| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
+            let removed: Vec<&RelName> = gone.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
+            (rf, part, removed)
+        })
+        .filter(|(_, part, removed)| !part.is_empty() || !removed.is_empty())
+        .collect();
+    // The records it changes, read in one batch.
+    let rfs: Vec<&RecordFile> = parts.iter().map(|(rf, ..)| *rf).collect();
+    for ((rf, part, removed), read) in parts.iter().zip(crate::synced::read_strict_many(fs, &rfs, l, a)) {
+        record_part(fs, l, a, rf, read, part, removed, rep);
     }
 }
 
 /// [`record_synced`] of one record file `rf`: its lines `part`, the lines of `gone`
 /// dropped (a file in both keeps this run's line). Written only when it gets this run's
 /// lines, loses some, or was damaged (then started afresh).
-fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, part: &[&SyncedNow], gone: &[&RelName], rep: &mut Report) {
+/// Brings `a`'s record `rf`, as `read` (see `synced::read_strict`), in line with `part` and
+/// `gone`.
+#[allow(clippy::too_many_arguments)]
+fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, read: io::Result<crate::synced::Record>, part: &[&SyncedNow], gone: &[&RelName], rep: &mut Report) {
     let failed = |rep: &mut Report, e: &io::Error| rep.fail_record(format!("Could not record the {}sync state of {}: {}", rf.about, a.key(), why(e)));
     // A record that can't be read is not written over with this run's lines alone: the
     // other files' lines would be lost. A damaged one (read, but not understood) is moved
@@ -538,7 +548,7 @@ fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, part: &[
     // older one there is replaced) and a fresh record started, so the account isn't left
     // without one for good (SC-3); one line says so.
     let mut fresh = false;
-    let mut record = match crate::synced::read_strict(fs, rf, l, a) {
+    let mut record = match read {
         Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             let path = crate::synced::record_path(rf, l, a);
@@ -605,11 +615,12 @@ impl<'a> CopyEdits<'a> {
     /// records of those files and kinds are read, and no other.
     pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, names: &[RelName], kinds: &[Kind], origin: Origin) -> Self {
         let copies = names.iter().map(|n| (n.clone(), l.current_rel(a, n))).collect();
-        let records = RECORD_FILES
+        let wanted: Vec<&RecordFile> = RECORD_FILES
             .into_iter()
             .filter(|rf| names.iter().any(|n| (rf.accepts)(n)) || kinds.iter().any(|k| record_file_of(*k).name == rf.name))
-            .map(|rf| (rf.name, crate::synced::read_strict(fs, rf, l, a).ok()))
             .collect();
+        // Read in one batch.
+        let records = wanted.iter().map(|rf| rf.name).zip(crate::synced::read_strict_many(fs, &wanted, l, a).into_iter().map(Result::ok)).collect();
         let folders = kinds.iter().copied().filter(|k| k.single().is_none());
         let mut kinds: Vec<(Kind, Option<bool>)> = Vec::new();
         for k in names.iter().filter_map(folder_kind_of).chain(folders) {
@@ -827,6 +838,24 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
         .collect()
 }
 
+/// Lists the folders of the folder kinds among `kinds` under each of `bases` in one batch
+/// (`Fs::list_entries_many`: on the phone one root command), for what a job asks of them
+/// after: under a job's `CachedFs` each listing is then answered from memory (a folder
+/// surely missing too; one whose listing failed is asked again, and fails as it did).
+fn list_folders_once(fs: &dyn Fs, kinds: &[Kind], bases: &[PathBuf]) {
+    let dirs: Vec<PathBuf> = kinds
+        .iter()
+        .filter_map(|k| match k.shape() {
+            Shape::Folder { dir, .. } => Some(dir),
+            Shape::One(_) => None,
+        })
+        .flat_map(|dir| bases.iter().map(move |b| b.join(dir)))
+        .collect();
+    if !dirs.is_empty() {
+        let _ = fs.list_entries_many(&dirs);
+    }
+}
+
 /// Copies `a`'s game files to its working copy (`Layout::current_path`), over the old
 /// copy, backing up a copy file edited since its sync first (see `CopyEdits`). A file the account doesn't have is skipped, and so is one that looks
 /// damaged (see `looks_damaged`): the game may run and be writing it, and only then does the
@@ -843,6 +872,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
     let backup_dir = l.backup_dir_for(a);
+    list_folders_once(fs, Kind::ALL, &[base.clone(), l.current_copies(a)]);
     // Each one-file kind's file in the game folder, there or not.
     let mut files: Vec<(Kind, RelName)> = Vec::new();
     for &kind in Kind::ALL.iter().filter(|k| k.single().is_some()) {
@@ -1108,6 +1138,12 @@ fn push_to(
         };
         let base = t.base(l).expect("discovered accounts have a base");
         let label = format!("{} client", t.key());
+        // The target's folders, and the copy's not read yet, listed at once.
+        let mut bases = vec![base.clone()];
+        if matches!(src, PushSource::Each) || shared.is_none() {
+            bases.push(l.current_copies(from));
+        }
+        list_folders_once(fs, kinds, &bases);
         let own;
         let (srcs, no_folder): &(Copies, Vec<Kind>) = match src {
             PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from, kinds)),
@@ -1135,8 +1171,12 @@ fn push_to(
         for (kind, name, src, data) in srcs {
             let dst = name.path_in(&base);
             // Only a target that is surely missing is created; one whose check failed is
-            // written over, if at all, only after a backup, which then fails first.
-            let missing = matches!(fs.info(&dst), Ok(None));
+            // written over, if at all, only after a backup, which then fails first. A
+            // folder kind's is missing when its folder's listing hasn't it.
+            let missing = match mirrors.iter().find(|(k, _)| *k == kind) {
+                Some((_, game)) => !game.contains(&name),
+                None => matches!(fs.info(&dst), Ok(None)),
+            };
             let data = match data {
                 Some(d) => d,
                 None if missing => {
@@ -1238,9 +1278,23 @@ fn read_copies(fs: &dyn Fs, l: &Layout, from: &AccountId, kinds: &[Kind]) -> (Co
                     Err(e) => return Err((dir.join(sub), e)),
                 },
             };
-            for name in names {
-                let p = l.current_rel(from, &name);
-                let d = read_if_there(fs, &p);
+            if k.single().is_some() {
+                for name in names {
+                    let p = l.current_rel(from, &name);
+                    let d = read_if_there(fs, &p);
+                    out.push((k, name, p, d));
+                }
+                continue;
+            }
+            // A folder's files, listed: read in one batch (one that went since is none).
+            let paths: Vec<PathBuf> = names.iter().map(|n| l.current_rel(from, n)).collect();
+            let mut read = fs.read_many(&paths).into_iter();
+            for (name, p) in names.into_iter().zip(paths.iter().cloned()) {
+                let d = match read.next().unwrap_or_else(|| Err(io::Error::other("no answer"))) {
+                    Ok(d) => Ok(Some(d)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                };
                 out.push((k, name, p, d));
             }
         }
@@ -1296,9 +1350,14 @@ fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &C
     // in another version than the copy, is left out.
     let mut refused: Vec<(RelName, String)> = Vec::new();
     let mut targets = Vec::new();
+    // A folder kind's game files in one batch (they have no version; read for the
+    // unchanged check before each write).
+    let folder: Vec<PathBuf> = out.iter().filter(|(k, ..)| k.single().is_none()).map(|(_, n, ..)| n.path_in(base)).collect();
+    let mut folder_read = if folder.is_empty() { Vec::new() } else { fs.read_many(&folder) }.into_iter();
     for (k, name, _, data) in &out {
         let dst = name.path_in(base);
-        let game = match fs.read(&dst) {
+        let read = if k.single().is_none() { folder_read.next().unwrap_or_else(|| Err(io::Error::other("no answer"))) } else { fs.read(&dst) };
+        let game = match read {
             Ok(b) => Some(b),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) if *k == PREFS && from != t && data.is_some() => {
@@ -1644,8 +1703,13 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     let names: Vec<RelName> = files.iter().map(|f| f.0.clone()).collect();
     let mut kinds: Vec<Kind> = names.iter().filter_map(|n| Kind::owning(n).or_else(|| folder_kind_of(n))).collect();
     kinds.extend(exact.iter().copied().filter(|k| k.single().is_none()));
-    kinds.dedup();
+    let mut seen = Vec::new();
+    kinds.retain(|k| !seen.contains(k) && {
+        seen.push(*k);
+        true
+    });
     let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, &kinds, origin.clone());
+    list_folders_once(fs, exact, &[base.clone(), l.current_copies(a)]);
     // Each exact kind's game files now; one whose folder can't be listed is left alone.
     let mut mirrors: Vec<(Kind, Vec<RelName>)> = Vec::new();
     let mut blocked: Vec<Kind> = Vec::new();
@@ -2894,8 +2958,9 @@ pub(crate) mod tests {
         let fs = CountUnder { fs, prefix, n: Default::default() };
         let rep = push(&fs, &l, &PushSource::From(b()), &[a(), c()], Kind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        // And its Highlights folder listed once.
-        assert_eq!(fs.n.load(std::sync::atomic::Ordering::Relaxed), 2 * FileKind::ALL.len() + 1);
+        // And its Highlights folder listed with the first target's (and once more as it is
+        // read: no job's `CachedFs` here to answer that from memory).
+        assert_eq!(fs.n.load(std::sync::atomic::Ordering::Relaxed), 2 * FileKind::ALL.len() + 2);
     }
 
     #[test]
@@ -5227,28 +5292,94 @@ pub(crate) mod tests {
             assert_eq!(every_removal_backed_up(&fs, &l, &[a(), b(), c()]), 4);
         }
 
-        /// A game Highlights folder that can't be listed never reads as empty: pull, push
-        /// and restore remove nothing of it (nor of the copy).
+        /// `MemFs` whose first `list_entries` of `dir` fails (not as missing): a folder that
+        /// can't be listed once, then can (its batch listing, `list_entries_many`, goes
+        /// through). Everything else as `MemFs` does it, removals of game files too.
+        struct FailFirstListing {
+            fs: MemFs,
+            dir: String,
+            failed: std::sync::atomic::AtomicBool,
+        }
+
+        impl FailFirstListing {
+            fn new(fs: MemFs, dir: String) -> Self {
+                FailFirstListing { fs, dir, failed: Default::default() }
+            }
+            fn failed(&self) -> bool {
+                self.failed.load(std::sync::atomic::Ordering::Relaxed)
+            }
+        }
+
+        impl Fs for FailFirstListing {
+            fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.fs.read(p) }
+            fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> { self.fs.write(p, d) }
+            fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.fs.info(p) }
+            fn stat_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Option<crate::FileInfo>>> { self.fs.stat_many(paths) }
+            fn is_dir(&self, p: &Path) -> io::Result<bool> { self.fs.is_dir(p) }
+            fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.create_dir_all(p) }
+            fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
+            fn create_game_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_game_dir(p) }
+            fn remove_game_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_game_files(paths) }
+            fn read_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Vec<u8>>> { self.fs.read_many(paths) }
+            fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<io::Result<Vec<crate::Entry>>> { self.fs.list_entries_many(dirs) }
+            fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.fs.fix_app_perms(p) }
+            fn game_running(&self) -> io::Result<bool> { self.fs.game_running() }
+            fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
+            fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
+            fn list_entries(&self, p: &Path) -> io::Result<Vec<crate::Entry>> {
+                if norm(p) == self.dir && !self.failed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    return Err(io::Error::other("listing failed"));
+                }
+                self.fs.list_entries(p)
+            }
+            fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+            fn remove_file(&self, p: &Path) -> io::Result<()> { self.fs.remove_file(p) }
+            fn remove_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_files(paths) }
+            fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(crate::Entry, Vec<crate::Entry>)>> { self.fs.list_entries_deep(dir) }
+            fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(crate::Entry, Vec<crate::Entry>)>> { self.fs.list_set_tree(dir, sub) }
+            fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.fs.rename_dir(from, to, origin) }
+            fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
+        }
+
+        /// The folder a mirror copies from that can't be listed never reads as empty (which
+        /// would remove every file of the folder it mirrors to): a pull whose game folder,
+        /// a push whose copy folder, a restore whose set folder can't be listed removes
+        /// nothing, and says why. Only that listing fails: the backups before any removal
+        /// would go through.
         #[test]
         fn unlistable_game_folder_never_reads_as_empty() {
-            let (fs, l) = seeded();
-            fs.put(&game_hl(&l, &a(), GROUPS), X);
-            pull_account(&fs, &l, &a(), now()).unwrap();
-            back_up_now(&fs, &l, &a(), now()).unwrap();
+            let setup = || {
+                let (fs, l) = seeded();
+                fs.put(&game_hl(&l, &a(), GROUPS), X);
+                fs.put(&game_hl(&l, &a(), THL), Y);
+                pull_account(&fs, &l, &a(), now()).unwrap();
+                back_up_now(&fs, &l, &a(), now()).unwrap();
+                (fs, l)
+            };
+            // A pull: the game's folder.
+            let (fs, l) = setup();
+            let fs = FailFirstListing::new(fs, game_dir(&l, &a()));
+            let rep = pull_account(&fs, &l, &a(), now()).unwrap();
+            assert!(fs.failed());
+            assert!(texts(&rep).iter().any(|t| t.contains("Highlights/ not copied: could not read") && t.contains("Your copies are kept as they were")), "{:#?}", texts(&rep));
+            assert_eq!(copy_set(&fs.fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y)]), "the copy's kept");
+            // A push of the account's own copies: the copy's folder.
+            let (fs, l) = setup();
+            let fs = FailFirstListing::new(fs, format!("{}/Highlights", norm(&l.current_copies(&a()))));
+            let rep = push_each(&fs, &l, &[a()]).unwrap();
+            assert!(fs.failed());
+            assert!(texts(&rep).iter().any(|t| t.contains("nothing copied: the copy") && t.contains("could not be read")), "{:#?}", texts(&rep));
+            assert_eq!(game_set(&fs.fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y)]), "the game's kept");
+            // A restore: the set's folder.
+            let (fs, l) = setup();
             let set = newest_set(&fs, &l, &a());
-            fs.put(&game_hl(&l, &a(), THL), Y);
-            fs.put(&format!("{}/Highlights/{THL2}", norm(&l.current_copies(&a()))), Z);
-            let before = snapshot(&fs);
-            fs.fail_reads_under(&game_dir(&l, &a()));
-            let pulled = pull_account(&fs, &l, &a(), now()).unwrap();
-            assert!(pulled.failures > 0);
-            let _ = push_each(&fs, &l, &[a()]);
-            let _ = restore(&fs, &l, &a(), &set);
-            fs.clear_failures();
-            assert_eq!(game_set(&fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y)]), "the game's kept");
-            assert_eq!(copy_set(&fs, &l, &a()), set_of(&[(GROUPS, X), (THL2, Z)]), "the copy's kept");
-            assert!(fs.game_removals().iter().all(|(p, _)| p.is_empty() || p.iter().all(|p| !p.contains("/Highlights/"))), "{:?}", fs.game_removals().iter().map(|r| &r.0).collect::<Vec<_>>());
-            let _ = before;
+            fs.put(&game_hl(&l, &a(), THL2), Z);
+            let fs = FailFirstListing::new(fs, format!("{}/Highlights", norm(&set.dir)));
+            let refused = restore(&fs, &l, &a(), &set);
+            assert!(fs.failed());
+            assert!(matches!(&refused, Err(Refused::CheckFailed(w)) if w.contains("could not be read")), "{refused:?}");
+            assert_eq!(game_set(&fs.fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y), (THL2, Z)]), "the game's kept");
+            assert!(fs.fs.game_removals().is_empty());
         }
 
         /// A removal that fails is a failed line, never "already gone": the file stays
@@ -5495,6 +5626,122 @@ pub(crate) mod tests {
             let folder = held[0].strip_suffix(&format!("/{GROUPS}")).unwrap();
             assert!(!folder.starts_with(&norm(&l.current_copies(&a()))), "{folder}");
             assert_eq!(fs.get(&format!("{folder}/{THL}")).as_deref(), Some(Y), "the kind whole, in the same set");
+        }
+    }
+
+    /// What the operations cost in root commands with Highlights files: every `Fs` call
+    /// below a job's `CachedFs` is one root command on the phone. Highlights add at most
+    /// one command per batch, never one per account or per highlights file (but the writes
+    /// of the files themselves, one each, as every file's).
+    mod cost {
+        use super::*;
+        use crate::fs::counting::Counting;
+        use crate::CachedFs;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        /// `seeded`, every phone account's copies made (as a pull leaves them), and `m`
+        /// highlights files in each phone account's game folder and copy.
+        fn with_highlights(m: usize) -> (Arc<Counting<MemFs>>, Layout) {
+            let (fs, l) = seeded();
+            for a in [a(), b(), c()] {
+                for i in 0..m {
+                    let name = if i == 0 { "groups_hl.json".to_string() } else { format!("{i}_{i}_thl.json") };
+                    fs.put(&format!("{}/Highlights/{name}", norm(&a.base(&l).unwrap())), format!("{{\"{i}\":[\"{}\"]}}", a.key()).as_bytes());
+                }
+            }
+            pull_all(&fs, &l, now()).unwrap();
+            (Arc::new(Counting::new(fs)), l)
+        }
+
+        /// The root commands of `f`, run as one job (its own `CachedFs`), and their log.
+        fn job(c: &Arc<Counting<MemFs>>, f: impl FnOnce(&dyn Fs)) -> (usize, BTreeMap<&'static str, usize>, Vec<String>) {
+            c.reset();
+            f(&CachedFs::new(c.clone()));
+            (c.total(), c.calls(), c.log())
+        }
+
+        /// Every game file of `a` changed, its highlights too: what a pull, push or
+        /// restore has to carry.
+        fn played(c: &Counting<MemFs>, l: &Layout, a: &AccountId, tag: &str) {
+            let fs = &c.inner;
+            fs.put(&game_file(l, a, FileKind::EntrySwaps), &bytes(tag, a, FileKind::EntrySwaps));
+            for p in fs.paths().into_iter().filter(|p| p.starts_with(&format!("{}/Highlights/", norm(&a.base(l).unwrap())))) {
+                fs.put(&p, format!("{{\"{tag}\":[\"x\"]}}").as_bytes());
+            }
+        }
+
+        /// Each operation's root commands with `m` highlights files per account: its name,
+        /// every command, and those that are writes.
+        fn costs(m: usize, show: bool) -> Vec<(&'static str, usize, usize)> {
+            let mut out = Vec::new();
+            let mut say = |what: &'static str, (n, by, log): &(usize, BTreeMap<&'static str, usize>, Vec<String>)| {
+                if show {
+                    eprintln!("COST m={m} {what}: {n} {by:?}");
+                    for line in log {
+                        eprintln!("    {line}");
+                    }
+                }
+                out.push((what, *n, by.get("write").copied().unwrap_or(0)));
+            };
+            let copy = |targets: &[AccountId]| {
+                let (k, l) = with_highlights(m);
+                played(&k, &l, &a(), "copied");
+                job(&k, |fs| {
+                    let mut rep = pull_account(fs, &l, &a(), now()).unwrap();
+                    rep.append(push(fs, &l, &PushSource::From(a()), targets, Kind::ALL, now(), &crate::Versions::default()).unwrap());
+                    assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+                })
+            };
+            say("copy a to b", &copy(&[b()]));
+            say("copy a to b and c", &copy(&[b(), c()]));
+            let (cp, l) = with_highlights(m);
+            for p in cp.inner.paths().into_iter().filter(|p| p.starts_with(&format!("{}/", norm(&l.current_copies(&a()))))) {
+                if p.ends_with(".json") || p.ends_with("entryswaps.dat") {
+                    cp.inner.put(&p, if p.ends_with(".json") { b"{\"pushed\":[\"x\"]}".to_vec() } else { bytes("pushed", &a(), FileKind::EntrySwaps) }.as_slice());
+                }
+            }
+            say("push a to itself", &job(&cp, |fs| {
+                let rep = push(fs, &l, &PushSource::Each, &[a()], Kind::ALL, now(), &crate::Versions::default()).unwrap();
+                assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            }));
+            let (k, l) = with_highlights(m);
+            played(&k, &l, &a(), "pulled");
+            say("pull a", &job(&k, |fs| {
+                let rep = pull_account(fs, &l, &a(), now()).unwrap();
+                assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            }));
+            let (k, l) = with_highlights(m);
+            back_up_now(&k.inner, &l, &a(), now()).unwrap();
+            let set = crate::backup::list_backups(&k.inner, &l, &a()).into_iter().next().unwrap();
+            played(&k, &l, &a(), "restored");
+            say("restore a", &job(&k, |fs| {
+                let rep = crate::restore::restore_to_game(fs, &l, &a(), &set, now() + chrono::Duration::seconds(1), &crate::Versions::default()).unwrap();
+                assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            }));
+            say("status of a, b, c", &job(&k, |fs| {
+                assert_eq!(status_for(fs, &l, &[a(), b(), c()]).len(), 3 * Kind::ALL.len());
+            }));
+            out
+        }
+
+        /// Highlights files cost no command each but their writes (one, five: the same
+        /// other commands), and an account with Highlights no command per extra target but
+        /// those writes. `COST_LOG=1` prints every command.
+        #[test]
+        fn highlights_cost_no_command_per_file_or_target() {
+            let show = std::env::var("COST_LOG").is_ok();
+            let (none, one, five) = (costs(0, show), costs(1, show), costs(5, show));
+            let others = |c: &[(&str, usize, usize)]| c.iter().map(|(w, n, writes)| (w.to_string(), n - writes)).collect::<Vec<_>>();
+            assert_eq!(others(&five), others(&one), "a command per highlights file");
+            // Each target's own Highlights files are read in one batch (what its backup holds).
+            let extra = |c: &[(&str, usize, usize)]| c[1].1 - c[1].2 - (c[0].1 - c[0].2);
+            assert_eq!(extra(&five), extra(&none) + 1, "a command per target for Highlights");
+            // Pinned (before the review fixes, five files: 93, 138, 64, 28, 63, 2; none: 53,
+            // 76, 32, 20, 39, 2). Of those with five files, writes: 25, 42, 16, 8, 22, 0.
+            let totals = |c: &[(&str, usize, usize)]| c.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
+            assert_eq!(totals(&five), [70, 104, 43, 26, 55, 2], "{five:?}");
+            assert_eq!(totals(&none), [49, 71, 30, 18, 36, 2], "{none:?}");
         }
     }
 }

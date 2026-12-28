@@ -931,6 +931,32 @@ fn create_dir_script(p: &Path) -> String {
     )
 }
 
+/// Said (on stderr) by `create_dir_with_script` when a folder in the new one couldn't be
+/// made.
+const SUBS_FAILED: &str = "OSRS_SUBS_FAILED";
+
+/// `create_dir_script` of `p`, then one `mkdir` of its folders `subs` (each a plain name);
+/// if that fails, they and `p` are removed again while empty (`rmdir`) and
+/// [`SUBS_FAILED`] is said.
+fn create_dir_with_script(p: &Path, subs: &[&str]) -> String {
+    let claim = create_dir_script(p);
+    if subs.is_empty() {
+        return claim;
+    }
+    let ds: Vec<String> = subs.iter().map(|s| sh_quote(&format!("{}/{s}", path_str(p)))).collect();
+    let ds = ds.join(" ");
+    format!("{claim}; mkdir -- {ds} 2>/dev/null || {{ rmdir -- {ds} 2>/dev/null; rmdir -- {d} 2>/dev/null; echo {SUBS_FAILED} >&2; exit 1; }}", d = q(p))
+}
+
+/// The result of running `create_dir_with_script`: a folder in it that failed is an
+/// error of another kind than the claim's.
+fn interpret_create_dir_with(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<()> {
+    if !success && stderr.lines().any(|l| l.trim() == SUBS_FAILED) {
+        return Err(su_failure("su mkdir of a set's folders failed", stdout, stderr));
+    }
+    interpret_create_dir(success, stdout, stderr)
+}
+
 /// The result of running `create_dir_script`.
 fn interpret_create_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<()> {
     let said = |m: &str| stderr.lines().chain(String::from_utf8_lossy(stdout).lines()).any(|l| l.trim() == m);
@@ -1829,6 +1855,16 @@ impl Fs for RootFs {
         interpret_create_dir(out.success(), &out.stdout, &out.stderr_text())
     }
 
+    /// One root command (see `create_dir_with_script`).
+    fn create_dir_with(&self, p: &Path, subs: &[&str]) -> std::io::Result<()> {
+        let bad = |d: &Path| shell_path(d).is_err() || !plain_abs_path(d);
+        if bad(p) || subs.iter().any(|s| s.contains('/') || bad(Path::new(&format!("{}/{s}", path_str(p))))) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not making {}: not a plain absolute path", path_str(p))));
+        }
+        let out = self.run(&create_dir_with_script(p, subs))?;
+        interpret_create_dir_with(out.success(), &out.stdout, &out.stderr_text())
+    }
+
     /// One root command (see `create_game_dir_script`); in app data the new folder gets
     /// its folder's owner, mode and SELinux context, or is removed again.
     fn create_game_dir(&self, p: &Path) -> std::io::Result<()> {
@@ -2600,6 +2636,49 @@ mod tests {
     /// Through a real shell: `rename_dir` moves a folder with its files and never over
     /// anything there (a folder or a file); `remove_empty_dirs` removes empty folders only,
     /// never one with files, a file, a link or a missing name, and many in few commands.
+    /// A set's temporary folder and its kinds' folders are made in one script: the claim
+    /// as `create_dir`'s, then one `mkdir` of the folders in it, removed again with the
+    /// claimed folder (and said apart from the claim's "taken") when it fails.
+    #[test]
+    fn create_dir_with_script_claims_then_makes_its_folders() {
+        let p = Path::new("/a/b/.x.osrs-tmp");
+        assert_eq!(create_dir_with_script(p, &[]), create_dir_script(p));
+        let s = create_dir_with_script(p, &["Highlights", "Tst"]);
+        assert!(s.starts_with(&create_dir_script(p)), "{s}");
+        assert!(s.contains("; mkdir -- '/a/b/.x.osrs-tmp/Highlights' '/a/b/.x.osrs-tmp/Tst' 2>/dev/null || { rmdir -- '/a/b/.x.osrs-tmp/Highlights' '/a/b/.x.osrs-tmp/Tst' 2>/dev/null; rmdir -- '/a/b/.x.osrs-tmp' 2>/dev/null;"), "{s}");
+        assert!(interpret_create_dir_with(true, b"", "").is_ok());
+        assert_eq!(interpret_create_dir_with(false, b"", "OSRS_EXISTS\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(interpret_create_dir_with(false, b"", "OSRS_SUBS_FAILED\n").unwrap_err().kind(), std::io::ErrorKind::Other);
+        let fs = RootFs::with(std::env::temp_dir(), Box::new(|_, _| panic!("never run")), Box::leak(Box::new(RootState::new())), Duration::from_secs(1), "/tmp");
+        assert_eq!(fs.create_dir_with(p, &["a/b"]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "a folder in a folder");
+    }
+
+    /// In a real `sh`: the folder and its folders made in one command; a name taken is
+    /// `AlreadyExists` with nothing made in it; a folder in it that can't be made leaves
+    /// nothing.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_create_dir_with_behaves() {
+        for shell in some_shells() {
+            let (launch, _) = sh_shells(&shell);
+            let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+            let fs = root_fs(launch, state, Duration::from_secs(20));
+            let top = format!("/tmp/osrs-sync-dirwith-{shell}-{}", std::process::id());
+            let p = |s: &str| PathBuf::from(format!("{top}/{s}"));
+            fs.create_dir_all(&p("")).unwrap();
+            fs.create_dir_with(&p(".set.osrs-tmp"), &["Highlights", "Tst"]).unwrap();
+            assert!(fs.is_dir(&p(".set.osrs-tmp/Highlights")).unwrap() && fs.is_dir(&p(".set.osrs-tmp/Tst")).unwrap(), "{shell}");
+            let e = fs.create_dir_with(&p(".set.osrs-tmp"), &["Other"]).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{shell}: {e}");
+            assert!(!fs.is_dir(&p(".set.osrs-tmp/Other")).unwrap(), "{shell}: nothing made in a taken folder");
+            // A folder in it that can't be made (named twice): what was made goes again.
+            let e = fs.create_dir_with(&p(".two.osrs-tmp"), &["Highlights", "Highlights"]).unwrap_err();
+            assert_ne!(e.kind(), std::io::ErrorKind::AlreadyExists, "{shell}: {e}");
+            assert!(!fs.is_dir(&p(".two.osrs-tmp")).unwrap(), "{shell}: nothing left");
+            fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_rename_and_remove_dirs_behave() {

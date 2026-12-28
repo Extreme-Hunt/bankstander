@@ -149,8 +149,12 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
     }
     check_listed(fs, set, &exact)?;
     let mut read = Vec::new();
+    // A folder kind's files in one batch.
+    let folder: Vec<PathBuf> = game_files(set, only).filter(|(k, ..)| k.single().is_none()).map(|(_, _, src)| src.to_path_buf()).collect();
+    let mut folder_read = if folder.is_empty() { Vec::new() } else { fs.read_many(&folder) }.into_iter();
     for (kind, name, src) in game_files(set, only) {
-        match fs.read(src) {
+        let got = if kind.single().is_none() { folder_read.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))) } else { fs.read(src) };
+        match got {
             Ok(d) => match damaged(kind, name, &d) {
                 Some(how) => {
                     rep.fail(format!("{} looks damaged ({how}); nothing restored", shown(src)));

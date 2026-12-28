@@ -421,6 +421,15 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
         // No listing: the account's folder may be missing (its first backup).
         fs.create_dir_all(dir)?;
     }
+    // The kinds' folders the set holds, made with its temporary folder in one step.
+    let mut subs: Vec<&str> = empty.to_vec();
+    for (rel, _) in files {
+        if let Some((sub, _)) = rel.as_str().split_once('/') {
+            if !subs.contains(&sub) {
+                subs.push(sub);
+            }
+        }
+    }
     let mut round = 1;
     let (name, temp) = loop {
         let name = (round..=MAX_ROUNDS).find(|n| !taken.contains(&folder_name(now, *n)) && !taken.contains(&temp_name(&folder_name(now, *n))));
@@ -429,7 +438,7 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
         };
         let name = folder_name(now, n);
         let temp = dir.join(temp_name(&name));
-        match fs.create_dir(&temp) {
+        match fs.create_dir_with(&temp, &subs) {
             Ok(()) => break (name, temp),
             // Another writer has it: the next round.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -441,28 +450,9 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
     };
     let folder = dir.join(&name);
     let mut written: Vec<PathBuf> = Vec::new();
-    let mut made: Vec<PathBuf> = Vec::new();
-    // The empty kinds' folders first, each listed before it is made, as below.
-    let mut result = empty.iter().try_for_each(|sub| {
-        let d = temp.join(sub);
-        made.push(d.clone());
-        fs.create_dir(&d)
-    });
+    let mut made: Vec<PathBuf> = subs.iter().map(|s| temp.join(s)).collect();
+    let mut result = Ok(());
     for (rel, data) in files {
-        if result.is_err() {
-            break;
-        }
-        if let Some((sub, _)) = rel.as_str().split_once('/') {
-            let d = temp.join(sub);
-            if !made.contains(&d) {
-                // Listed first: one made though its creation reports a failure goes too.
-                made.push(d.clone());
-                result = fs.create_dir(&d);
-                if result.is_err() {
-                    break;
-                }
-            }
-        }
         let p = rel.path_in(&temp);
         written.push(p.clone());
         result = fs.write(&p, data);

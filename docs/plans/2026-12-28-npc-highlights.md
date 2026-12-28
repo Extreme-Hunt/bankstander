@@ -325,15 +325,19 @@ never leaves a set claiming Highlights with only part of it.
 ### Task 3.5: the app
 `controller/{prompts,ops,poll,jobs}.rs`, `ui/accounts/{mod,dialogs}.rs`. `copy_words(Highlights)` =
 "Highlights" and a confirm line that it replaces the target's; `RestoreDialog.ticks: Vec<(Kind,
-String, bool)>`, one tick per kind ("Highlights (3 files)", "Highlights (none)"); Backups rows one
-line per kind; `same_as_now`/`collapse_same_state` compare `(recorded, files)` via `same_content`;
+String, bool)>`, one tick per kind ("Highlights (3 files)", "Highlights (none)"), replacing the
+Restore dialog's per-file ticks; Backups rows one line per kind, rows sized by kind, not files
+(3.4 keeps the row height on the game files); `same_as_now`/`collapse_same_state` compare `(recorded, files)` via `same_content`;
 (`on_save_backup_listed` using `with_files` moved to 3.4); `game_files_now` via `read_many`; the card says
 "Highlights unreadable" on an error row (a missing Highlights is never mentioned). Kittests:
 `copy_dialog_has_four_ticks`, `restore_dialog_ticks_highlights_as_one`,
 `backups_row_lists_highlights_once`, (`restore_point_never_removes_highlights` moved to 3.4),
 `same_state_sets_differ_by_recorded`, the wording sweep, layout at 360 dp. Restoring
 "Highlights (none)" can't go through `with_files` (it drops an empty kind by design): the Restore
-dialog keeps the ticked kinds itself.
+dialog keeps the ticked kinds itself. 3.4 leaves the app on the three game files where 3.5 adds
+Highlights (remove each `single().is_some()` filter): `every_file` and `open_copy` (the Copy
+ticks), the Backups row height, `game_files_now`. Until then an app Copy may fail on a damaged or
+unreadable Highlights it doesn't carry (accepted).
 
 ### Task 3.6: docs
 `docs/manual.md` (what's carried: the extensions, mirroring, "none" vs not backed up, Copy

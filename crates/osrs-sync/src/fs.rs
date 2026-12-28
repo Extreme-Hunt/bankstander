@@ -50,6 +50,28 @@ pub trait Fs {
     fn create_dir(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't make {}", p.display())))
     }
+    /// [`Fs::create_dir`] of `p`, then a folder in it for each of `subs` (a set's temporary
+    /// folder with its kinds' folders): on the phone one root command. Only `p` taken is
+    /// `AlreadyExists`; a folder in it that can't be made fails it with another kind, and
+    /// what it made is removed again (an empty folder it couldn't remove is left, as a
+    /// set's interrupted temporary folder is). Nothing in `subs` holds a '/'.
+    fn create_dir_with(&self, p: &Path, subs: &[&str]) -> io::Result<()> {
+        self.create_dir(p)?;
+        let mut made = Vec::new();
+        for s in subs {
+            let d = p.join(s);
+            if let Err(e) = self.create_dir(&d) {
+                // One made though its making reports a failure goes too.
+                made.push(d.clone());
+                made.reverse();
+                made.push(p.to_path_buf());
+                let _ = self.remove_empty_dirs(&made);
+                return Err(io::Error::other(format!("could not make {}: {e}", d.display())));
+            }
+            made.push(d);
+        }
+        Ok(())
+    }
     /// Makes the game's folder `p` (a kind's folder in an account's `users/<id>`, such as
     /// `Highlights/`) for the game to write in. Its folder must be a real folder (not a
     /// link; missing is `NotFound`): no folder above `p` is ever made. A real folder at `p`
@@ -230,6 +252,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn create_dir(&self, p: &Path) -> io::Result<()> {
         (**self).create_dir(p)
+    }
+    fn create_dir_with(&self, p: &Path, subs: &[&str]) -> io::Result<()> {
+        (**self).create_dir_with(p, subs)
     }
     fn create_game_dir(&self, p: &Path) -> io::Result<()> {
         (**self).create_game_dir(p)
@@ -1159,14 +1184,25 @@ pub mod counting {
     pub struct Counting<F> {
         pub inner: F,
         calls: Mutex<BTreeMap<&'static str, usize>>,
+        /// Each call so far: its method and first argument (see [`Counting::log`]).
+        log: Mutex<Vec<String>>,
     }
 
     impl<F: Fs> Counting<F> {
         pub fn new(inner: F) -> Counting<F> {
-            Counting { inner, calls: Mutex::new(BTreeMap::new()) }
+            Counting { inner, calls: Mutex::new(BTreeMap::new()), log: Mutex::new(Vec::new()) }
         }
         fn count(&self, what: &'static str) {
             *self.calls.lock().unwrap().entry(what).or_default() += 1;
+            self.log.lock().unwrap().push(what.to_string());
+        }
+        fn count_at(&self, what: &'static str, arg: &dyn std::fmt::Debug) {
+            *self.calls.lock().unwrap().entry(what).or_default() += 1;
+            self.log.lock().unwrap().push(format!("{what} {arg:?}"));
+        }
+        /// Each call so far, in order: its method and first argument (a path, or paths).
+        pub fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
         }
         /// The calls of method `what` so far.
         pub fn of(&self, what: &str) -> usize {
@@ -1182,66 +1218,72 @@ pub mod counting {
         }
         pub fn reset(&self) {
             self.calls.lock().unwrap().clear();
+            self.log.lock().unwrap().clear();
         }
     }
 
     impl<F: Fs> Fs for Counting<F> {
         fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
-            self.count("read");
+            self.count_at("read", &p);
             self.inner.read(p)
         }
         fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
-            self.count("write");
+            self.count_at("write", &p);
             self.inner.write(p, data)
         }
         fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
-            self.count("info");
+            self.count_at("info", &p);
             self.inner.info(p)
         }
         /// One call (one root command on the phone), however many paths.
         fn stat_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Option<FileInfo>>> {
-            self.count("stat_many");
+            self.count_at("stat_many", &paths);
             paths.iter().map(|p| self.inner.info(p)).collect()
         }
         fn is_dir(&self, p: &Path) -> io::Result<bool> {
-            self.count("is_dir");
+            self.count_at("is_dir", &p);
             self.inner.is_dir(p)
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
-            self.count("create_dir_all");
+            self.count_at("create_dir_all", &p);
             self.inner.create_dir_all(p)
         }
         fn create_dir(&self, p: &Path) -> io::Result<()> {
-            self.count("create_dir");
+            self.count_at("create_dir", &p);
             self.inner.create_dir(p)
         }
+        /// One call (one root command on the phone), however many folders.
+        fn create_dir_with(&self, p: &Path, subs: &[&str]) -> io::Result<()> {
+            self.count_at("create_dir_with", &p);
+            self.inner.create_dir_with(p, subs)
+        }
         fn create_game_dir(&self, p: &Path) -> io::Result<()> {
-            self.count("create_game_dir");
+            self.count_at("create_game_dir", &p);
             self.inner.create_game_dir(p)
         }
         /// One call (one root command on the phone), however many paths; none for none.
         fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
             if !paths.is_empty() {
-                self.count("remove_game_files");
+                self.count_at("remove_game_files", &paths);
             }
             self.inner.remove_game_files(paths)
         }
         /// One call (one root command on the phone), however many paths; none for none.
         fn read_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Vec<u8>>> {
             if !paths.is_empty() {
-                self.count("read_many");
+                self.count_at("read_many", &paths);
             }
             self.inner.read_many(paths)
         }
         /// One call (one root command on the phone), however many folders; none for none.
         fn list_entries_many(&self, dirs: &[std::path::PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
             if !dirs.is_empty() {
-                self.count("list_entries_many");
+                self.count_at("list_entries_many", &dirs);
             }
             self.inner.list_entries_many(dirs)
         }
         fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
-            self.count("fix_app_perms");
+            self.count_at("fix_app_perms", &p);
             self.inner.fix_app_perms(p)
         }
         fn game_running(&self) -> io::Result<bool> {
@@ -1253,32 +1295,32 @@ pub mod counting {
             self.inner.stop_game()
         }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
-            self.count("list_dir");
+            self.count_at("list_dir", &p);
             self.inner.list_dir(p)
         }
         fn list_entries(&self, p: &Path) -> io::Result<Vec<Entry>> {
-            self.count("list_entries");
+            self.count_at("list_entries", &p);
             self.inner.list_entries(p)
         }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
-            self.count("remove_dir_all");
+            self.count_at("remove_dir_all", &p);
             self.inner.remove_dir_all(p)
         }
         fn remove_file(&self, p: &Path) -> io::Result<()> {
-            self.count("remove_file");
+            self.count_at("remove_file", &p);
             self.inner.remove_file(p)
         }
         /// One call (one root command on the phone), however many paths; none for none
         /// (the phone sends no command then).
         fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
             if !paths.is_empty() {
-                self.count("remove_files");
+                self.count_at("remove_files", &paths);
             }
             paths.iter().map(|p| self.inner.remove_file(p)).collect()
         }
         /// One call (one root command on the phone), both levels.
         fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
-            self.count("list_entries_deep");
+            self.count_at("list_entries_deep", &dir);
             self.inner.list_entries_deep(dir)
         }
         /// Without names, the deep listing (counted as that); with names, one call.
@@ -1286,17 +1328,17 @@ pub mod counting {
             if sub.is_empty() {
                 return self.list_entries_deep(dir);
             }
-            self.count("list_set_tree");
+            self.count_at("list_set_tree", &dir);
             self.inner.list_set_tree(dir, sub)
         }
         fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
-            self.count("rename_dir");
+            self.count_at("rename_dir", &from);
             self.inner.rename_dir(from, to, origin)
         }
         /// One call (one root command on the phone), however many paths; none for none.
         fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
             if !paths.is_empty() {
-                self.count("remove_empty_dirs");
+                self.count_at("remove_empty_dirs", &paths);
             }
             self.inner.remove_empty_dirs(paths)
         }

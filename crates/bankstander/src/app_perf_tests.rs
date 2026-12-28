@@ -263,23 +263,24 @@ fn many_backups_cost_the_same() {
 // command (as one listing before), and a set costs two commands more, making its hidden
 // temporary folder and renaming it to its name (what makes the set whole or absent); a
 // prune of "the last 10" removes the folders it emptied, one command more (save 25,
-// copy 63, back up now 17, restore 37 before). Highlights carried (Task 3.4), the game
-// files' own commands unchanged; what the Highlights folder adds, with none anywhere
-// here: a status lists every account's Highlights folder in one batch (refresh 17
-// before); a snapshot lists the game's Highlights folder and gives the set its empty
-// `Highlights/` (its folder made, one command), and no longer reads the newest set's
-// files to compare (it records no Highlights: one read fewer here); a pull lists the
-// game's and the copy's Highlights folders and reads the Highlights sync record (save 28,
-// copy 66, back up now 20, restore 40 before). The list of backups is unchanged.
+// copy 63, back up now 17, restore 37 before). Highlights carried (Task 3.4), with none
+// anywhere here, at most one command per batch: a status lists every account's
+// Highlights folder in one batch (refresh 17 before); a snapshot lists the game's
+// Highlights folder, and makes its temporary folder and the set's empty `Highlights/` in
+// one command (`create_dir_with`), the newest set no longer read to compare; a pull
+// lists the game's and the copy's Highlights folders in one batch, and reads both sync
+// records in one; a push lists the target's and the copy's in one batch (save 28, copy
+// 66, back up now 20, restore 40 before). With highlights files, see
+// `osrs_sync::ops::tests::cost`. The list of backups is unchanged.
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 29;
+const SAVE_CMDS: usize = 28;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 72;
+const COPY_CMDS: usize = 69;
 const BACKUP_JOBS: usize = 1;
-const BACKUP_CMDS: usize = 21;
+const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;
-const RESTORE_CMDS: usize = 42;
+const RESTORE_CMDS: usize = 41;
 // The Backups list (2026-12-22): its listing (one command for the folder and its sets),
 // then the game's three files, read once for "same as now" (a backup file is read only
 // when its size is the game file's).
