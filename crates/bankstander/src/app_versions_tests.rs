@@ -477,7 +477,7 @@ fn versions_screenshots() {
             a.install_fonts(&ctx, rs);
             use crate::test_support::{session_with, PREFS, SWAPS_ALT};
             let session = session_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]);
-            a.ws = Some(Workspace { session, layout: Layout::android_default(), copy_at: None });
+            a.ws = Some(Workspace::new(session, Layout::android_default(), None));
             a.session_changed();
             a.screen = Screen::Swaps;
             let shot = |h: &mut AppHarness, what: &str| {

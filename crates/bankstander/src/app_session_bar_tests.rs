@@ -331,6 +331,32 @@ fn a_disk_check_keeps_undo() {
     assert_eq!(s.changes(), 0, "undone");
 }
 
+/// The quiet check on coming back reads the open account's Highlights again, with
+/// edits open or not: NPC tags made in the game meanwhile show, and the edit stays. A
+/// `Highlights/` that can't be listed then is unreadable, never none.
+#[test]
+fn return_check_refreshes_highlights() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-check-highlights", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    assert_eq!(super::accounts_tests::open_highlights(&h), Some((Vec::new(), 0)));
+    edit(&mut h);
+    let dir = game_file(&l, FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+    fs.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Banker||||||||||"]}"#);
+    let check = |h: &mut AppHarness| {
+        let a = h.state_mut().as_mut().unwrap();
+        a.ctl.check_disk(&mut a.ws, false);
+        wait_idle(h);
+    };
+    check(&mut h);
+    assert_eq!(super::accounts_tests::open_highlights(&h), Some((vec!["Banker".to_string()], 0)), "read again");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit stays");
+    fs.fail_reads_under(&dir);
+    check(&mut h);
+    assert_eq!(super::accounts_tests::open_highlights(&h), None, "unreadable, not none");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit stays");
+}
+
 /// The strip shows on every screen and in every mode of one, on the phone, in landscape
 /// (the action in the top bar) and on the desktop (the bank's inspector, no action bar).
 #[test]

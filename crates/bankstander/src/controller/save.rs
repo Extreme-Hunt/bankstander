@@ -60,6 +60,9 @@ impl Controller {
                     }
                 }
             }
+            // Its Highlights read again first, with its three files: the reads of them
+            // below cost nothing more.
+            w.reread_highlights(fs);
             let dirty = w.session.dirty();
             let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
                 w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(k));

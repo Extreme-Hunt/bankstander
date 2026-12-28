@@ -368,6 +368,9 @@ impl Controller {
                 // The session holds game files: those of the kinds restored.
                 let files: Vec<FileKind> = only.iter().filter_map(Kind::single).collect();
                 w.session.reload_kinds(fs, &w.layout, &files);
+                if only.contains(&Kind::Highlights) {
+                    w.highlights = Arc::new(read_highlights(fs, &w.layout, &w.session.source));
+                }
                 Box::new(w)
             });
             let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };

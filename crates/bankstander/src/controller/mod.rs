@@ -25,7 +25,7 @@ use osrs_sync::Found as Checked;
 use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
-use crate::session::{self, Area, Session, Workspace};
+use crate::session::{self, read_highlights, Area, HighlightsRead, Session, Workspace};
 use crate::fonts::RsFonts;
 
 mod accounts;

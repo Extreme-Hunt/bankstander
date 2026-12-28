@@ -653,8 +653,14 @@ impl Controller {
                 }
             }
             // Edited while it checked (on another screen): a save checks again; a
-            // check for coming back is dropped (Save checks anyway).
+            // check for coming back is dropped (Save checks anyway), but for the
+            // Highlights it read, which no edit touches.
             (Some(_), check @ Check::Save(_)) => self.check_disk_for(ws, check),
+            (Some(_), Check::Return) => {
+                if let Some(w) = ws.as_mut().filter(|w| w.session.source == new.session.source) {
+                    w.highlights = new.highlights;
+                }
+            }
             _ => {}
         }
     }
@@ -705,10 +711,13 @@ impl Controller {
     }
 
     /// After a run wrote files of the open session: it is replaced by them if it has
-    /// not been edited since the run started; else its edits stay and `run` says so.
+    /// not been edited since the run started; else its edits stay and `run` says so. Its
+    /// Highlights read again are taken either way (and alone, when the run wrote only them).
     pub(super) fn apply_reread(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: &mut Run, r: Reread) {
-        let Some(w) = ws.as_ref() else { return };
+        let Some(w) = ws.as_mut() else { return };
+        w.highlights = r.highlights;
         match r.ws {
+            _ if !r.files => {}
             Some(new) if w.session.revision() == r.revision => {
                 if let Some(note) = self.replace(ws, *new, out) {
                     fail_in(run, note);

@@ -29,7 +29,7 @@ fn phone_workspace() -> Workspace {
     crate::test_support::unsaved_prefs_edit(&mut session, crate::session::Area::GroundItems, |p| {
         p.hidden_ground_items_mut().push("Layout test".into());
     });
-    Workspace { session, layout: l, copy_at: None }
+    Workspace::new(session, l, None)
 }
 
 /// The open session as the account chip is read out.
@@ -313,7 +313,7 @@ fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: boo
         crate::test_support::edit_prefs(&mut session, crate::session::Area::GroundItems, |p| {
             p.hidden_ground_items_mut().push("Layout test".into());
         });
-        a.ws = Some(Workspace { session, layout: l, copy_at: None });
+        a.ws = Some(Workspace::new(session, l, None));
         a.session_changed();
     }
     a.ctl.refresh_accounts();

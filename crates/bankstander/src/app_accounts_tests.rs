@@ -1511,7 +1511,7 @@ fn backups_only_account_listed() {
 fn session_edited_during_restore_is_not_reloaded() {
     let (mut h, fs, l) = main_with_backups("acct-backups-edited-meanwhile");
     let main = AccountId::fixture(Place::U0);
-    let reloaded = Workspace { session: bankstander_session_load(&fs, &l, &main), layout: l.clone(), copy_at: None };
+    let reloaded = Workspace::new(bankstander_session_load(&fs, &l, &main), l.clone(), None);
     let a = h.state_mut().as_mut().unwrap();
     let revision = a.ws.as_ref().unwrap().session.revision();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
@@ -2209,6 +2209,38 @@ fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
     wait_idle(&mut h);
     assert!(hides(&h, "From game") && !hides(&h, "Unsaved test"), "read again: {:?}", hidden(&h));
     assert!(session_clean(&h));
+}
+
+/// The open account's Highlights as read, by NPC name and marker count (`None`: unreadable).
+pub(super) fn open_highlights(h: &AppHarness) -> Option<(Vec<String>, usize)> {
+    match &*app(h).ws.as_ref().unwrap().highlights {
+        crate::session::HighlightsRead::Read(x) => Some((x.tags.iter().map(|t| t.name.clone()).collect(), x.markers.len())),
+        crate::session::HighlightsRead::Unreadable(_) => None,
+    }
+}
+
+/// A Copy whose first step refreshes the source's open copy, which has unsaved edits,
+/// brings the game's Highlights into it: the open copy's Highlights are read again (the
+/// view is never stale) and its edits stay. Only Highlights were written to it, so Results
+/// says nothing of it not being reloaded.
+#[test]
+fn copy_into_edited_open_copy_refreshes_highlights_keeps_edits() {
+    let (mut h, fs, l) = dirty_main_copy("acct-copy-hl-dirty");
+    let main = AccountId::fixture(Place::U0);
+    fs.put(&format!("{}/Highlights/groups_hl.json", norm(&main.base(&l).unwrap())), br#"{"6":["2|Banker||||||||||"]}"#);
+    fs.put(&format!("{}/Highlights/50_50_thl.json", norm(&main.base(&l).unwrap())), br#"{"6":["0,1,1"]}"#);
+    assert_eq!(open_highlights(&h), Some((Vec::new(), 0)), "none in the copy yet");
+    let revision = app(&h).ws.as_ref().unwrap().session.revision();
+    open_copy(&mut h, "Test Main · Personal");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    press_last(&mut h, "Copy without them");
+    wait_idle(&mut h);
+    let copied = format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&main)));
+    assert!(fs.get(&copied).is_some(), "the copy's refresh brought it");
+    assert_eq!(open_highlights(&h), Some((vec!["Banker".to_string()], 1)), "read again");
+    assert!(hides(&h, "Unsaved test") && !session_clean(&h), "the edits stay");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.revision(), revision, "the session as it was");
+    assert!(!newest_run(&h).iter().any(|t| t.contains("not reloaded")), "{:?}", newest_run(&h));
 }
 
 /// The source's own copy in `current/` open (Open folder…) with unsaved edits: the confirm

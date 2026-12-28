@@ -10,11 +10,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
-use osrs_formats::{FormatError, Prefs, SwapFile};
-use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Layout, Refused, Report, SaveTarget, Unusable, Versions};
+use osrs_formats::{FormatError, Highlights, Prefs, SwapFile};
+use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Kind, Layout, Refused, Report, SaveTarget, Unusable, Versions};
 
 use crate::swaps_state::sort_lines;
 
@@ -272,25 +272,100 @@ pub struct Workspace {
     /// last written ("Copy 17 Dec 12:58"). `None` for the game's own files, and when no
     /// time is known.
     pub copy_at: Option<DateTime<Utc>>,
+    /// The `Highlights/` folder beside the session's files, as last read: on load, on a
+    /// disk check (coming back, or before a save), and after a run that wrote to it,
+    /// edits or not. Only shown: never in the session, its edits or its draft.
+    pub highlights: Arc<HighlightsRead>,
+}
+
+/// The game's `Highlights/` folder of an open source, as read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HighlightsRead {
+    /// What it holds; none when there is no such folder (an older game) or nothing in it.
+    Read(Highlights),
+    /// Why it couldn't be read (its folder couldn't be listed, a file of it read): never
+    /// taken for none.
+    Unreadable(String),
 }
 
 impl Workspace {
-    /// Reads `source` (see [`Session::load`]); a folder's file times too, in one batch.
+    /// `session` with no Highlights read (none): the tests' open sessions.
+    #[cfg(test)]
+    pub fn new(session: Session, layout: Layout, copy_at: Option<DateTime<Utc>>) -> Workspace {
+        Workspace { session, layout, copy_at, highlights: Arc::new(HighlightsRead::Read(Highlights::default())) }
+    }
+
+    /// Reads `source` (see [`Session::load`]) and its Highlights ([`read_highlights`]); a
+    /// folder's file times too, in one batch. An unreadable Highlights never stops its files
+    /// loading.
     pub fn load(fs: &dyn Fs, layout: Layout, source: SaveTarget) -> Workspace {
+        let paths = game_paths(&layout, &source);
         let copy_at = match &source {
             SaveTarget::Game(_) => None,
-            SaveTarget::Folder { .. } => {
-                let paths: Vec<PathBuf> = FileKind::ALL.into_iter().filter_map(|k| file_path(&layout, &source, k)).collect();
-                fs.stat_many(&paths).into_iter().filter_map(|i| i.ok()??.modified).max().map(DateTime::<Utc>::from)
-            }
+            SaveTarget::Folder { .. } => fs.stat_many(&paths).into_iter().filter_map(|i| i.ok()??.modified).max().map(DateTime::<Utc>::from),
         };
-        Workspace { session: Session::load(fs, &layout, source), layout, copy_at }
+        // First, its three files read in the same batch: the session's reads that follow
+        // come from the job's memory (`CachedFs`).
+        let highlights = Arc::new(read_highlights_with(fs, &layout, &source, &paths));
+        Workspace { session: Session::load(fs, &layout, source), layout, copy_at, highlights }
     }
 
     /// The same session without its undo steps ([`Session::snapshot`]), for a job.
     pub fn snapshot(&self) -> Workspace {
-        Workspace { session: self.session.snapshot(), layout: self.layout.clone(), copy_at: self.copy_at }
+        Workspace { session: self.session.snapshot(), layout: self.layout.clone(), copy_at: self.copy_at, highlights: self.highlights.clone() }
     }
+
+    /// Reads its Highlights again ([`read_highlights`]) for a disk check, its three files
+    /// in the same batch: the check's reads of them that follow come from the job's memory
+    /// (`CachedFs`).
+    pub fn reread_highlights(&mut self, fs: &dyn Fs) {
+        let paths = game_paths(&self.layout, &self.session.source);
+        self.highlights = Arc::new(read_highlights_with(fs, &self.layout, &self.session.source, &paths));
+    }
+}
+
+/// The `Highlights/` folder beside `source`'s files, read: its files listed, then all read
+/// in one batch (on the phone, a root command each; none read without a file). No folder
+/// is none, as is a source this device has no folder for; a folder that can't be listed,
+/// or a file of it that can't be read, is [`HighlightsRead::Unreadable`], never none.
+pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> HighlightsRead {
+    read_highlights_with(fs, l, source, &[])
+}
+
+/// [`read_highlights`], with `also` read in the same batch and dropped (to be read from a
+/// job's memory next).
+fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[PathBuf]) -> HighlightsRead {
+    let none = || HighlightsRead::Read(Highlights::default());
+    let Some(base) = source_dir(l, source) else { return none() };
+    let shape = Kind::Highlights.shape();
+    let unreadable = |e: io::Error| {
+        let osrs_sync::Shape::Folder { dir, .. } = shape else { return HighlightsRead::Unreadable(e.to_string()) };
+        HighlightsRead::Unreadable(format!("could not read {}: {e}", base.join(dir).display()))
+    };
+    let names = match osrs_sync::names_in(fs, &shape, &base) {
+        Ok(n) => n,
+        Err(e) => return unreadable(e),
+    };
+    let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(&base)).chain(also.iter().cloned()).collect();
+    if paths.is_empty() {
+        return none();
+    }
+    let read = fs.read_many(&paths);
+    if read.len() != paths.len() {
+        return unreadable(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
+    }
+    // The model knows the files by their own names, without the folder.
+    fn bare(n: &osrs_sync::RelName) -> &str {
+        n.as_str().split_once('/').map_or(n.as_str(), |(_, f)| f)
+    }
+    let mut files = Vec::with_capacity(names.len());
+    for (n, r) in names.iter().zip(read) {
+        match r {
+            Ok(d) => files.push((bare(n), d)),
+            Err(e) => return unreadable(e),
+        }
+    }
+    HighlightsRead::Read(Highlights::from_files(files.iter().map(|(n, d)| (*n, d.as_slice()))))
 }
 
 /// A new revision, never given out before in this run.
@@ -302,11 +377,20 @@ fn next_revision() -> u64 {
 /// Where `kind` lives for `source`; `None` when the layout has no such folder
 /// (a PC game target on a machine without the PC client).
 pub fn file_path(l: &Layout, source: &SaveTarget, kind: FileKind) -> Option<PathBuf> {
-    let dir = match source {
-        SaveTarget::Game(a) => a.base(l)?,
-        SaveTarget::Folder { dir, .. } => dir.clone(),
-    };
-    Some(dir.join(kind.file_name()))
+    Some(source_dir(l, source)?.join(kind.file_name()))
+}
+
+/// The folder `source`'s files are in (see [`file_path`]).
+fn source_dir(l: &Layout, source: &SaveTarget) -> Option<PathBuf> {
+    match source {
+        SaveTarget::Game(a) => a.base(l),
+        SaveTarget::Folder { dir, .. } => Some(dir.clone()),
+    }
+}
+
+/// Where `source`'s three files are (none when it has no folder here).
+fn game_paths(l: &Layout, source: &SaveTarget) -> Vec<PathBuf> {
+    FileKind::ALL.into_iter().filter_map(|k| file_path(l, source, k)).collect()
 }
 
 /// Reads one file: `None` if it is missing, `Err` with a reason if it can't be read.
@@ -1429,6 +1513,59 @@ mod tests {
         assert_eq!(fs.paths(), before);
         assert_eq!(rep.failures, 0);
         assert!(rep.lines.iter().any(|x| x.text == "Unchanged: entryswaps.dat"), "{:?}", rep.lines);
+    }
+
+    /// The u0 game folder's `Highlights/<name>`.
+    fn game_highlight(l: &Layout, name: &str) -> String {
+        game_file(l, FileKind::EntrySwaps).replace("entryswaps.dat", &format!("Highlights/{name}"))
+    }
+
+    /// A workspace reads the Highlights folder beside its three files, the game's and an
+    /// opened folder's alike: the names the model sees are the folder's own.
+    #[test]
+    fn workspace_reads_highlights_beside_files() {
+        let (fs, l) = seeded(PREFS);
+        fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":["2|Banker|Talk-to||Bank|Collect||||||"]}"#);
+        fs.put(&game_highlight(&l, "50_50_thl.json"), br#"{"6":["1,3,5"]}"#);
+        fs.put(&format!("{SYNC}/current/u0-5555555555555555555/Highlights/51_50_thl.json"), br#"{"6":["0,2,2","0,4,4"]}"#);
+        let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let HighlightsRead::Read(h) = &*w.highlights else { panic!("{:?}", w.highlights) };
+        assert_eq!(h.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Banker"]);
+        assert_eq!(h.markers.iter().map(|m| (m.x, m.y, m.plane)).collect::<Vec<_>>(), [(3203, 3205, 1)]);
+        assert!(h.kept.is_empty(), "every file known by its own name: {:?}", h.kept);
+        assert!(w.session.read_any() && w.session.dirty().is_empty(), "the three files read as before");
+        let (t, fl) = SaveTarget::for_folder(Path::new(&format!("{SYNC}/current/u0-5555555555555555555")), Some(Path::new(SYNC)), None).unwrap();
+        let w = Workspace::load(&fs, fl, t);
+        let HighlightsRead::Read(h) = &*w.highlights else { panic!("{:?}", w.highlights) };
+        assert_eq!((h.tags.len(), h.markers.len()), (0, 2), "the folder's own");
+    }
+
+    /// No `Highlights/` (an older game, or none made yet) reads as none, not as a failure.
+    #[test]
+    fn missing_folder_reads_empty() {
+        let (fs, l) = seeded(PREFS);
+        let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
+        assert_eq!(*w.highlights, HighlightsRead::Read(osrs_formats::Highlights::default()));
+        assert_eq!(read_highlights(&fs, &l, &SaveTarget::Game(AccountId::fixture(Place::U0))), HighlightsRead::Read(osrs_formats::Highlights::default()));
+        // A game target this device has no folder for (the PC client's, on the phone).
+        let pc = SaveTarget::Game(AccountId::new(Place::Pc, "1"));
+        assert_eq!(read_highlights(&fs, &l, &pc), HighlightsRead::Read(osrs_formats::Highlights::default()));
+    }
+
+    /// A `Highlights/` that can't be listed is unreadable, with why, never "none"; and it
+    /// never stops the account's three files from loading.
+    #[test]
+    fn unlistable_folder_is_unreadable_never_empty() {
+        let (fs, l) = seeded(PREFS);
+        fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":[]}"#);
+        fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
+        let w = Workspace::load(&fs, l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let HighlightsRead::Unreadable(why) = &*w.highlights else { panic!("read as {:?}", w.highlights) };
+        assert!(why.contains("Highlights") && why.contains("listing blocked"), "{why}");
+        for k in FileKind::ALL {
+            assert!(w.session.original(k).is_some(), "{k:?} loaded");
+        }
+        assert!(w.session.locked_reason(FileKind::Preferences2).is_none());
     }
 
     #[test]

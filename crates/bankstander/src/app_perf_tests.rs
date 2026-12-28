@@ -116,6 +116,47 @@ fn save_cost() {
     assert_eq!(got.cmds, SAVE_CMDS, "{got}");
 }
 
+/// Opening an account, and the quiet disk check on coming back: each reads its
+/// Highlights with its three files, and costs the same with Highlights files as with none
+/// (the folder listed, then its files read in the batch with the three).
+#[test]
+fn open_and_return_check_cost() {
+    let run = |with_files: bool| {
+        let (fs, l) = perf_fs();
+        if with_files {
+            let dir = game_file(&l, &AccountId::fixture(Place::U0), FileKind::EntrySwaps).replace("entryswaps.dat", "Highlights");
+            fs.inner.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Banker||||||||||"]}"#);
+            for r in ["50_50", "50_51", "51_50"] {
+                fs.inner.put(&format!("{dir}/{r}_thl.json"), br#"{"6":["0,1,1"]}"#);
+            }
+        }
+        let mut h = phone_counted(&format!("perf-open-{with_files}"), fs.clone(), l);
+        let open = cost(&mut h, &fs, |h| open_game(h, MAIN));
+        let check = cost(&mut h, &fs, |h| {
+            let a = h.state_mut().as_mut().unwrap();
+            a.ctl.check_disk(&mut a.ws, false);
+        });
+        let markers = match &*app(&h).ws.as_ref().unwrap().highlights {
+            crate::session::HighlightsRead::Read(x) => x.markers.len(),
+            crate::session::HighlightsRead::Unreadable(why) => panic!("{why}"),
+        };
+        assert_eq!(markers, if with_files { 3 } else { 0 });
+        (open, check)
+    };
+    let (open, check) = run(false);
+    eprintln!("PERF open: {open}");
+    eprintln!("PERF return check: {check}");
+    assert_eq!((open.jobs, open.cmds), (OPEN_JOBS, OPEN_CMDS), "{open}");
+    assert_eq!((check.jobs, check.cmds), (1, CHECK_CMDS), "{check}");
+    let (open_hl, check_hl) = run(true);
+    eprintln!("PERF open, 4 Highlights files: {open_hl}");
+    eprintln!("PERF return check, 4 Highlights files: {check_hl}");
+    // The account read beside the open checks the Highlights files it lists (one batch,
+    // none without a file: Task 3.4), the open's own read the same.
+    assert_eq!((open_hl.cmds, check_hl.cmds), (open.cmds + 1, check.cmds), "with Highlights files: {open_hl}; {check_hl}");
+    assert_eq!(open_hl.by.get("stat_many").copied(), open.by.get("stat_many").map(|n| n + 1), "{open_hl}");
+}
+
 /// Copy settings from an account whose game files changed since its last copy to one
 /// other account, from the Copy dialog's Next to the finished copy.
 #[test]
@@ -275,10 +316,17 @@ fn many_backups_cost_the_same() {
 // Highlights (Task 3.5): its check before the confirm lists the source's game Highlights
 // folder, to compare with the targets' (copy 69 before); the push's listing of the
 // target's Highlights joins the batch with the copy's (no more commands). A restore reads
-// the game files it writes over in one batch (restore 41 before).
+// the game files it writes over in one batch (restore 41 before). The open account's
+// Highlights read (Task 4.2) on opening, on a disk check (coming back, or before a save)
+// and on the read-back after a save: its folder listed, then its files read in one batch
+// with the three game files, which were read one by one before (open 20, return check 3,
+// save 28 before; the same with Highlights files as without).
 const REFRESH_CMDS: usize = 18;
+const OPEN_JOBS: usize = 3;
+const OPEN_CMDS: usize = 19;
+const CHECK_CMDS: usize = 2;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 28;
+const SAVE_CMDS: usize = 27;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 70;
 const BACKUP_JOBS: usize = 1;

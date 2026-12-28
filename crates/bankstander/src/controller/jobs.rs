@@ -315,8 +315,13 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
 pub(crate) struct Reread {
     /// Its revision when the run started.
     pub(crate) revision: u64,
-    /// Its files read again, if it had no unsaved changes then.
+    /// Its files read again, if the run wrote any of its three and it had no unsaved
+    /// changes then.
     pub(crate) ws: Option<Box<Workspace>>,
+    /// Whether the run wrote any of its three files (else only its Highlights).
+    pub(crate) files: bool,
+    /// Its Highlights read again, edits or not.
+    pub(crate) highlights: Arc<HighlightsRead>,
 }
 
 /// The open session as a copy starts, to read it again afterwards if the run
@@ -335,18 +340,23 @@ impl OpenAtStart {
         Some(OpenAtStart { source: s.source.clone(), layout: w.layout.clone(), revision: s.revision(), clean: s.dirty().is_empty() })
     }
 
-    /// After the run: `None` if it wrote none of the session's files.
+    /// After the run: `None` if it wrote none of the session's files (its Highlights
+    /// included). Its Highlights are always read again; its files only if the run wrote
+    /// one and it had no unsaved changes.
     pub(super) fn after(self, fs: &dyn Fs, result: &Result<Report, Refusal>) -> Option<Reread> {
-        if !result.as_ref().is_ok_and(|r| wrote_to(r, &self.source, &self.layout)) {
-            return None;
-        }
-        let ws = self.clean.then(|| Box::new(Workspace::load(fs, self.layout, self.source)));
-        Some(Reread { revision: self.revision, ws })
+        let rep = result.as_ref().ok().filter(|r| wrote_to(r, &self.source, &self.layout))?;
+        let files = written_kinds(rep, &self.source, &self.layout).iter().any(|k| k.single().is_some());
+        let ws = (files && self.clean).then(|| Box::new(Workspace::load(fs, self.layout.clone(), self.source.clone())));
+        let highlights = match &ws {
+            Some(w) => w.highlights.clone(),
+            None => Arc::new(read_highlights(fs, &self.layout, &self.source)),
+        };
+        Some(Reread { revision: self.revision, ws, files, highlights })
     }
 }
 
 /// Whether `rep` says it wrote a file of `source`: its game folder, or the folder
-/// (such as a copy in `current/`) it was opened from.
+/// (such as a copy in `current/`) it was opened from, its `Highlights/` included.
 pub(super) fn wrote_to(rep: &Report, source: &SaveTarget, l: &Layout) -> bool {
     rep.lines.iter().any(|x| wrote_line_to(x, source, l))
 }
@@ -357,7 +367,10 @@ pub(super) fn wrote_line_to(x: &osrs_sync::ReportLine, source: &SaveTarget, l: &
     match (to, source) {
         (End::Game { account, .. }, SaveTarget::Game(g)) => account == g,
         (End::Game { account, .. }, SaveTarget::Folder { dir, .. }) => account.base(l).as_deref() == Some(dir.as_path()),
-        (End::Copy { path, .. } | End::File(path), SaveTarget::Folder { dir, .. }) => path.parent() == Some(dir.as_path()),
+        (End::Copy { path, .. } | End::File(path), SaveTarget::Folder { dir, .. }) => {
+            let Shape::Folder { dir: highlights, .. } = Kind::Highlights.shape() else { return false };
+            path.parent().is_some_and(|p| p == dir || p == dir.join(highlights))
+        }
         _ => false,
     }
 }
@@ -625,5 +638,27 @@ mod tests {
         let kinds = written_kinds(&rep, &SaveTarget::Game(a.clone()), &l);
         assert_eq!(kinds, [Kind::File(FileKind::Preferences2), Kind::File(FileKind::EntrySwaps)]);
         assert!(written_kinds(&rep, &SaveTarget::Game(AccountId::new(Place::U0, "1")), &l).is_empty(), "another account's game folder");
+    }
+
+    /// A file written in the `Highlights/` folder of the open folder (an account's copy,
+    /// refreshed by a Copy or a pull) is written to it, as one beside its three files is;
+    /// one in another folder of it, or another account's, is not.
+    #[test]
+    fn wrote_line_to_sees_highlights_in_copy() {
+        let l = Layout::android_default();
+        let a = AccountId::fixture(Place::U0);
+        let dir = l.current_copies(&a);
+        let source = SaveTarget::current(&l, &a);
+        let line = |to: End| osrs_sync::ReportLine { ok: true, text: String::new(), subject: Some(Subject::Copied { from: End::Edited("x".into()), to }) };
+        let copy = |path: PathBuf| line(End::Copy { account: a.clone(), path });
+        assert!(wrote_line_to(&copy(dir.join("entryswaps.dat")), &source, &l), "beside the three files");
+        assert!(wrote_line_to(&copy(dir.join("Highlights").join("groups_hl.json")), &source, &l), "in its Highlights");
+        assert!(wrote_line_to(&line(End::File(dir.join("Highlights").join("50_50_thl.json"))), &source, &l), "in its Highlights");
+        assert!(!wrote_line_to(&copy(dir.join("Other").join("groups_hl.json")), &source, &l), "another folder of it");
+        let other = l.current_copies(&AccountId::fixture(Place::U10));
+        assert!(!wrote_line_to(&copy(other.join("Highlights").join("groups_hl.json")), &source, &l), "another account's copy");
+        // The game folder's own Highlights, by its name (as before).
+        let game = |name: &str| line(End::Game { account: a.clone(), name: RelName::new(name).unwrap() });
+        assert!(wrote_line_to(&game("Highlights/groups_hl.json"), &SaveTarget::Game(a.clone()), &l));
     }
 }

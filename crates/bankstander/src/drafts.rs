@@ -988,7 +988,7 @@ pub(crate) mod tests {
 
     /// The u0 fixtures as the open session, in a layout whose game folder is the fixtures'.
     pub(crate) fn open() -> Workspace {
-        Workspace { session: session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]), layout: Layout::android_default(), copy_at: None }
+        Workspace::new(session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]), Layout::android_default(), None)
     }
 
     pub(crate) fn edit(w: &mut Workspace, name: &str) {
@@ -1004,6 +1004,29 @@ pub(crate) mod tests {
 
     pub(crate) fn shown(_: &Workspace) -> String {
         "Test Main · Personal".into()
+    }
+
+    /// The Highlights read beside the open files are no part of its draft: an edited
+    /// session writes the same draft whatever its Highlights read as (the draft format
+    /// changes only once Highlights can be edited).
+    #[test]
+    fn drafts_unchanged_by_highlights() {
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        let written = |w: &Workspace, tag: &str| {
+            let k = Keeper::new(scratch(tag));
+            k.write_now(w, shown(w));
+            let mut d = only(&k);
+            d.at = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap().and_hms_opt(9, 0, 0).unwrap();
+            d.to_bytes().unwrap()
+        };
+        let plain = written(&w, "hl-none");
+        let tags = osrs_formats::Highlights::from_files([("groups_hl.json", br#"{"6":["2|Banker||||||||||"]}"#.as_slice())]);
+        assert_eq!(tags.tags.len(), 1);
+        w.highlights = Arc::new(crate::session::HighlightsRead::Read(tags));
+        assert_eq!(written(&w, "hl-read"), plain, "with Highlights read");
+        w.highlights = Arc::new(crate::session::HighlightsRead::Unreadable("could not read Highlights".into()));
+        assert_eq!(written(&w, "hl-unreadable"), plain, "with Highlights unreadable");
     }
 
     #[test]
