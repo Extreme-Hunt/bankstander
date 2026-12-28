@@ -1051,6 +1051,30 @@ pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     add_dialog_checks(h, out, "ground add dialog", title, "Done", &[LONG_ITEM, &exact, all]);
     tap_on(h, "Done", PointerButton::Primary);
     h.run_steps(2);
+    // The Highlighted tab, its list and its add dialog (the wildcard moves over to it).
+    ground_tab(h, "Highlighted");
+    out.extend(overflows(h, "ground highlighted"));
+    tap_on(h, "+ Highlight items\u{2026}", PointerButton::Primary);
+    h.run_steps(3);
+    let title = crate::ui::ground::HIGHLIGHT_TITLE;
+    super::add_tests::dialog_type(h, title, "ranarr p");
+    let all = "Highlight all containing \"ranarr p\" (*ranarr p*)";
+    tap_on(h, all, PointerButton::Primary); // a ✓
+    h.run_steps(2);
+    let exact = format!("Highlight exactly \"ranarr p\". {}", crate::swaps_state::UNKNOWN_NAME);
+    add_dialog_checks(h, out, "ground highlight dialog", title, "Done", &[LONG_ITEM, &exact, all]);
+    tap_on(h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    out.extend(overflows(h, "ground highlighted, one listed"));
+    ground_tab(h, "Hidden");
+}
+
+/// Taps the Ground items tab whose name starts `name` (its count follows).
+fn ground_tab(h: &mut AppHarness, name: &str) {
+    let prefix = format!("{name} \u{b7} ");
+    let tab = h.get_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(&prefix))).next().expect("the tab").rect().center();
+    tap(h, tab, PointerButton::Primary);
+    h.run_steps(3);
 }
 
 /// An item with a name too long for its row in the add dialog.

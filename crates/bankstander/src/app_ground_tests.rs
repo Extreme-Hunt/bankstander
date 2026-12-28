@@ -3,7 +3,7 @@
 
 use super::bank_tests::{assert_plain, bank_db, centre_of, retype, scratch_dir, session_prefs, tap, tap_on, wait_sync_idle};
 use super::*;
-use crate::ui::ground::ADD_TITLE;
+use crate::ui::ground::{ADD_TITLE, HIGHLIGHT_TITLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Prefs;
 
@@ -516,4 +516,149 @@ fn file_order_is_kept() {
     let mut expect = before;
     expect.push("Aaa first".to_owned());
     assert_eq!(Prefs::parse(&raw).unwrap().hidden_ground_items(), expect);
+}
+
+// ---- Highlighted items: the second list (NPC Highlights phase 1) ----------------------
+
+fn highlighted(h: &AppHarness) -> Vec<String> {
+    session_prefs(h).highlighted_ground_items().to_vec()
+}
+
+/// The phone-sized Ground screen with the small item list.
+fn ground_harness(tag: &str) -> AppHarness {
+    let mut h = harness(tag, vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    h
+}
+
+/// Taps the Highlighted tab (whatever its count).
+fn to_highlighted(h: &mut AppHarness) {
+    let tab = h.get_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Highlighted \u{b7} "))).next().unwrap().rect().center();
+    tap(h, tab, PointerButton::Primary);
+    h.run_steps(3);
+}
+
+const NOT_BOTH: &str = "A name can be hidden or highlighted, not both.";
+
+/// Two underline tabs with their counts; the Highlighted one has its own search, count,
+/// empty state and add button; the one muted line is on both.
+#[test]
+fn ground_tabs_switch_lists() {
+    let mut h = ground_harness("ground-tabs");
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden \u{b7} 96").is_some(), "the Hidden tab, counted");
+    assert!(h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 0").is_some(), "the Highlighted tab, counted");
+    assert!(h.query_by_label("+ Hide items\u{2026}").is_some());
+    assert!(h.query_by_label(NOT_BOTH).is_some(), "the line on the Hidden tab");
+    to_highlighted(&mut h);
+    assert!(h.query_by_label("Nothing is highlighted yet.").is_some());
+    assert!(h.query_by_label_contains("0\u{a0}highlighted names").is_some(), "its count line");
+    assert!(h.query_by_label("+ Highlight items\u{2026}").is_some() && h.query_by_label("+ Hide items\u{2026}").is_none(), "its own button");
+    let field = h.get_by_role(Role::TextInput).rect().center();
+    retype(&mut h, field, "zz");
+    assert!(h.query_by_label("Clear Search highlighted items").is_some(), "its own search");
+    assert!(h.query_by_label("Nothing is highlighted yet.").is_some(), "an empty list says so, searched or not");
+    assert!(h.query_by_label(NOT_BOTH).is_some(), "the line on the Highlighted tab");
+    assert!(h.query_by_role_and_label(Role::Label, "Gold ring").is_none(), "no hidden name listed");
+    assert!(dirty(&h).is_empty(), "switching edits nothing");
+    tap_on(&mut h, "Hidden \u{b7} 96", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("+ Hide items\u{2026}").is_some(), "back on Hidden");
+}
+
+/// "+ Highlight items…" opens the add picker; a tap highlights the name with a ✓ and the
+/// dialog stays open; Done; Save writes kind 4 after kind 3.
+#[test]
+fn highlight_through_the_picker() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = ground_harness("ground-highlight-picker");
+    to_highlighted(&mut h);
+    tap_on(&mut h, "+ Highlight items\u{2026}", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label(HIGHLIGHT_TITLE).is_some(), "the add dialog");
+    dialog_type(&mut h, HIGHLIGHT_TITLE, "ranarr");
+    assert!(h.query_by_label("Highlight exactly \"ranarr\"").is_some() && h.query_by_label("Highlight all containing \"ranarr\" (*ranarr*)").is_some());
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(highlighted(&h), ["Ranarr seed"]);
+    assert!(ticked(&h, "Ranarr seed") && !ticked(&h, "Ranarr weed"));
+    assert!(h.query_by_label(HIGHLIGHT_TITLE).is_some(), "still open");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 1").is_some());
+    assert!(h.query_by_label_contains("1\u{a0}highlighted name").is_some());
+    assert!(h.query_by_role_and_label(Role::Label, "Ranarr seed").is_some(), "listed");
+    assert_eq!(hidden(&h).len(), 96, "the hidden list untouched");
+    let save = centre_of(&h, "Save");
+    tap(&mut h, save, PointerButton::Primary);
+    wait_sync_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "saved");
+    let p = Prefs::parse(&std::fs::read(scratch_dir(&h).join("preferences2.dat")).unwrap()).unwrap();
+    let kinds: Vec<u16> = p.tail.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [3, 4], "kind 4 after kind 3");
+    assert_eq!(p.highlighted_ground_items(), ["Ranarr seed"]);
+}
+
+/// A highlighted row's ✕ and its hold menu's Remove take it off.
+#[test]
+fn highlighted_remove_by_cross_and_menu() {
+    let mut h = ground_harness("ground-highlight-remove");
+    let a = h.state_mut().as_mut().unwrap();
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| {
+        *p.highlighted_ground_items_mut() = ["Coins", "Bones"].map(str::to_owned).to_vec();
+    });
+    // The session bar now shows the change: the frames that lay it out.
+    h.run_steps(2);
+    to_highlighted(&mut h);
+    let cross = h.get_by_role_and_label(Role::Button, "Remove Coins").rect().center();
+    tap(&mut h, cross, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(highlighted(&h), ["Bones"]);
+    assert!(h.query_by_label("Undo Removed \"Coins\"").is_some(), "its Undo toast");
+    let row = centre_of(&h, "Bones");
+    tap(&mut h, row, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some());
+    h.get_all_by_label("Remove Bones").last().unwrap().click(); // the menu is on top
+    h.run_steps(2);
+    assert!(highlighted(&h).is_empty());
+    assert_eq!(hidden(&h).len(), 96, "the hidden list untouched");
+}
+
+/// Highlighting a hidden name takes it off the hidden list: the toast and the change
+/// sheet say so; hiding it again moves it back.
+#[test]
+fn highlighting_a_hidden_name_moves_it() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = ground_harness("ground-highlight-move");
+    assert!(hidden(&h).contains(&"Gold ring".to_owned()));
+    to_highlighted(&mut h);
+    tap_on(&mut h, "+ Highlight items\u{2026}", PointerButton::Primary);
+    h.run_steps(3);
+    dialog_type(&mut h, HIGHLIGHT_TITLE, "gold ring");
+    assert!(!ticked(&h, "Highlight exactly \"gold ring\""), "hidden is not highlighted");
+    tap_on(&mut h, "Highlight exactly \"gold ring\"", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(highlighted(&h), ["gold ring"]);
+    assert!(!hidden(&h).iter().any(|n| n.eq_ignore_ascii_case("gold ring")), "off the hidden list");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    // The toast held back while the dialog was open: a frame to measure it, one to show it.
+    h.run_steps(4);
+    assert!(h.query_by_label("Moved \"gold ring\" from Hidden to Highlighted").is_some(), "the toast says so");
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden \u{b7} 95").is_some() && h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 1").is_some());
+    super::open_changes(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Ground items: 1 change (Gold ring)").is_some(), "the sheet names the move");
+    let cancel = h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect().center();
+    tap(&mut h, cancel, PointerButton::Primary);
+    h.run_steps(3);
+    // Hidden again from the Hidden tab: back where it was, off the highlighted list.
+    let tab = centre_of(&h, "Hidden \u{b7} 95");
+    tap(&mut h, tab, PointerButton::Primary);
+    h.run_steps(3);
+    open_ground_add(&mut h, "Gold ring");
+    tap_on(&mut h, "Hide exactly \"Gold ring\"", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(highlighted(&h).is_empty());
+    assert!(hidden(&h).contains(&"Gold ring".to_owned()));
 }

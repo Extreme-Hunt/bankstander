@@ -1,7 +1,9 @@
-//! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable A-Z list with a remove × per row, and "+ Hide items…", which opens the add dialog
-//! (the matching items, then the typed name exactly and every name containing it). Only
-//! the tail of `preferences2.dat` changes.
+//! The ground items view: two underline tabs, "Hidden · N" (the names the game hides on
+//! the ground) and "Highlighted · N" (those it highlights). Each is a searchable A-Z list
+//! with a remove × per row, and "+ Hide items…" or "+ Highlight items…", which opens the
+//! add dialog (the matching items, then the typed name exactly and every name containing
+//! it). A name is in one list only: adding it to one takes it off the other, as one muted
+//! line under the list says. Only the tail of `preferences2.dat` changes.
 //!
 //! The game matches these by name (wildcards such as `*` included), in any case, so a
 //! typed name is never refused for not being an item; with the game menus loaded, one
@@ -28,19 +30,34 @@ use crate::ui::widgets::{self, MenuEntry};
 const NO_SESSION: &str = "No account open";
 /// The add dialog's title.
 pub(crate) const ADD_TITLE: &str = "Hide items";
-/// The add dialog's hint with an empty box, in the platform's word.
-pub(crate) fn add_hint() -> String {
-    format!("Type a name (* for any text). {} a result to hide it.", widgets::tap_word())
+/// The add dialog's title on the Highlighted tab.
+pub(crate) const HIGHLIGHT_TITLE: &str = "Highlight items";
+/// The add dialog's hint with an empty box for `list`, in the platform's word.
+pub(crate) fn add_hint(list: List) -> String {
+    format!("Type a name (* for any text). {} a result to {} it.", widgets::tap_word(), verb(list).to_lowercase())
 }
+
+/// What adding a name to `list` does, as a row and the button begin: "Hide", "Highlight".
+fn verb(list: List) -> &'static str {
+    match list {
+        List::Hidden => "Hide",
+        List::Highlighted => "Highlight",
+    }
+}
+
+/// The one muted line under the list.
+pub(crate) const NOT_BOTH: &str = "A name can be hidden or highlighted, not both.";
 
 #[derive(Default)]
 pub struct GroundView {
+    /// The tab shown: which list.
+    list: List,
     filter: String,
     /// The add dialog, while open.
     add: AddDialog,
     /// Its item matches.
     add_search: ItemSearch,
-    /// Why the last add was refused (shown under "+ Hide items…").
+    /// Why the last add was refused (shown under the add button).
     error: Option<String>,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
@@ -76,13 +93,15 @@ impl GroundView {
         let prefs = match session.prefs() {
             Parsed::Ok(p) => p,
             Parsed::Locked(r) => {
-                let text = format!("{name} is not understood, so its hidden ground items can't be shown ({r}). Copy settings still copies it as it is.");
+                let text = format!("{name} is not understood, so its ground items can't be shown ({r}). Copy settings still copies it as it is.");
                 return problem(ui, RichText::new(text).color(theme::DANGER));
             }
             Parsed::Missing => return problem(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),
         };
         let mut op = None;
-        let hidden = prefs.hidden_ground_items();
+        let list = self.list;
+        let hidden = list.names(prefs);
+        let what = list.label().to_lowercase();
         // Read only (see `Session::read_only`): nothing to add to.
         let enabled = session.read_only(FileKind::Preferences2).is_none();
         // In the top bar's slot there is no room for why an add was refused: it goes
@@ -98,6 +117,7 @@ impl GroundView {
             });
         });
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
+        let sides = Margin { top: 0, ..margin };
         // Columns of names on the desktop; one readable column below. The list scrolls
         // from the window's edge (its scroll bar there), the names in that column.
         let cols = columns(room);
@@ -108,8 +128,20 @@ impl GroundView {
         // File index of the name just added.
         let new = self.reveal.as_ref().and_then(|n| hidden.iter().rposition(|h| h == n));
         let max_w = if cols > 1 { f32::INFINITY } else { READABLE_W };
+        // Under the list, over the action bar: a name is in one list only.
+        egui::Panel::bottom("ground-not-both").frame(Frame::new()).resizable(false).show(ui, |ui| {
+            layout::readable(ui, max_w, |ui| {
+                Frame::new().inner_margin(Margin { top: theme::SPACE_XS as i8, bottom: theme::SPACE_XS as i8, ..sides }).show(ui, |ui| widgets::muted(ui, NOT_BOTH))
+            });
+        });
+        let counts = [List::Hidden, List::Highlighted].map(|l| format!("{} \u{b7} {}", l.label(), l.names(prefs).len()));
         let shown = layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
-            let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width());
+            let tabs = [(List::Hidden, counts[0].as_str()), (List::Highlighted, counts[1].as_str())];
+            if widgets::underline_tabs_named(ui, &mut self.list, &tabs, str::to_owned) {
+                self.show_list();
+            }
+            ui.add_space(theme::SPACE_S);
+            let r = text_input::field(ui, "ground-search", &mut self.filter, &format!("Search {what} items"), ui.available_width());
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
@@ -119,20 +151,16 @@ impl GroundView {
             let needle = self.filter.trim().to_lowercase();
             let mut shown = display_order(hidden);
             shown.retain(|&i| needle.is_empty() || hidden[i].to_lowercase().contains(&needle));
-            let summary = if needle.is_empty() {
-                count_label(hidden.len(), "hidden name")
-            } else {
-                format!("{} of {}", shown.len(), count_label(hidden.len(), "hidden name"))
-            };
+            let counted = count_label(hidden.len(), &format!("{what} name"));
+            let summary = if needle.is_empty() { counted } else { format!("{} of {counted}", shown.len()) };
             widgets::muted(ui, summary);
             ui.separator();
             if shown.is_empty() {
-                let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
+                let text = if hidden.is_empty() { format!("Nothing is {what} yet.") } else { format!("No {what} name matches.") };
                 ui.label(RichText::new(text).color(theme::MUTED));
             }
             shown
         }).inner);
-        let sides = Margin { top: 0, ..margin };
         // The columns are read top to bottom: row `r` holds every `rows`th name from `r`.
         let rows = shown.len().div_ceil(cols);
         // The row to scroll to, once, for a name just added.
@@ -150,7 +178,7 @@ impl GroundView {
                     let mut cells = (0..cols).filter_map(|c| shown.get(c * rows + r).copied());
                     if cols == 1 {
                         if let Some(i) = cells.next() {
-                            if let Some(o) = row(ui, i, &hidden[i], &mut sprites, !enabled, new == Some(i)) {
+                            if let Some(o) = row(ui, list, i, &hidden[i], &mut sprites, !enabled, new == Some(i)) {
                                 op = Some(o);
                             }
                         }
@@ -160,7 +188,7 @@ impl GroundView {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_M;
                         let w = (ui.available_width() - theme::SPACE_M * (cols - 1) as f32) / cols as f32;
                         for i in cells {
-                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, !enabled, new == Some(i))).inner {
+                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, list, i, &hidden[i], &mut sprites, !enabled, new == Some(i))).inner {
                                 op = Some(o);
                             }
                         }
@@ -190,12 +218,23 @@ impl GroundView {
         }
     }
 
-    /// "+ Hide items…" (its add dialog).
+    /// "+ Hide items…" or "+ Highlight items…" (its add dialog).
     fn add_bar(&mut self, ui: &mut Ui) {
-        if widgets::action_button(ui, "+ Hide items\u{2026}").clicked() {
-            self.add.open("ground-add", ADD_TITLE, &add_hint(), crate::add_dialog::DONE);
+        if widgets::action_button(ui, &format!("+ {} items\u{2026}", verb(self.list))).clicked() {
+            let title = match self.list {
+                List::Hidden => ADD_TITLE,
+                List::Highlighted => HIGHLIGHT_TITLE,
+            };
+            self.add.open("ground-add", title, &add_hint(self.list), crate::add_dialog::DONE);
             self.error = None;
         }
+    }
+
+    /// Another tab was chosen: its list starts unsearched, with nothing being revealed.
+    fn show_list(&mut self) {
+        self.filter.clear();
+        self.error = None;
+        self.reveal = None;
     }
 
     /// The add dialog, while it is open: the matching items, then `Hide exactly "<typed>"`
@@ -203,12 +242,13 @@ impl GroundView {
     /// don't know it) and `Hide all containing "<typed>" (*<typed>*)`; typed text with a
     /// `*` is already a pattern, one row `Hide "<typed>"`. A ✓ on each name already
     /// hidden (any case). A tapped row hides its name (a ✓ row does nothing); the dialog
-    /// stays open.
+    /// stays open. On the Highlighted tab the same with "Highlight", for that list.
     fn add_dialog(&mut self, ctx: &egui::Context, hidden: &[String], menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Op> {
         if !self.add.is_open() {
             return None;
         }
         let is_hidden = |n: &str| crate::ground_state::hidden_as(hidden, n).is_some();
+        let (list, verb) = (self.list, verb(self.list));
         let typed = self.add.query().trim().to_owned();
         let mut names = Vec::new();
         let mut rows = Vec::new();
@@ -225,20 +265,20 @@ impl GroundView {
             names.push(name);
         };
         if typed.contains('*') {
-            typed_row(format!("Hide \"{typed}\""), typed.clone(), None);
+            typed_row(format!("{verb} \"{typed}\""), typed.clone(), None);
         } else if !typed.is_empty() {
             if !item_named {
                 // Only with the menus: without them every NPC or object name would be flagged.
                 let unknown = menus.is_some() && !crate::swaps_state::known_name(menus, db, &typed);
-                typed_row(format!("Hide exactly \"{typed}\""), typed.clone(), unknown.then(|| crate::swaps_state::UNKNOWN_NAME.to_owned()));
+                typed_row(format!("{verb} exactly \"{typed}\""), typed.clone(), unknown.then(|| crate::swaps_state::UNKNOWN_NAME.to_owned()));
             }
-            typed_row(format!("Hide all containing \"{typed}\" (*{typed}*)"), format!("*{typed}*"), None);
+            typed_row(format!("{verb} all containing \"{typed}\" (*{typed}*)"), format!("*{typed}*"), None);
         }
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| icons.texture(ctx, db, id)) {
             if let AddEvent::Tapped(i) = e {
                 if rows.get(i).is_some_and(|r| !r.ticked) {
-                    op = Some(Op::Add(List::Hidden, names[i].clone()));
+                    op = Some(Op::Add(list, names[i].clone()));
                 }
             }
         }
@@ -282,15 +322,15 @@ fn columns(room: &Room) -> usize {
     }
 }
 
-/// One hidden name and its remove ×, at the row's right end (so the crosses line up down
+/// One name of `list` and its remove ×, at the row's right end (so the crosses line up down
 /// the list); the name also opens a Choose Option menu. A `new` name has the selected
 /// fill.
-fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_only: bool, new: bool) -> Option<Op> {
+fn row(ui: &mut Ui, list: List, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_only: bool, new: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     let mut op = None;
     if let Some(0) = widgets::choose_option(&resp, || vec![MenuEntry::new("Remove", Some(name))]) {
-        op = Some(Op::Remove(List::Hidden, i));
+        op = Some(Op::Remove(list, i));
     }
     if !ui.is_rect_visible(rect) {
         return op;
@@ -324,7 +364,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("ground-name-x", i)), pos.x));
     painter.galley(pos, g, theme::TEXT);
     if button.inner.clicked() {
-        op = Some(Op::Remove(List::Hidden, i));
+        op = Some(Op::Remove(list, i));
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     op

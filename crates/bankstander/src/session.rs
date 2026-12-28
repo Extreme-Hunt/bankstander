@@ -595,7 +595,12 @@ impl Session {
             }
         };
         names.sort_by_key(|n| n.to_lowercase());
-        names.dedup();
+        if area == Area::GroundItems {
+            // The game matches these in any case: a name moved in another case is one.
+            names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+        } else {
+            names.dedup();
+        }
         if names.len() > NAMED {
             names.truncate(NAMED);
             names.push("…".into());

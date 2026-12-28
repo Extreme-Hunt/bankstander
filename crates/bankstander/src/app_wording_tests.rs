@@ -88,6 +88,21 @@ fn plain_screens(h: &mut AppHarness, size: &str, out: &mut Vec<String>) {
         }
         h.run_steps(2);
         old_words(h, &format!("{size} {name}"), out);
+        if screen == Screen::Ground {
+            // The tabs are named with their counts.
+            let tab = |h: &AppHarness, name: &str| {
+                let prefix = format!("{name} \u{b7} ");
+                let label = h.get_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(&prefix))).next().expect("the tab").accesskit_node().label().unwrap().to_string();
+                label
+            };
+            let highlighted = tab(h, "Highlighted");
+            press_label(h, &highlighted);
+            h.run_steps(2);
+            old_words(h, &format!("{size} ground highlighted"), out);
+            let hidden = tab(h, "Hidden");
+            press_label(h, &hidden);
+            h.run_steps(2);
+        }
         if screen == Screen::Swaps {
             press_label(h, "Shift-click swaps file");
             h.run_steps(2);
