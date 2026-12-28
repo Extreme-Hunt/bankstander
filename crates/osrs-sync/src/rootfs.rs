@@ -531,6 +531,9 @@ fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
 
 /// How many times [`RootFs::read_many`] reads a torn file again (see [`crate::is_torn`]).
 const TORN_RETRIES: usize = 2;
+/// How long [`RootFs::read_many`] waits before reading torn files again: time for the
+/// game to finish writing them.
+const TORN_PAUSE: Duration = Duration::from_millis(200);
 
 /// What a [`read_many_scripts`] script printed, for each of its `paths` in order, read by
 /// its records, never by searching a file's bytes: a `D` record's bytes are taken by its
@@ -1991,6 +1994,7 @@ impl Fs for RootFs {
             }
             let names: Vec<String> = torn.iter().map(|&i| paths[i].file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
             log::info!("{}", log_safe(&format!("changed while read, read again: {}", names.join(", "))));
+            std::thread::sleep(TORN_PAUSE);
             let again = read(&torn.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>());
             for (i, r) in torn.into_iter().zip(again) {
                 got[i] = r;
@@ -3220,8 +3224,8 @@ mod tests {
 
     /// A file whose read was torn (its bytes short of its size, or `cat` failing: it
     /// changed, went or was replaced while read) is read again, it alone, in one more
-    /// command, up to twice: whole then, it is read; gone then, it is missing; torn each
-    /// time, it is the torn error. Nothing torn, nothing more is sent.
+    /// command after a pause, up to twice: whole then, it is read; gone then, it is
+    /// missing; torn each time, it is the torn error. Nothing torn, nothing more is sent.
     #[test]
     fn torn_reads_are_read_again() {
         let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/b.json"));
@@ -3257,7 +3261,8 @@ mod tests {
         });
         assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound, "{got:?}");
         assert_eq!(sent.len(), 2);
-        // Torn three times: still torn, after two more commands.
+        // Torn three times: still torn, after two more commands, each after a pause.
+        let started = std::time::Instant::now();
         let (got, sent) = run(|_, t, s| match s.contains(GAME_FILE) {
             true => format!("{t} 0 D 1\na\n{t} 0 Z 0\n{t} 1 D 3\nxy\n{t} 1 Z 0\n"),
             false => format!("{t} 0 D 3\nxy\n{t} 0 Z 0\n"),
@@ -3267,6 +3272,7 @@ mod tests {
         assert!(crate::fs::is_torn(e) && e.kind() != std::io::ErrorKind::NotFound, "{e}");
         assert!(e.to_string().contains("the file changed while it was read"), "{e}");
         assert_eq!(sent.len(), 3, "two more, no more: {sent:?}");
+        assert!(started.elapsed() >= TORN_PAUSE * 2, "paused before each");
         // Nothing torn: one command.
         let (got, sent) = run(|_, t, _| format!("{t} 0 D 1\na\n{t} 0 Z 0\n{t} 1 M\n"));
         assert!(got[0].is_ok() && got[1].is_err());

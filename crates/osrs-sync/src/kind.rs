@@ -322,13 +322,17 @@ fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io:
 /// read (gone meanwhile included), or a batch that answers for fewer, is an error; a
 /// file's names it.
 pub fn read_set(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
-    read_set_with(fs, shape, base, &[]).map(|(set, _)| set)
+    read_set_with(fs, shape, base, &[], false).map(|(set, _)| set)
 }
 
 /// [`read_set`], with the files `also` read in the same batch: their reads, in order,
 /// beside the set (one that fails is only its own error). With none of `shape`'s files and
-/// nothing `also`, nothing is read.
-pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf]) -> io::Result<(FileSet, Vec<io::Result<Vec<u8>>>)> {
+/// nothing `also`, nothing is read. With `gone_absent`, a file listed but gone when read
+/// (surely missing, `NotFound`, after the reads [`Fs::read_many`] tries again) is none of
+/// the set, as if it had not been listed: the set is the folder at a moment (the game
+/// deletes and makes its Highlights files anew as it runs). Any other failure is still an
+/// error.
+pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf], gone_absent: bool) -> io::Result<(FileSet, Vec<io::Result<Vec<u8>>>)> {
     let names = names_in(fs, shape, base)?;
     let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(base)).chain(also.iter().cloned()).collect();
     if paths.is_empty() {
@@ -339,7 +343,12 @@ pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf]) 
         return Err(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
     }
     let extra = read.split_off(names.len());
-    let set = names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n.clone(), d)).map_err(|e| io::Error::new(e.kind(), SetFileError { name: n.clone(), error: e }))).collect::<io::Result<FileSet>>()?;
+    let set = names
+        .into_iter()
+        .zip(read)
+        .filter(|(_, r)| !(gone_absent && r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)))
+        .map(|(n, r)| r.map(|d| (n.clone(), d)).map_err(|e| io::Error::new(e.kind(), SetFileError { name: n.clone(), error: e })))
+        .collect::<io::Result<FileSet>>()?;
     Ok((set, extra))
 }
 
@@ -520,6 +529,11 @@ mod tests {
         // A file listed that is gone by its read: an error, not a smaller set.
         fs.vanish_on_read(&format!("{BASE}/Tst/groups_hl.json"));
         assert!(read_set(&fs, &TST, base).is_err());
+        // Read as a moment of the folder: none of the set, as if not listed.
+        assert_eq!(read_set_with(&fs, &TST, base, &[], true).unwrap().0, want(&["Tst/50_50_thl.json"]));
+        // Any other failure is still an error.
+        fs.fail_reads_under(&format!("{BASE}/Tst/50_50_thl.json"));
+        assert!(read_set_with(&fs, &TST, base, &[], true).is_err());
     }
 
     /// Every set's files checked in one batch, each set's result in its place; a set that

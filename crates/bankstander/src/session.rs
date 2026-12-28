@@ -557,9 +557,10 @@ impl Workspace {
 
 /// The `Highlights/` folder beside `source`'s files, read: its files listed, then all read
 /// in one batch (on the phone, a root command each; none read without a file), and what
-/// they read as. No folder is none, as is a source this device has no folder for; a folder
-/// that can't be listed, or a file of it that can't be read, is
-/// [`HighlightsRead::Unreadable`] (with no files), never none.
+/// they read as. No folder is none, as is a source this device has no folder for; a file
+/// listed but gone by its read is none of it (the read is of a moment: the game makes its
+/// files anew as it runs); a folder that can't be listed, or a file of it that can't be
+/// read, is [`HighlightsRead::Unreadable`] (with no files), never none.
 pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> (HighlightsRead, FileSet) {
     read_highlights_with(fs, l, source, &[])
 }
@@ -569,7 +570,7 @@ pub fn read_highlights(fs: &dyn Fs, l: &Layout, source: &SaveTarget) -> (Highlig
 fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[PathBuf]) -> (HighlightsRead, FileSet) {
     let Some(base) = source_dir(l, source) else { return (HighlightsRead::Read(Highlights::default()), FileSet::new()) };
     let shape = Kind::Highlights.shape();
-    let set = match osrs_sync::read_set_with(fs, &shape, &base, also) {
+    let set = match osrs_sync::read_set_with(fs, &shape, &base, also, true) {
         Ok((set, _)) => set,
         Err(e) => {
             let at = match shape {
@@ -593,8 +594,6 @@ fn unreadable_why(e: &std::io::Error) -> String {
     let name = f.name.as_str().rsplit('/').next().unwrap_or_default();
     if osrs_sync::is_torn(&f.error) {
         format!("{name} changed while it was being read. The game may be writing it.")
-    } else if f.error.kind() == std::io::ErrorKind::NotFound {
-        format!("{name} was gone when it was read. The game may be writing it.")
     } else {
         format!("reading {name} failed. The log has the details.")
     }
@@ -2440,19 +2439,43 @@ mod tests {
         assert!(w.session.locked_reason(FileKind::Preferences2).is_none());
     }
 
-    /// A listed Highlights file that can't be read (here gone between the listing and the
-    /// read; the listing itself succeeds) makes the whole read unreadable, naming that
-    /// file; never a read without it.
+    /// A listed Highlights file gone by its read (the listing itself succeeds; the game
+    /// deletes and makes its files anew as it runs) is none of the folder as read, as if
+    /// not listed: the read is of a moment. The others are read; nothing is unreadable.
     #[test]
-    fn unreadable_file_is_unreadable_naming_it() {
+    fn gone_file_is_absent() {
         let (fs, l) = seeded(PREFS);
         fs.put(&game_highlight(&l, "groups_hl.json"), br#"{"6":[]}"#);
         fs.put(&game_highlight(&l, "50_50_thl.json"), br#"{"6":["0,1,1"]}"#);
         fs.vanish_on_read(&game_highlight(&l, "groups_hl.json"));
         let w = Workspace::load(&fs, l.clone(), SaveTarget::Game(AccountId::fixture(Place::U0)));
-        let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
-        assert_eq!(why, "groups_hl.json was gone when it was read. The game may be writing it.");
+        let HighlightsRead::Read(h) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
+        assert_eq!(h.markers.len(), 1, "the other file read");
+        let names: Vec<String> = w.session.highlights_base_files().keys().map(|n| n.to_string()).collect();
+        assert_eq!(names, ["Highlights/50_50_thl.json"], "the gone file none of it");
+        assert_eq!(w.session.highlights_editable(), Ok(()));
         assert!(FileKind::ALL.into_iter().all(|k| w.session.original(k).is_some()), "the three files loaded");
+    }
+
+    /// A file the edits are in, gone by its read: the edits rebase as on a file the game
+    /// deleted (they stay, shown over the folder as read), and once it reads again they go
+    /// over it with the game's lines: nothing lost. (A save writes only over what its own
+    /// check read, with the game closed: a file gone then is gone.)
+    #[test]
+    fn gone_edited_file_rebases_as_gone() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5"]))]);
+        assert_eq!(s.mark_tile(3210, 3205, 0), Ok(true));
+        let both = written_lines(&s, "50_50_thl.json").unwrap();
+        assert_eq!(both.len(), 2);
+        fs.vanish_on_read(&game_highlight(&l, "50_50_thl.json"));
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!((s.highlights_editable(), s.changes()), (Ok(()), 1), "the edit stays");
+        assert_eq!(marked(&s), [(3210, 3205, 0)], "over the folder as read");
+        assert!(s.highlights_kept().is_empty());
+        fs.clear_failures();
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), both, "over the game's again: nothing lost");
+        assert_eq!(s.changes(), 1);
     }
 
     /// A Highlights file whose read was torn (the game writing it) is said plainly, by

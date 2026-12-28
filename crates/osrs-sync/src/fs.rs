@@ -938,11 +938,14 @@ mod mem {
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
-        /// Ends what [`MemFs::fail_writes_under`] and [`MemFs::fail_reads_under`] started.
+        /// Ends what [`MemFs::fail_writes_under`], [`MemFs::fail_reads_under`],
+        /// [`MemFs::vanish_on_read`] and [`MemFs::tear_reads`] started.
         pub fn clear_failures(&self) {
             let mut st = self.state.lock().unwrap();
             st.fail_prefixes.clear();
             st.fail_read_prefixes.clear();
+            st.vanish_on_read.clear();
+            st.torn_reads.clear();
         }
         /// Makes `read` of `p` find nothing while `info` still sees it: a file deleted
         /// between the two.
