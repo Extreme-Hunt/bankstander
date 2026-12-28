@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Highlights, LineEdit, Prefs, SwapFile};
 use osrs_sync::{same_version, save_profile, version_of, FileKind, FileSet, Fs, Kind, Layout, Refused, RelName, Report, SaveTarget, Unusable, Versions};
 
+use crate::drafts::HlOp;
 use crate::swaps_state::sort_lines;
 
 /// What kind of edit can't be written, without quoting it (the text may be private):
@@ -1446,6 +1447,63 @@ impl Session {
             self.bump();
         }
         kept
+    }
+
+    /// The Highlights edits as a draft keeps them: the lines added, then those removed.
+    pub fn highlight_ops(&self) -> Vec<HlOp> {
+        let e = &self.hl_edits;
+        e.add.iter().cloned().map(HlOp::Add).chain(e.remove.iter().cloned().map(HlOp::Remove)).collect()
+    }
+
+    /// A draft's Highlights edits `ops` put back over the folder as read now, as a rebase
+    /// keeps edits over the game's changes: a remove takes out the lines of its entry the
+    /// folder has now (the game may have written it anew) and is none when it has none; an
+    /// add of an entry the folder has already is none. The ops of a file that can't take
+    /// them now (it no longer reads, or would grow past 1 MiB; or the whole folder can't
+    /// be read) are left out: returns how many. Not an undo step (as files put back from a
+    /// draft aren't): the Highlights steps go, and each area with edits counts one. A new
+    /// revision when any op went in.
+    pub fn apply_highlight_ops(&mut self, ops: &[HlOp]) -> usize {
+        if ops.is_empty() {
+            return 0;
+        }
+        if !matches!(*self.hl_read, HighlightsRead::Read(_)) {
+            return ops.len();
+        }
+        let mut edits = self.hl_edits.clone();
+        let mut skipped = 0;
+        let files: BTreeSet<&str> = ops.iter().map(|o| o.edit().file.as_str()).collect();
+        for f in files {
+            let mut trial = edits.clone();
+            let of: Vec<&HlOp> = ops.iter().filter(|o| o.edit().file == f).collect();
+            for op in &of {
+                match op {
+                    HlOp::Add(e) => trial.add(e.clone(), None),
+                    HlOp::Remove(e) => {
+                        trial.remove(e.clone());
+                    }
+                }
+            }
+            match hl_apply(&self.hl_base, &trial.of_file(f)) {
+                Ok(_) => edits = trial,
+                Err(e) => {
+                    log::warn!("draft: {} Highlights edits not restored: {e}", of.len());
+                    skipped += of.len();
+                }
+            }
+        }
+        if edits == self.hl_edits {
+            return skipped;
+        }
+        self.hl_edits = edits;
+        self.prune_highlight_edits();
+        self.undo.retain(|s| s.model.kind() != Kind::Highlights);
+        self.redo.retain(|s| s.model.kind() != Kind::Highlights);
+        self.snack = None;
+        self.hl_view = OnceLock::new();
+        self.bump();
+        self.count_highlight_areas();
+        skipped
     }
 
     /// The Highlights folder read anew (`read`, its `files`), its edits dropped with their
@@ -4120,6 +4178,83 @@ mod tests {
         rebase_from(&mut s, &fs, &l);
         assert_eq!(written_lines(&s, "45_51_thl.json"), None, "the game's line, not written again");
         assert_eq!(marked(&s).len(), 2);
+    }
+
+    /// A draft of `s`'s Highlights edits alone, of the u0 game.
+    fn hl_draft(s: &Session, l: &Layout) -> crate::drafts::Draft {
+        crate::drafts::Draft {
+            shown: "Test Main · Personal".into(),
+            at: NaiveDate::from_ymd_opt(2026, 12, 28).unwrap().and_hms_opt(9, 0, 0).unwrap(),
+            source: game(),
+            layout: l.clone(),
+            files: Vec::new(),
+            highlights: s.highlight_ops(),
+        }
+    }
+
+    /// A draft's Highlights edits go back over the folder as read at the restore, as a
+    /// rebase keeps them: an untag and an unmark follow their entries to the lines the
+    /// game rewrote them as, a tag the game made too is no change, and the game's other
+    /// changes stay. Not an undo step; each area counts one change.
+    #[test]
+    fn restore_rebases_ops() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[CLERK_BARE, ELF])), ("50_50_thl.json", hl_file(&["1,03,5", "0,9,9"]))]);
+        assert_eq!(s.untag(CLERK_BARE), Ok(true));
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(s.tag_all("Zz Game", &["Attack"]), Ok(true));
+        let d = hl_draft(&s, &l);
+        assert_eq!(d.highlights.len(), 4);
+        // Meanwhile the game rewrites the tag padded and the marker unpadded, tags the same
+        // NPC as the draft did and another one.
+        let game_tag = osrs_formats::tag_line("Zz Game", &["Attack"]).unwrap();
+        let other = osrs_formats::tag_line("Zz Other", &["Pick"]).unwrap();
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[ELF, CLERK, &game_tag, &other]).as_bytes());
+        fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&["0,9,9", "1,3,5"]).as_bytes());
+        let mut now = Session::load(&fs, &l, game());
+        let rev = now.revision();
+        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 4 });
+        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], 0));
+        assert_ne!(now.revision(), rev);
+        assert_eq!(tag_lines(&now), [ELF, game_tag.as_str(), other.as_str()], "still untagged; the game's tags stay");
+        assert_eq!(marked(&now), [(2934, 3282, 0), (3209, 3209, 0)]);
+        assert_eq!(written_lines(&now, "groups_hl.json").unwrap(), [ELF, game_tag.as_str(), other.as_str()]);
+        assert_eq!(written_lines(&now, "50_50_thl.json").unwrap(), ["0,9,9"]);
+        assert_eq!(now.dirty(), [Kind::Highlights]);
+        assert_eq!((now.changes(), now.areas_unsaved()), (2, vec![Area::NpcHighlights, Area::TileMarkers]));
+        assert_eq!(now.undo(), None, "not an undo step");
+        // Its draft holds the edits as they are now.
+        assert_eq!(now.highlight_ops().len(), 3);
+    }
+
+    /// A draft's Highlights edits of a file that can't be edited now (it no longer reads)
+    /// are left out and counted; the others go back. With the folder unreadable none do,
+    /// and with nothing else to restore the draft has nothing to restore.
+    #[test]
+    fn restore_skips_when_unreadable() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.untag(ELF), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        let d = hl_draft(&s, &l);
+        fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
+        let mut now = Session::load(&fs, &l, game());
+        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 1 });
+        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], 2), "the tag and the untag");
+        assert_eq!(marked(&now), [(2934, 3282, 0)]);
+        assert!(tag_lines(&now).is_empty(), "nothing read of the file");
+        assert_eq!(written_lines(&now, "groups_hl.json"), None, "never written");
+        assert_eq!((now.dirty(), now.areas_unsaved()), (vec![Kind::Highlights], vec![Area::TileMarkers]));
+        assert_eq!(crate::drafts::hl_skip_line(2), "2 Highlights changes are not restored: the files they change can't be edited now.");
+        assert_eq!(crate::drafts::hl_skip_line(1), "1 Highlights change is not restored: the file it changes can't be edited now.");
+        // The whole folder unreadable: none go back.
+        fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
+        let mut now = Session::load(&fs, &l, game());
+        assert!(matches!(&*now.highlights(), HighlightsRead::Unreadable(_)));
+        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Nothing(vec![]));
+        let rev = now.revision();
+        assert_eq!(now.apply_highlight_ops(&d.highlights), 3);
+        assert_eq!((now.revision(), now.dirty()), (rev, vec![]), "nothing changed");
     }
 
     /// An untag kept by an undo step follows the entry too: untagged, then a tile marked

@@ -85,7 +85,8 @@ impl Controller {
         let Some(w) = ws.as_mut() else { return };
         let Some(held) = self.drafts.held_of(&w.session.source) else { return };
         let drafts::Found::Ready { apply, .. } = drafts::check(&held, &w.session) else { return };
-        let bad = drafts::restore(&held, &mut w.session, &apply);
+        // A held draft holds files only (see `Keeper::hold`).
+        let (bad, _) = drafts::restore(&held, &mut w.session, &apply);
         let applied: Vec<FileKind> = apply.into_iter().filter(|k| !bad.contains(k)).collect();
         if applied.is_empty() {
             return;

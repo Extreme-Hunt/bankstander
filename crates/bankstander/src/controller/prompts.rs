@@ -965,7 +965,7 @@ impl Controller {
             }
         }
         let Some(mut ask) = self.prompts.draft.take() else { return };
-        let Found::Ready { apply, merged, skip, .. } = &ask.found else {
+        let Found::Ready { apply, merged, skip, highlights, .. } = &ask.found else {
             assert!(!matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs), "Restore is offered only when ready");
             return self.draft_dropped(ws, ask, answer);
         };
@@ -980,12 +980,15 @@ impl Controller {
         }
         match answer {
             // Only skipped files are left: they stay drafted for a later start.
-            DraftAnswer::UseTheirs if apply.is_empty() => self.next_draft(ws),
+            DraftAnswer::UseTheirs if apply.is_empty() && *highlights == 0 => self.next_draft(ws),
             DraftAnswer::Restore | DraftAnswer::UseTheirs => {
                 let mut new = *ask.ws;
-                let bad = drafts::restore(&ask.stored.draft, &mut new.session, &apply);
+                let (bad, lost) = drafts::restore(&ask.stored.draft, &mut new.session, &apply);
                 for k in bad {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
+                }
+                if lost > 0 {
+                    out.toasts.push(Toast::new(drafts::hl_skip_line(lost), ToastKind::Failed, Vec::new()));
                 }
                 self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
                 self.drafts.hold(&ask.stored.draft, &new.session.source, &read_only);

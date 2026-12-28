@@ -6,7 +6,7 @@ use osrs_sync::retention::Keep;
 
 use crate::controller::{area_list, retention_rows, DraftAnswer, DraftBlock, VersionAsk};
 use crate::session::Area;
-use crate::drafts::Found;
+use crate::drafts::{self, Found};
 
 /// The red "Delete…" of the account `label` (accessible name "Delete <label>"), on a row of
 /// its own, left-aligned, a gap below the buttons above it, so it can't be tapped by
@@ -340,9 +340,12 @@ impl AccountsScreen {
         let d = &ask.stored.draft;
         let at = draft_time(d.at, chrono::Utc::now(), &chrono::Local);
         // By area, as the change sheet names them; the files folded.
-        let areas: Vec<Area> = d.files.iter().flat_map(|f| crate::session::areas_changed(f.kind, &f.bytes, f.opened.as_deref())).collect();
+        let mut areas: Vec<Area> = d.files.iter().flat_map(|f| crate::session::areas_changed(f.kind, &f.bytes, f.opened.as_deref())).collect();
+        areas.extend(d.highlights.iter().map(|op| op.area()));
         let areas: Vec<Area> = Area::ALL.into_iter().filter(|a| areas.contains(a)).collect();
-        let files: Vec<String> = d.files.iter().map(|f| f.kind.file_name().to_string()).collect();
+        let mut files: Vec<String> = d.files.iter().map(|f| f.kind.file_name().to_string()).collect();
+        let hl_files: std::collections::BTreeSet<&str> = d.highlights.iter().map(|op| op.edit().file.as_str()).collect();
+        files.extend(hl_files.into_iter().map(|f| format!("Highlights/{f}")));
         let mut lines = vec![format!("Unsaved: {}", area_list(&areas))];
         let shown = ctl.draft_name(d);
         let block = ctl.draft_block(ws);
@@ -351,7 +354,7 @@ impl AccountsScreen {
                 lines.push(if block == Some(DraftBlock::Busy) { DRAFT_BUSY } else { DRAFT_OLDER }.into());
                 (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
-            Found::Ready { changed, skip, merged, .. } => {
+            Found::Ready { changed, skip, merged, highlights, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
                 }
@@ -367,6 +370,9 @@ impl AccountsScreen {
                     }
                 }
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
+                if d.highlights.len() > *highlights {
+                    lines.push(drafts::hl_skip_line(d.highlights.len() - highlights));
+                }
                 let title = format!("Restore unsaved changes to {shown} from {at}?");
                 if clashing.is_empty() {
                     (title, &["Restore", "Discard draft"])
@@ -378,6 +384,9 @@ impl AccountsScreen {
             }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
+                if !d.highlights.is_empty() {
+                    lines.push(drafts::hl_skip_line(d.highlights.len()));
+                }
                 lines.push(DRAFT_NOTHING.into());
                 (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }

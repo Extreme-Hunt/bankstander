@@ -8,7 +8,8 @@
 //! - **What:** the source and its layout, how it is shown, the time, and for each changed
 //!   file its edited bytes, the bytes the session was opened from and their hash. A
 //!   restore over a file the game changed since merges the edits with it, as Keep my
-//!   edits does ([`restore`]).
+//!   edits does ([`restore`]). The Highlights edits go in as the lines added and removed
+//!   ([`HlOp`]), put back over the folder as read then ([`Session::apply_highlight_ops`]).
 //! - **One per source:** each source's draft is its own file, named by a hash of the
 //!   source; a new draft replaces only its own source's.
 //! - **Removed** after a Save or a Discard of the edits it holds (only that source's).
@@ -24,9 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::NaiveDateTime;
+use osrs_formats::LineEdit;
 use osrs_sync::{write_atomic, AccountId, FileKind, Layout, SaveTarget};
 
-use crate::session::{Session, Workspace};
+use crate::session::{Area, Session, Workspace};
 
 /// The shortest time between two periodic drafts, in seconds.
 pub(crate) const INTERVAL: f64 = 30.0;
@@ -39,6 +41,12 @@ pub(crate) const INTERVAL: f64 = 30.0;
 /// carries announced as `bytes <n>`. Raise the version only for a change older readers
 /// must not read past (a known line's meaning changes, say).
 const MAGIC: &str = "bankstander draft 2";
+/// The first line of a draft holding Highlights edits (`hl-add` and `hl-remove` lines,
+/// see [`HlOp`]); one without them is still written as format 2, byte for byte. A format
+/// 2 reader would skip those lines as unknown and restore the rest, losing them without a
+/// word (or refuse a draft of them alone as holding no files): the version tells it
+/// instead that this draft isn't one it reads, so it moves it aside whole, once.
+const MAGIC_HL: &str = "bankstander draft 3";
 const TIME: &str = "%Y-%m-%dT%H:%M:%S";
 
 /// Where drafts are kept, in the app's private storage, never in the sync folder: beside
@@ -87,6 +95,61 @@ pub(crate) struct DraftFile {
     pub opened: Option<Vec<u8>>,
 }
 
+/// One Highlights edit of a draft: a line added to or removed from a file of the folder
+/// (by its own name), as the session's edits hold it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HlOp {
+    Add(LineEdit),
+    Remove(LineEdit),
+}
+
+impl HlOp {
+    /// The line it adds or removes.
+    pub(crate) fn edit(&self) -> &LineEdit {
+        match self {
+            HlOp::Add(e) | HlOp::Remove(e) => e,
+        }
+    }
+
+    /// The area of the Highlights its file holds: tile markers in a region file, else the
+    /// NPC highlights.
+    pub(crate) fn area(&self) -> Area {
+        match osrs_formats::region_of(&self.edit().file) {
+            Some(_) => Area::TileMarkers,
+            None => Area::NpcHighlights,
+        }
+    }
+
+    /// Its draft line's key and value: `hl-add ["<file>","<line>"]`. The value is a JSON
+    /// array, so any character of the file's name or the line (a line break, a quote)
+    /// goes in escaped, and comes back as it was.
+    fn to_line(&self) -> (&'static str, String) {
+        let key = match self {
+            HlOp::Add(_) => "hl-add",
+            HlOp::Remove(_) => "hl-remove",
+        };
+        let e = self.edit();
+        (key, serde_json::to_string(&[&e.file, &e.line]).expect("two strings"))
+    }
+
+    /// The op of a draft line (`key` and `value`, see [`Self::to_line`]).
+    fn of_line(key: &str, value: &str) -> Result<HlOp, String> {
+        let [file, line]: [String; 2] = serde_json::from_str(value).map_err(|_| "a Highlights line is unreadable")?;
+        let e = LineEdit { file, line };
+        Ok(if key == "hl-add" { HlOp::Add(e) } else { HlOp::Remove(e) })
+    }
+}
+
+/// The line of the start-up question, and the toast after a restore, saying that `n` of a
+/// draft's Highlights edits are not restored (their files can't be edited now), in the
+/// style of [`Skip::line`].
+pub(crate) fn hl_skip_line(n: usize) -> String {
+    match n {
+        1 => "1 Highlights change is not restored: the file it changes can't be edited now.".into(),
+        n => format!("{n} Highlights changes are not restored: the files they change can't be edited now."),
+    }
+}
+
 /// A draft read from disk.
 pub(crate) struct Stored {
     pub draft: Draft,
@@ -105,6 +168,8 @@ pub(crate) struct Draft {
     /// The layout the session was saved with.
     pub layout: Layout,
     pub files: Vec<DraftFile>,
+    /// The Highlights edits (format 3; none in a format 2 draft).
+    pub highlights: Vec<HlOp>,
 }
 
 /// Appends the line `key value`; a value can't hold a line break.
@@ -189,7 +254,8 @@ impl Draft {
     /// The draft's file contents: text lines, each file's bytes after its line.
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
-        out.extend_from_slice(format!("{MAGIC}\n").as_bytes());
+        let magic = if self.highlights.is_empty() { MAGIC } else { MAGIC_HL };
+        out.extend_from_slice(format!("{magic}\n").as_bytes());
         put(&mut out, "time", &self.at.format(TIME).to_string())?;
         put(&mut out, "shown", &self.shown)?;
         match &self.source {
@@ -217,6 +283,10 @@ impl Draft {
                 out.push(b'\n');
             }
         }
+        for op in &self.highlights {
+            let (key, value) = op.to_line();
+            put(&mut out, key, &value)?;
+        }
         out.extend_from_slice(b"end\n");
         Ok(out)
     }
@@ -224,12 +294,14 @@ impl Draft {
     /// Reads a draft file; `Err` says what is wrong with it.
     pub(crate) fn parse(b: &[u8]) -> Result<Draft, String> {
         let mut r = Reader { rest: b };
-        if r.line()? != MAGIC {
-            return Err("it is not a draft this version reads".into());
-        }
+        let hl = match r.line()? {
+            MAGIC => false,
+            MAGIC_HL => true,
+            _ => return Err("it is not a draft this version reads".into()),
+        };
         let (mut at, mut shown, mut game, mut dir, mut backup) = (None, None, None, None, None);
         let (mut sync, mut u0, mut u10, mut pc) = (None, None, None, None);
-        let mut files = Vec::new();
+        let (mut files, mut highlights) = (Vec::new(), Vec::new());
         loop {
             let l = r.line()?;
             if l == "end" {
@@ -259,6 +331,8 @@ impl Draft {
                         _ => return Err("an opened line is out of place".into()),
                     }
                 }
+                // Format 3 only: in a format 2 draft they are a later build's lines.
+                "hl-add" | "hl-remove" if hl => highlights.push(HlOp::of_line(key, value)?),
                 // A later build's line (see `MAGIC`): skipped, with its bytes if it has any.
                 _ => {
                     if let Some(n) = value.strip_prefix("bytes ") {
@@ -281,10 +355,11 @@ impl Draft {
         };
         let layout = Layout { sync_dir, u0_users, u10_users, pc_users: pc };
         let (Some(at), Some(shown)) = (at, shown) else { return Err("its time or name is missing".into()) };
-        if files.is_empty() {
+        // A format 3 draft may hold Highlights edits alone.
+        if files.is_empty() && (!hl || highlights.is_empty()) {
             return Err("it holds no files".into());
         }
-        Ok(Draft { shown, at, source, layout, files })
+        Ok(Draft { shown, at, source, layout, files, highlights })
     }
 }
 
@@ -320,13 +395,16 @@ impl Skip {
 /// What a draft's source holds now, read afresh at start-up.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Found {
-    /// Restore applies the files `apply` (never empty). Those the game changed since are
+    /// Restore applies the files `apply` and `highlights` of the draft's Highlights edits
+    /// (not both none). Those the game changed since are
     /// in `merged` with what both changed (the clashes; none: a clean merge) when the
     /// draft holds their opened-from bytes; `changed`: another of them no longer matches
     /// the draft's hash, and goes back whole over the newer file (a draft without usable
-    /// opened-from bytes: damaged). The files in `skip` are not applied, and why.
-    Ready { changed: bool, apply: Vec<FileKind>, skip: Vec<(FileKind, Skip)>, merged: Vec<(FileKind, Vec<String>)> },
-    /// None of the drafted files can be applied, and why.
+    /// opened-from bytes: damaged). The files in `skip` are not applied, and why; nor are
+    /// the Highlights edits but `highlights` (their files can't be edited now).
+    Ready { changed: bool, apply: Vec<FileKind>, skip: Vec<(FileKind, Skip)>, merged: Vec<(FileKind, Vec<String>)>, highlights: usize },
+    /// None of the drafted files nor Highlights edits can be applied, and why (for the
+    /// files).
     Nothing(Vec<(FileKind, Skip)>),
     /// The source is gone: none of its files is there.
     Gone,
@@ -338,15 +416,22 @@ pub(crate) enum Found {
 /// [`Draft::restore_target`]). A drafted file is applied only where `now` read and
 /// understood it, or where it is missing now and was missing then too: a locked or
 /// missing file is never written (`Session::save`), so it is never made an edit either.
-/// An old copy's account whose game holds none of the files is gone.
+/// An old copy's account whose game holds none of the files is gone, and so is a source
+/// that holds none now when the draft has Highlights edits (they are never put into a
+/// folder that is gone). The Highlights edits apply as [`Session::apply_highlight_ops`]
+/// puts them back: all but those of a file that can't be edited now.
 pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
     if now.nothing_read() {
         let why = FileKind::ALL.into_iter().find_map(|k| now.locked_reason(k)).unwrap_or_default();
         return Found::Unreadable(why.to_string());
     }
-    if !now.read_any() && (now.source != draft.source || draft.files.iter().any(|f| f.base.is_some())) {
+    if !now.read_any() && (now.source != draft.source || draft.files.iter().any(|f| f.base.is_some()) || !draft.highlights.is_empty()) {
         return Found::Gone;
     }
+    let highlights = match draft.highlights.len() {
+        0 => 0,
+        n => n - now.clone().apply_highlight_ops(&draft.highlights),
+    };
     let (mut apply, mut skip) = (Vec::new(), Vec::new());
     for f in &draft.files {
         let why = if let Some(r) = now.locked_reason(f.kind) {
@@ -367,7 +452,7 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
             None => apply.push(f.kind),
         }
     }
-    if apply.is_empty() {
+    if apply.is_empty() && highlights == 0 {
         return Found::Nothing(skip);
     }
     let (mut changed, mut merged) = (false, Vec::new());
@@ -380,7 +465,7 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
             None => changed = true,
         }
     }
-    Found::Ready { changed, apply, skip, merged }
+    Found::Ready { changed, apply, skip, merged, highlights }
 }
 
 /// The bytes `f`'s edits were made over, when the file as read `now` differs from them
@@ -394,11 +479,14 @@ fn merge_base<'a>(f: &'a DraftFile, now: &Session) -> Option<&'a [u8]> {
 /// Puts `draft`'s files `apply` back into `s`, its restore target read afresh, as
 /// unsaved edits: a file the game changed since is merged with it where the draft holds
 /// its opened-from bytes (what both changed takes the draft's, as Keep my changes does);
-/// any other goes back whole. Returns the files whose bytes couldn't be read back.
-pub(crate) fn restore(draft: &Draft, s: &mut Session, apply: &[FileKind]) -> Vec<FileKind> {
+/// any other goes back whole. Then the draft's Highlights edits go back over the folder
+/// as read now ([`Session::apply_highlight_ops`]). Returns the files whose bytes couldn't
+/// be read back, and how many Highlights edits couldn't be put back.
+pub(crate) fn restore(draft: &Draft, s: &mut Session, apply: &[FileKind]) -> (Vec<FileKind>, usize) {
     let files: Vec<&DraftFile> = draft.files.iter().filter(|f| apply.contains(&f.kind)).collect();
     let whole: Vec<&DraftFile> = files.into_iter().filter(|f| merge_base(f, s).and_then(|o| s.merge_draft(f.kind, o, &f.bytes)).is_none()).collect();
-    s.apply_edits(whole.iter().map(|f| (f.kind, f.bytes.as_slice())))
+    let bad = s.apply_edits(whole.iter().map(|f| (f.kind, f.bytes.as_slice())));
+    (bad, s.apply_highlight_ops(&draft.highlights))
 }
 
 /// What [`Keeper::offer`] asks of the app this frame.
@@ -617,14 +705,8 @@ impl Keeper {
                 return false;
             }
         };
-        // Highlights edits are unsaved (the guard asks about them) but not drafted yet: the
-        // draft format holds only the three files (format 3, with them, comes later). With
-        // them alone no empty draft is written, and this run's draft of files edited back
-        // goes, as without them; the log says they weren't kept.
-        if s.dirty().contains(&osrs_sync::Kind::Highlights) {
-            log::info!("draft: Highlights changes aren't kept in a draft yet");
-        }
-        if files.is_empty() {
+        let highlights = s.highlight_ops();
+        if files.is_empty() && highlights.is_empty() {
             let mut st = self.state();
             self.remove_own(&mut st, &s.source);
             st.last = Some(rev);
@@ -636,6 +718,7 @@ impl Keeper {
             source: s.source.clone(),
             layout: snap.ws.layout.clone(),
             files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash), opened: s.original(kind).map(<[u8]>::to_vec) }).collect(),
+            highlights,
         };
         // The invariant of `State::held`: each held file goes in, in place of the session's
         // own edits of that file, if any (that file is editable again, but the held edits
@@ -757,7 +840,8 @@ impl Keeper {
         }
         let mut st = self.state();
         st.held.retain(|d| d.source != *source);
-        st.held.push(Draft { source: source.clone(), files, ..draft.clone() });
+        // Only files are held: the Highlights edits went into the session.
+        st.held.push(Draft { source: source.clone(), files, highlights: Vec::new(), ..draft.clone() });
     }
 
     fn delete_file(path: &Path) {
@@ -851,7 +935,7 @@ impl Keeper {
     pub(crate) fn drop_files(&self, stored: &Stored, drop: &[FileKind]) -> Stored {
         let mut draft = stored.draft.clone();
         draft.files.retain(|f| !drop.contains(&f.kind));
-        if draft.files.is_empty() {
+        if draft.files.is_empty() && draft.highlights.is_empty() {
             self.remove(stored);
             return Stored { draft };
         }
@@ -921,11 +1005,12 @@ pub(crate) mod tests {
                 DraftFile { kind: FileKind::EntrySwaps, bytes: b"1\nA,B\n\nwith\nbreaks\n".to_vec(), base: Some(hash(SWAPS)), opened: Some(SWAPS.to_vec()) },
                 DraftFile { kind: FileKind::Preferences2, bytes: PREFS.to_vec(), base: None, opened: None },
             ],
+            highlights: Vec::new(),
         }
     }
 
     fn same(a: &Draft, b: &Draft) {
-        assert_eq!((&a.shown, a.at, &a.source, &a.files), (&b.shown, b.at, &b.source, &b.files));
+        assert_eq!((&a.shown, a.at, &a.source, &a.files, &a.highlights), (&b.shown, b.at, &b.source, &b.files, &b.highlights));
         let (la, lb) = (&a.layout, &b.layout);
         assert_eq!((&la.sync_dir, &la.u0_users, &la.u10_users, &la.pc_users), (&lb.sync_dir, &lb.u0_users, &lb.u10_users, &lb.pc_users));
     }
@@ -940,8 +1025,9 @@ pub(crate) mod tests {
         same(&Draft::parse(&f.to_bytes().unwrap()).unwrap(), &f);
     }
 
-    /// Drafts are format 2 (any other first line doesn't read: the draft is ignored like
-    /// a damaged one); an `opened` line belongs after a file.
+    /// Drafts are format 2 (or 3, with Highlights edits; any other first line doesn't
+    /// read: the draft is ignored like a damaged one); an `opened` line belongs after a
+    /// file.
     #[test]
     fn only_format_2_drafts_read() {
         let v2 = sample().to_bytes().unwrap();
@@ -1038,30 +1124,152 @@ pub(crate) mod tests {
         assert_eq!(written(&w, "hl-unreadable"), plain, "with Highlights unreadable");
     }
 
-    /// Until drafts hold Highlights edits, they are unsaved but never drafted: alone they
-    /// write no (empty) draft and drop this run's draft of files edited back, with a log
-    /// line saying so; beside file edits the draft holds the files only.
+    /// A format 2 draft as this build's Phase 4 wrote it, byte for byte: a game's
+    /// entryswaps edited over the file as opened, and an entryswapsalt that wasn't there.
+    const PHASE4_DRAFT: &[u8] = b"bankstander draft 2\ntime 2026-12-09T18:52:04\nshown Test Main \xc2\xb7 Personal\ngame u0-5555555555555555555\nsync /s/sync\nu0 /s/u0\nu10 /s/u10\npc /s/pc\nfile entryswaps.dat 07f8bc07b4ba5002 18\n1\nZz drafted,Drop\n\nopened 2\n1\n\nfile entryswapsalt.dat - 6\n1\nA,B\n\nend\n";
+
+    /// The draft [`PHASE4_DRAFT`] holds.
+    fn phase4_draft() -> Draft {
+        Draft {
+            shown: "Test Main · Personal".into(),
+            at: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap(),
+            source: SaveTarget::Game(AccountId::fixture(Place::U0)),
+            layout: Layout { sync_dir: "/s/sync".into(), u0_users: "/s/u0".into(), u10_users: "/s/u10".into(), pc_users: Some("/s/pc".into()) },
+            files: vec![
+                DraftFile { kind: FileKind::EntrySwaps, bytes: b"1\nZz drafted,Drop\n".to_vec(), base: Some(hash(b"1\n")), opened: Some(b"1\n".to_vec()) },
+                DraftFile { kind: FileKind::EntrySwapsAlt, bytes: b"1\nA,B\n".to_vec(), base: None, opened: None },
+            ],
+            highlights: Vec::new(),
+        }
+    }
+
+    /// A draft written before drafts held Highlights edits reads as it did, with none, and
+    /// this build writes the same draft to the same bytes.
     #[test]
-    fn highlights_edits_are_logged_not_drafted_yet() {
-        crate::test_log::init();
-        let note = "Highlights changes aren't kept in a draft yet";
-        let before = logged_about(note);
-        let k = Keeper::new(scratch("hl-only"));
+    fn phase4_draft_reads_unchanged() {
+        let d = Draft::parse(PHASE4_DRAFT).unwrap();
+        same(&d, &phase4_draft());
+        assert!(d.highlights.is_empty());
+        assert_eq!(d.to_bytes().unwrap(), PHASE4_DRAFT);
+    }
+
+    fn add(file: &str, line: &str) -> HlOp {
+        HlOp::Add(LineEdit { file: file.into(), line: line.into() })
+    }
+
+    fn remove(file: &str, line: &str) -> HlOp {
+        HlOp::Remove(LineEdit { file: file.into(), line: line.into() })
+    }
+
+    /// A draft with no Highlights edits stays format 2, byte for byte as before: written
+    /// from a session with file edits only, and from one whose Highlights edit was undone.
+    #[test]
+    fn no_highlights_stays_format_2() {
+        let bytes = phase4_draft().to_bytes().unwrap();
+        assert_eq!(bytes, PHASE4_DRAFT);
+        let k = Keeper::new(scratch("hl-format-2"));
         let mut w = open();
         edit(&mut w, "Zz one");
-        assert!(k.offer(Some(&w), shown, 0.0) != Offer::Idle);
         k.write_now(&w, shown(&w));
-        assert_eq!(only(&k).files.len(), 1, "the file edit drafted");
-        w.session.undo();
+        let plain = std::fs::read(k.path(&w.session.source)).unwrap();
+        assert!(plain.starts_with(b"bankstander draft 2\n"));
+        assert_eq!(only(&k).highlights, []);
         assert_eq!(w.session.mark_tile(2934, 3282, 0), Ok(true));
-        assert_eq!(w.session.dirty(), [osrs_sync::Kind::Highlights], "unsaved");
+        w.session.undo();
         k.write_now(&w, shown(&w));
-        assert!(k.load().is_empty(), "no empty draft, and the files' draft edited back went");
-        assert!(logged_about(note) > before, "said in the log");
+        let back = std::fs::read(k.path(&w.session.source)).unwrap();
+        assert!(back.starts_with(b"bankstander draft 2\n"), "a Highlights edit undone: format 2");
+        assert!(!back.windows(3).any(|x| x == b"hl-"));
+    }
+
+    /// A draft with Highlights edits is format 3 and reads back with them; one may hold
+    /// them alone. The keeper drafts a session's Highlights edits, alone or with file
+    /// edits, at every write as it does the files'.
+    #[test]
+    fn format_3_round_trip() {
+        let mut d = phase4_draft();
+        d.highlights = vec![add("groups_hl.json", "2|Testwick Clerk|Talk-to||Bank||||||"), remove("50_50_thl.json", "1,3,5"), add("50_50_thl.json", "0,4,5")];
+        let bytes = d.to_bytes().unwrap();
+        assert!(bytes.starts_with(b"bankstander draft 3\n"));
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains("\nhl-add [\"groups_hl.json\",\"2|Testwick Clerk|Talk-to||Bank||||||\"]\nhl-remove [\"50_50_thl.json\",\"1,3,5\"]\n"), "{text}");
+        same(&Draft::parse(&bytes).unwrap(), &d);
+        d.files.clear();
+        same(&Draft::parse(&d.to_bytes().unwrap()).unwrap(), &d);
+        // Neither files nor Highlights edits: not a draft.
+        d.highlights.clear();
+        assert!(Draft::parse(&d.to_bytes().unwrap()).is_err());
+        // A format 2 draft never takes Highlights lines: they are a later build's.
+        let v2 = insert_before(PHASE4_DRAFT, b"end\n", b"hl-add [\"groups_hl.json\",\"x\"]\n");
+        assert_eq!(Draft::parse(&v2).unwrap().highlights, []);
+
+        let k = Keeper::new(scratch("hl-format-3"));
+        let mut w = open();
+        assert_eq!(w.session.mark_tile(2934, 3282, 0), Ok(true));
+        assert!(k.offer(Some(&w), shown, 0.0) != Offer::Idle, "Highlights edits alone are offered");
+        assert!(k.flush(), "and written");
+        let d = only(&k);
+        assert_eq!((d.files.len(), d.highlights.clone()), (0, w.session.highlight_ops()));
+        assert_eq!(d.highlights.len(), 1);
         edit(&mut w, "Zz two");
         k.write_now(&w, shown(&w));
         let d = only(&k);
-        assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::EntrySwaps], "the files only");
+        assert_eq!((d.files.len(), d.highlights.len()), (1, 1));
+        // Edited back: the draft goes, as for files.
+        w.session.undo();
+        w.session.undo();
+        k.write_now(&w, shown(&w));
+        assert!(k.load().is_empty());
+    }
+
+    /// An older build, whose reader knows format 2 only, moves a format 3 draft aside once
+    /// as `.damaged` and applies none of it. Checked on this build's path for a first line
+    /// it doesn't know, which is the format 2 reader's unchanged: `parse` refuses any first
+    /// line but the ones it knows before reading a line more, and `load` moves a draft that
+    /// doesn't read aside. A format 3 draft's first line is not format 2's, so that reader
+    /// refuses it the same way. (With format 2's first line it would have skipped the
+    /// Highlights lines as unknown and restored the files alone: why the version is new.)
+    #[test]
+    fn format_3_moved_aside_by_v2_reader() {
+        let mut d = phase4_draft();
+        d.highlights = vec![add("groups_hl.json", "2|Testwick Clerk||||||||||")];
+        let v3 = d.to_bytes().unwrap();
+        assert!(!v3.starts_with(format!("{MAGIC}\n").as_bytes()), "not format 2's first line");
+        // A later format, as format 3 is to an older build.
+        let later = [b"bankstander draft 4".as_slice(), &v3[MAGIC_HL.len()..]].concat();
+        assert!(Draft::parse(&later).is_err());
+        let dir = scratch("hl-v2-reader");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name_of(&d.source));
+        std::fs::write(&path, &later).unwrap();
+        let k = Keeper::new(dir.clone());
+        assert!(k.load().is_empty(), "nothing of it offered");
+        assert!(!path.exists());
+        let aside = dir.join(format!("{}.damaged", file_name_of(&d.source)));
+        assert_eq!(std::fs::read(&aside).unwrap(), later, "moved aside whole");
+        assert!(k.load().is_empty(), "and once");
+        assert_eq!(std::fs::read(&aside).unwrap(), later);
+        // Format 2's first line over the format 3 body: the files alone would come back.
+        let as_v2 = [MAGIC.as_bytes(), &v3[MAGIC_HL.len()..]].concat();
+        let read = Draft::parse(&as_v2).unwrap();
+        assert_eq!((read.files.len(), read.highlights.len()), (2, 0));
+    }
+
+    /// Any character of a line or a file's name round-trips: a line break, quotes, a
+    /// backslash, a bracket, text in other scripts; the draft stays one line per edit.
+    #[test]
+    fn line_break_in_line_escaped() {
+        let mut d = phase4_draft();
+        d.highlights = vec![add("groups_hl.json", "2|Two\nlines \"quoted\" \\ ] end"), remove("odd \"name\"\n.json", "ünïcödé|\u{2028}|\r")];
+        let bytes = d.to_bytes().unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with("hl-")).count(), 2);
+        assert!(text.lines().any(|l| l == r#"hl-add ["groups_hl.json","2|Two\nlines \"quoted\" \\ ] end"]"#), "{text}");
+        same(&Draft::parse(&bytes).unwrap(), &d);
+        // A line that isn't two strings: refused.
+        for bad in [&b"hl-add [\"groups_hl.json\"]\n"[..], b"hl-add groups_hl.json x\n", b"hl-remove [\"a\",\"b\",\"c\"]\n"] {
+            assert!(Draft::parse(&insert_before(&bytes, b"end\n", bad)).is_err());
+        }
     }
 
     #[test]
@@ -1411,9 +1619,9 @@ pub(crate) mod tests {
         let w = open();
         let mut d = sample();
         d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(SWAPS)), opened: None }];
-        assert_eq!(check(&d, &w.session), Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![], highlights: 0 });
         d.files[0].base = Some(hash(b"other"));
-        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![], highlights: 0 });
         assert_eq!(check(&d, &session_with(&[])), Found::Gone);
         let fs = osrs_sync::MemFs::new();
         let l = Layout::android_default();
@@ -1543,7 +1751,7 @@ pub(crate) mod tests {
         let mut d = sample();
         let opened = b"1\nNot,What\n".to_vec();
         d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(b"other")), opened: Some(opened) }];
-        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![], highlights: 0 });
         let line = "draft: entryswaps.dat's opened-from bytes don't match its hash; restored whole";
         assert!(crate::test_log::lines().iter().any(|l| l == line), "logged");
     }
@@ -1560,7 +1768,7 @@ pub(crate) mod tests {
         let now = session_with(&[(FileKind::EntrySwaps, SWAPS)]);
         assert_eq!(
             check(&d, &now),
-            Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps, FileKind::EntrySwapsAlt], skip: vec![(FileKind::Preferences2, Skip::Gone)], merged: vec![] }
+            Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps, FileKind::EntrySwapsAlt], skip: vec![(FileKind::Preferences2, Skip::Gone)], merged: vec![], highlights: 0 }
         );
         // A file not understood now, and a damaged draft of another.
         let mut now = session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::Preferences2, PREFS)]);

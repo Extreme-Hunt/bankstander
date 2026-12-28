@@ -498,6 +498,49 @@ fn game_file(l: &Layout, k: FileKind) -> String {
     main().base(l).unwrap().join(k.file_name()).to_string_lossy().replace('\\', "/")
 }
 
+/// The main account's Highlights file `name`, as the in-memory folders name it.
+fn game_highlight(l: &Layout, name: &str) -> String {
+    main().base(l).unwrap().join("Highlights").join(name).to_string_lossy().replace('\\', "/")
+}
+
+/// Highlights edits survive a close as a draft and come back at the next start: the
+/// question names their areas and the files in the detail; those of a file the game
+/// since made unreadable are counted in it and in a toast after the restore, and the
+/// rest are unsaved again.
+#[test]
+fn highlights_draft_restored_after_a_restart() {
+    let edit = |w: &mut Workspace| {
+        assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        assert_eq!(w.session.mark_tile(2934, 3282, 0), Ok(true));
+    };
+    let (mut h, fs, l, d) = restart_with_draft_of("draft-hl", edit, |fs, l| fs.put(&game_highlight(l, "groups_hl.json"), b"{"));
+    assert_eq!(d.highlights.len(), 2, "drafted at the close");
+    assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
+    assert!(h.query_by_label("Unsaved: Ground items, NPC highlights and Tile markers").is_some(), "by area");
+    let skipped = crate::drafts::hl_skip_line(1);
+    assert!(h.query_by_label(&skipped).is_some(), "the tag can't be restored, and is said so");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2), osrs_sync::Kind::Highlights]);
+    let crate::session::HighlightsRead::Read(shown) = &*s.highlights() else { panic!("unreadable") };
+    assert_eq!(shown.markers.iter().map(|m| (m.x, m.y, m.plane)).collect::<Vec<_>>(), [(2934, 3282, 0)]);
+    assert!(shown.tags.is_empty());
+    assert!(app(&h).toasts.texts_for_test().contains(&skipped), "{:?}", app(&h).toasts.texts_for_test());
+    assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).as_deref(), Some(&b"{"[..]), "never written");
+    // Kept as this run's draft as it was (the tag in it too) until the session is edited:
+    // then it holds what the session has.
+    close(&mut h);
+    assert_eq!(draft(&h).unwrap().highlights.len(), 2);
+    let a = h.state_mut().as_mut().unwrap();
+    assert_eq!(a.ws.as_mut().unwrap().session.mark_tile(3203, 3205, 1), Ok(true));
+    h.run_steps(1);
+    close(&mut h);
+    let d = draft(&h).unwrap();
+    assert_eq!(d.highlights.len(), 2);
+    assert!(d.highlights.iter().all(|op| op.area() == crate::session::Area::TileMarkers), "{:?}", d.highlights);
+}
+
 /// Removes every file of the main account's game folder.
 fn remove_main_game(fs: &MemFs, l: &Layout) {
     for k in FileKind::ALL {
@@ -573,6 +616,7 @@ fn put_game_draft(h: &AppHarness) -> Draft {
         source: source.clone(),
         layout: l,
         files: vec![crate::drafts::DraftFile { kind: FileKind::EntrySwaps, bytes: crate::test_support::SWAPS.to_vec(), base: Some(crate::drafts::hash(crate::test_support::SWAPS)), opened: None }],
+        highlights: Vec::new(),
     };
     let file = file_of(h, &source);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
