@@ -4,10 +4,11 @@
 
 use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
+use crate::highlights_state::LabelIndex;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
 use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
-use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
+use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_LABELS, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
 use osrs_items::IconError;
@@ -190,10 +191,114 @@ fn no_labels_groups_by_position_and_says_build() {
     // The menus not built: said, with where to build them; once built, not.
     assert!(app(&h).menus.index.is_none());
     assert!(shows(&h, BUILD_MENUS), "says to build the menus");
+    assert!(!shows(&h, NO_LABELS));
+    // Built without labels (an older index): said so, with what to do.
     h.state_mut().as_mut().unwrap().menus.index = Some(Arc::new(super::sample_menus(2778)));
     h.run_steps(2);
     assert!(!shows(&h, BUILD_MENUS));
-    assert!(shows(&h, "Around 3232, 3232"), "still by position (no labels yet), not regrouped");
+    assert_eq!(painted(&h, NO_LABELS).first().map(|p| p.1), Some(theme::MUTED), "says the menus have no place names");
+    assert!(shows(&h, "Around 3232, 3232"), "still by position");
+    // Labels or not, a place is never a region number.
+    for n in h.query_all_by(|_| true) {
+        for t in n.accesskit_node().label().into_iter().chain(n.accesskit_node().value()) {
+            assert!(!t.contains("region"), "{t:?}");
+        }
+    }
+}
+
+/// The sample menus with made-up map labels: Testville by the (50, 50) markers, Testford
+/// by the (45, 51) one, a large label (a kingdom) over both, and one far away.
+fn menus_with_labels() -> Arc<osrs_menus::MenuIndex> {
+    let label = |name: &str, plane: u8, x: u32, y: u32, size: u8| osrs_menus::MapLabel { name: name.into(), x, y, plane, size };
+    let labels = vec![
+        label("Testville", 0, 3205, 3205, 0),
+        label("Testford", 0, 2930, 3280, 1),
+        label("Kingdom of Testia", 0, 3100, 3250, osrs_menus::LABEL_LARGE),
+        label("Testmoor", 0, 1000, 1000, 0),
+    ];
+    Arc::new(super::sample_menus(2778).with_labels(Some(labels)))
+}
+
+/// The sample with a marker near no label: (60, 60).
+fn sample_with_far_marker() -> Arc<HighlightsRead> {
+    read_of(&files(&[BANKER], &[("50_50_thl.json", &["0,3,5", "1,10,0"]), ("45_51_thl.json", &["0,54,18"]), ("60_60_thl.json", &["0,0,0"])]))
+}
+
+#[test]
+fn markers_grouped_by_place_with_counts() {
+    let mut h = harness("hl-by-place", PHONE);
+    wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().menus.index = Some(menus_with_labels());
+    set_read(&mut h, sample_with_far_marker());
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    to_markers(&mut h);
+    // Named by the nearest label, named places first (by name), then by position.
+    let heads = ["Testford, 1\u{a0}tile", "Testville, 2\u{a0}tiles", "Around 3872, 3872, 1\u{a0}tile"];
+    let tops: Vec<f32> = heads.iter().map(|l| h.get_by_role_and_label(Role::Heading, l).rect().top()).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "in that order: {tops:?}");
+    assert!(!shows(&h, "Kingdom of Testia") && !shows(&h, "Testmoor"), "a large label or a far one names nothing");
+    assert!(!shows(&h, "Around 3232, 3232") && !shows(&h, "Around 2912, 3296"), "no position names where a label is near");
+    // Under its name, each place's markers: Testville's both floors.
+    let (town, a, b) = (painted(&h, "Testville")[0].0, painted(&h, "3203, 3205")[0].0, painted(&h, "3210, 3200")[0].0);
+    let next = painted(&h, "Around 3872, 3872")[0].0;
+    assert!(town.bottom() < a.top() && a.bottom() < b.top() && b.bottom() < next.top(), "{town:?} {a:?} {b:?} {next:?}");
+    assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "labels known: no line about them");
+    // The search looks in the places' names.
+    let field = h.get_by_role(Role::TextInput).rect().center();
+    retype(&mut h, field, "testv");
+    assert!(shows(&h, "Testville") && !shows(&h, "Testford") && !shows(&h, "Around 3872, 3872"), "only Testville matches");
+    // The map page is titled by the marker's place, its floors counting the place's markers.
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    assert!(map_shown(&h) && shows(&h, "Testville") && shows(&h, "3210, 3200 \u{b7} Floor 1"));
+    for label in ["Ground, 1 here", "Floor 1, 1 here", "Floor 2, none here"] {
+        assert!(h.query_by_role_and_label(Role::RadioButton, label).is_some(), "{label}");
+    }
+    drop(h);
+    // Side by side: the list's headings and the map's title (the first place, none picked).
+    let mut h = harness("hl-by-place-desk", DESKTOP);
+    wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().menus.index = Some(menus_with_labels());
+    set_read(&mut h, sample_with_far_marker());
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    to_markers(&mut h);
+    assert!(h.query_by_role_and_label(Role::Heading, "Testville, 2\u{a0}tiles").is_some());
+    assert_eq!(painted(&h, "Testford").len(), 2, "a heading in the list and the map's title");
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Ground, 1 here").is_some(), "Testford's one marker counted");
+}
+
+#[test]
+fn labels_arriving_mid_visit_dont_regroup() {
+    let mut h = on_highlights("hl-labels-mid", PHONE, sample_with_far_marker());
+    to_markers(&mut h);
+    assert!(shows(&h, "Around 3232, 3232") && shows(&h, BUILD_MENUS));
+    let n = app(&h).highlights.places_for_test().groupings();
+    // The menus are built (with labels) while the list shows: it stays as it was.
+    h.state_mut().as_mut().unwrap().menus.index = Some(menus_with_labels());
+    h.run_steps(5);
+    assert!(shows(&h, "Around 3232, 3232") && !shows(&h, "Testville"), "not regrouped mid-visit");
+    assert_eq!(app(&h).highlights.places_for_test().groupings(), n);
+    assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "the line follows the menus");
+    // A new read while the list shows is grouped again, still as on entry (by position).
+    set_read(&mut h, sample_with_far_marker());
+    assert!(shows(&h, "Around 3232, 3232") && !shows(&h, "Testville"));
+    // The next visit names places by the labels.
+    h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
+    h.run_steps(3);
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    to_markers(&mut h);
+    assert!(shows(&h, "Testville") && !shows(&h, "Around 3232, 3232"), "labels known on entry are used");
+    assert!(shows(&h, "Around 3872, 3872"), "a marker near no label keeps its position name");
+    // The labels are made once for the menus in use, not per frame; new menus, new labels.
+    let made = |h: &mut AppHarness| h.state_mut().as_mut().unwrap().menus.labels().map(|l| l as *const LabelIndex);
+    let first = made(&mut h);
+    h.run_steps(3);
+    assert!(first.is_some() && made(&mut h) == first);
+    h.state_mut().as_mut().unwrap().menus.index = Some(Arc::new(super::sample_menus(2778)));
+    assert_eq!(made(&mut h), None, "menus without labels have none");
 }
 
 #[test]

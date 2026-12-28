@@ -13,6 +13,7 @@ use osrs_menus::MenuIndex;
 use crate::background::{panic_for_log, spawn, Repaint, PANIC_TEXT_LOGGED};
 use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels;
+use crate::highlights_state::LabelIndex;
 use crate::icons::Icons;
 use crate::map_tiles::{self, MapTiles};
 use crate::menus::{self, MenusJob, Refreshed};
@@ -276,11 +277,28 @@ struct MenusState {
     unchecked: bool,
     /// Where those runs download from (OpenRS2; tests swap in their own).
     source: menus::Source,
+    /// The map labels of the menus in use, made once per index (see [`MenusState::labels`]).
+    labels: Option<(Arc<MenuIndex>, Option<LabelIndex>)>,
 }
 
 impl Default for MenusState {
     fn default() -> MenusState {
-        MenusState { index: None, load: None, available: None, rx: None, forced: false, unchecked: false, source: menus::Source::OPENRS2 }
+        MenusState { index: None, load: None, available: None, rx: None, forced: false, unchecked: false, source: menus::Source::OPENRS2, labels: None }
+    }
+}
+
+impl MenusState {
+    /// The menus' map labels, ready for naming places: `None` while the menus aren't built
+    /// or were built without labels. Made once for each index in use, not per frame.
+    fn labels(&mut self) -> Option<&LabelIndex> {
+        let Some(ix) = &self.index else {
+            self.labels = None;
+            return None;
+        };
+        if !self.labels.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, ix)) {
+            self.labels = Some((ix.clone(), ix.labels().map(LabelIndex::new)));
+        }
+        self.labels.as_ref().and_then(|(_, l)| l.as_ref())
     }
 }
 
@@ -1470,7 +1488,8 @@ impl App {
                 // No margin, as Ground items: Phase 5's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &self.ws {
-                        self.highlights.ui(ui, &self.room, &w.highlights, self.menus.index.is_some(), &mut self.map_tiles);
+                        let built = self.menus.index.is_some();
+                        self.highlights.ui(ui, &self.room, &w.highlights, built, self.menus.labels(), &mut self.map_tiles);
                     }
                 });
             }

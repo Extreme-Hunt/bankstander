@@ -1,7 +1,9 @@
 //! Item, NPC and object right-click menu options, built at run time from the newest
 //! oldschool/live cache on OpenRS2: the item definitions (index 2, group 10), NPC
 //! definitions (index 2, group 9) and object (loc) definitions (index 2, group 6), split
-//! into files by the index-2 reference table.
+//! into files by the index-2 reference table. With them, the world map's place names:
+//! the map elements (index 2, group 35) named by the icons of the world map's areas
+//! (index 19, group 1), when those read as expected (else the index has no labels).
 //!
 //! The result is a small name -> options index saved on the device next to the fonts.
 //!
@@ -10,20 +12,24 @@
 //! No Jagex data is bundled or committed: tests synthesise definitions.
 
 mod archive;
+mod areadef;
 mod itemdef;
 mod npcdef;
 mod objdef;
+mod worldmap;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use osrs_js5::{format_err, latest_cache, CacheInfo, OpenRs2, RefTable};
+use osrs_js5::{format_err, latest_cache, CacheInfo, GroupInfo, OpenRs2, RefTable};
 use serde::{Deserialize, Serialize};
 
 pub use archive::split_group;
+pub use areadef::{decode_area, AreaDef};
 pub use itemdef::{decode_item, ItemDef, Param, WORN_PARAMS};
 pub use npcdef::{decode_npc, NpcDef};
 pub use objdef::{decode_object, ObjectDef};
+pub use worldmap::{decode_compositemap, MapIcon};
 
 pub use osrs_js5::{CachesJson, Validators};
 
@@ -35,11 +41,19 @@ const CONFIG: u32 = 2;
 const OBJECTS: u32 = 6;
 const NPCS: u32 = 9;
 const ITEMS: u32 = 10;
+/// The world map's elements (their texts), in the config index.
+const AREAS: u32 = 35;
+/// The world map index; its groups 0 (each area's details) and 1 (each area's
+/// composite: squares, zones, icons) hold a file per map area, in the same order.
+const WORLDMAP: u32 = 19;
+const WORLDMAP_DETAILS: u32 = 0;
+const WORLDMAP_COMPOSITE: u32 = 1;
 
 const FILE: &str = "menus.json";
 /// Bumped when the saved shape changes; an older file then loads as `None` (and the
 /// start-up check builds it again). 2: inventory options kept per slot, with sub-ops.
-/// 3: object (loc) actions added.
+/// 3: object (loc) actions added. (The map labels came later without a bump: an older
+/// index reads as having none, and an older app ignores them.)
 const FORMAT: u32 = 3;
 
 /// The option the client adds to every inventory menu, after option 3.
@@ -133,6 +147,24 @@ impl ItemMenus {
     }
 }
 
+/// A place name on the game's world map: a map element's text where an icon puts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapLabel {
+    /// On one line (the game's line breaks are spaces), trimmed, never empty.
+    pub name: String,
+    /// The world tile it is at.
+    pub x: u32,
+    pub y: u32,
+    pub plane: u8,
+    /// Its text size: [`LABEL_SMALL`], [`LABEL_MEDIUM`] or [`LABEL_LARGE`].
+    pub size: u8,
+}
+
+/// A map label's text sizes. Large ones name oceans and kingdoms.
+pub const LABEL_SMALL: u8 = 0;
+pub const LABEL_MEDIUM: u8 = 1;
+pub const LABEL_LARGE: u8 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MenuIndex {
     format: u32,
@@ -147,6 +179,10 @@ pub struct MenuIndex {
     npcs: BTreeMap<String, Vec<String>>,
     /// Objects with a name and at least one action.
     objects: BTreeMap<String, Vec<String>>,
+    /// The world map's place names; `None` when they weren't built (an index saved
+    /// before they were, or a cache whose map data didn't read as expected).
+    #[serde(default)]
+    labels: Option<Vec<MapLabel>>,
 }
 
 impl MenuIndex {
@@ -180,6 +216,7 @@ impl MenuIndex {
             items: items.into_iter().map(|(k, v)| (key(&k), v)).collect(),
             npcs: npcs.into_iter().map(|(k, v)| (key(&k), v)).collect(),
             objects: BTreeMap::new(),
+            labels: None,
         }
     }
 
@@ -187,6 +224,17 @@ impl MenuIndex {
     pub fn with_objects(mut self, objects: impl IntoIterator<Item = (String, Vec<String>)>) -> MenuIndex {
         self.objects.extend(objects.into_iter().map(|(k, v)| (key(&k), v)));
         self
+    }
+
+    /// This index with these map labels (`None`: not built).
+    pub fn with_labels(mut self, labels: Option<Vec<MapLabel>>) -> MenuIndex {
+        self.labels = labels;
+        self
+    }
+
+    /// The world map's place names, if they were built.
+    pub fn labels(&self) -> Option<&[MapLabel]> {
+        self.labels.as_deref()
     }
 
     pub fn item_count(&self) -> usize {
@@ -223,6 +271,7 @@ impl MenuIndex {
             items: BTreeMap::new(),
             npcs: BTreeMap::new(),
             objects: BTreeMap::new(),
+            labels: None,
         };
         // Definitions sharing a name (charges, variants) are merged slot by slot, so
         // the result keeps the game's order: e.g. "Drop" and "Destroy" both stay last.
@@ -350,18 +399,91 @@ pub fn fetch_caches_json(since: &Validators) -> Result<CachesJson, MenuError> {
     OpenRs2::new().caches_json_since(since)
 }
 
+/// Where a build gets one cache's reference tables and groups: OpenRS2 (tests use their
+/// own).
+pub trait CacheSource {
+    /// Index `archive`'s reference table, decompressed.
+    fn reference_table(&self, archive: u32) -> Result<Vec<u8>, MenuError>;
+    /// Group `g` of index `archive`, decompressed (checked against its CRC).
+    fn group(&self, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, MenuError>;
+}
+
+/// One cache on OpenRS2.
+struct Remote {
+    rs2: OpenRs2,
+    cache: u32,
+}
+
+impl CacheSource for Remote {
+    fn reference_table(&self, archive: u32) -> Result<Vec<u8>, MenuError> {
+        self.rs2.reference_table(self.cache, archive)
+    }
+
+    fn group(&self, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, MenuError> {
+        self.rs2.group(self.cache, archive, g)
+    }
+}
+
 /// Builds the index from the newest live cache listed in `caches_json`.
 pub fn fetch_index_with(caches_json: &str) -> Result<MenuIndex, MenuError> {
     let cache = latest_cache(caches_json)?;
-    let rs2 = OpenRs2::new();
-    let reftable = rs2.reference_table(cache.id, CONFIG)?;
-    let table = RefTable::parse(&reftable)?;
+    build_from(cache, &Remote { rs2: OpenRs2::new(), cache: cache.id })
+}
+
+/// Builds the index of `cache` from `src`: the config index's reference table and groups
+/// 10, 9 and 6 (failing if any fails), then the map labels (see [`fetch_labels`]; any
+/// failure there is an index without labels).
+pub fn build_from(cache: CacheInfo, src: &impl CacheSource) -> Result<MenuIndex, MenuError> {
+    let in_cache = |e: MenuError| format_err(format!("cache {}: {e}", cache.id));
+    let reftable = src.reference_table(CONFIG)?;
+    let table = RefTable::parse(&reftable).map_err(in_cache)?;
     let group = |id| {
         let g = table.group(id).ok_or_else(|| format_err(format!("cache {}: the reference table has no group {id}", cache.id)))?;
-        rs2.group(cache.id, CONFIG, g)
+        src.group(CONFIG, g)
     };
     let (items, npcs, objects) = (group(ITEMS)?, group(NPCS)?, group(OBJECTS)?);
-    MenuIndex::build(cache, &reftable, &items, &npcs, &objects).map_err(|e| format_err(format!("cache {}: {e}", cache.id)))
+    let ix = MenuIndex::build(cache, &reftable, &items, &npcs, &objects).map_err(in_cache)?;
+    Ok(ix.with_labels(fetch_labels(&table, src).ok()))
+}
+
+/// The world map's place names: index 19's reference table, then (once it has the shape
+/// expected: as many composite files as area details) config group 35 and index 19 group
+/// 1. Three downloads.
+fn fetch_labels(config: &RefTable, src: &impl CacheSource) -> Result<Vec<MapLabel>, MenuError> {
+    let areas = config.group(AREAS).ok_or_else(|| format_err(format!("the config index has no group {AREAS}")))?;
+    let worldmap = RefTable::parse(&src.reference_table(WORLDMAP)?)?;
+    let group = |id| worldmap.group(id).ok_or_else(|| format_err(format!("the world map index has no group {id}")));
+    let (details, composite) = (group(WORLDMAP_DETAILS)?, group(WORLDMAP_COMPOSITE)?);
+    if details.files.len() != composite.files.len() {
+        return Err(format_err(format!("the world map has {} areas but {} composite files", details.files.len(), composite.files.len())));
+    }
+    let area_bytes = src.group(CONFIG, areas)?;
+    let composite_bytes = src.group(WORLDMAP, composite)?;
+    decode_labels(areas, &area_bytes, composite, &composite_bytes)
+}
+
+/// The labels of config group 35 (`areas`, its bytes `area_bytes`) and index 19 group 1
+/// (`composite`, its bytes `composite_bytes`): every icon whose element has a name. Each
+/// composite file must read to its exact end; an element that fails to decode is left
+/// out (its icons name nothing).
+pub fn decode_labels(areas: &GroupInfo, area_bytes: &[u8], composite: &GroupInfo, composite_bytes: &[u8]) -> Result<Vec<MapLabel>, MenuError> {
+    let mut named: BTreeMap<u32, (String, u8)> = BTreeMap::new();
+    for (&id, b) in areas.files.iter().zip(split_group(area_bytes, areas.files.len())?) {
+        let Ok(d) = decode_area(id, &b) else { continue };
+        let name = d.name.map(|n| n.replace("<br>", " ").split_whitespace().collect::<Vec<_>>().join(" "));
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            named.insert(id, (name, d.size));
+        }
+    }
+    let mut labels = Vec::new();
+    for (&area, b) in composite.files.iter().zip(split_group(composite_bytes, composite.files.len())?) {
+        for icon in decode_compositemap(area, &b)? {
+            if let Some((name, size)) = icon.element.and_then(|e| named.get(&e)) {
+                labels.push(MapLabel { name: name.clone(), x: icon.x, y: icon.y, plane: icon.plane, size: *size });
+            }
+        }
+    }
+    Ok(labels)
 }
 
 /// The id of the newest live cache `caches_json` lists.
@@ -399,7 +521,7 @@ mod no_panic_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::Def;
+    use crate::testutil::{compositemap, Def};
     use osrs_js5::testutil::{group, reftable_with, TestGroup};
 
     const CACHE: CacheInfo = CacheInfo { id: 2778, build: Some(243) };
@@ -643,6 +765,208 @@ mod tests {
         assert!(newest_cache_id("not json").is_err());
     }
 
+    /// A cache held in memory: reference tables by index, groups by (index, group).
+    /// Every request is noted, as (255, index) for a reference table.
+    #[derive(Default)]
+    struct Fake {
+        tables: BTreeMap<u32, Vec<u8>>,
+        groups: BTreeMap<(u32, u32), Vec<u8>>,
+        asked: std::cell::RefCell<Vec<(u32, u32)>>,
+    }
+
+    impl CacheSource for Fake {
+        fn reference_table(&self, archive: u32) -> Result<Vec<u8>, MenuError> {
+            self.asked.borrow_mut().push((255, archive));
+            self.tables.get(&archive).cloned().ok_or_else(|| MenuError::Http(format!("no table {archive}")))
+        }
+
+        fn group(&self, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, MenuError> {
+            self.asked.borrow_mut().push((archive, g.id));
+            self.groups.get(&(archive, g.id)).cloned().ok_or_else(|| MenuError::Http(format!("no group {archive}/{}", g.id)))
+        }
+    }
+
+    type Icon = (Option<u32>, u8, u32, u32);
+
+    /// A cache with one item, one NPC, one object, the map elements `areas` (config group
+    /// 35) and a world map of one composite file per entry of `maps` (and as many details).
+    fn cache(areas: &Files, maps: &[Vec<u8>]) -> Fake {
+        let one = |d: Vec<u8>| vec![(0, d)];
+        let (items, npcs, objects) = (one(Def::new().name("Lobster").op(35).s("Eat").done()), one(Def::new().name("Banker").done()), one(Def::new().done()));
+        let ids = |fs: &Files| fs.iter().map(|f| f.0).collect();
+        let bytes = |fs: &Files| group(&fs.iter().map(|f| f.1.as_slice()).collect::<Vec<_>>(), 1);
+        let mut f = Fake::default();
+        f.tables.insert(
+            CONFIG,
+            reftable_with(
+                7,
+                0,
+                &[
+                    TestGroup { id: OBJECTS, name_hash: 0, files: ids(&objects) },
+                    TestGroup { id: NPCS, name_hash: 0, files: ids(&npcs) },
+                    TestGroup { id: ITEMS, name_hash: 0, files: ids(&items) },
+                    TestGroup { id: AREAS, name_hash: 0, files: ids(areas) },
+                ],
+            ),
+        );
+        for (id, fs) in [(ITEMS, &items), (NPCS, &npcs), (OBJECTS, &objects)] {
+            f.groups.insert((CONFIG, id), bytes(fs));
+        }
+        f.groups.insert((CONFIG, AREAS), bytes(areas));
+        let files: Vec<u32> = (0..maps.len() as u32).collect();
+        f.tables.insert(
+            WORLDMAP,
+            reftable_with(
+                6,
+                4,
+                &[
+                    TestGroup { id: WORLDMAP_DETAILS, name_hash: 0, files: files.clone() },
+                    TestGroup { id: WORLDMAP_COMPOSITE, name_hash: 0, files },
+                    TestGroup { id: 10, name_hash: 0, files: vec![0] },
+                ],
+            ),
+        );
+        f.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&maps.iter().map(Vec::as_slice).collect::<Vec<_>>(), 1));
+        f
+    }
+
+    fn area(name: &str, size: u8) -> Vec<u8> {
+        Def::new().op(1).u16(9).op(3).s(name).op(4).u24(0xffffff).op(6).u8(size).op(8).u8(1).op(19).u16(2).done()
+    }
+
+    fn label(name: &str, plane: u8, x: u32, y: u32, size: u8) -> MapLabel {
+        MapLabel { name: name.into(), x, y, plane, size }
+    }
+
+    /// Two areas: the surface (Testville, its market twice, an unnamed icon, an icon with
+    /// no element, Testmoor large) and a cave below it (on floor 1).
+    fn labelled_cache() -> Fake {
+        let areas = [
+            (0, area("Testville", LABEL_SMALL)),
+            (1, area(" Testville<br>Market ", LABEL_MEDIUM)),
+            // Nothing to show: an icon only (a sprite, no name), and a blank name.
+            (2, Def::new().op(1).u16(4).op(8).u8(0).done()),
+            (3, area("<br>", LABEL_SMALL)),
+            (40_000, area("Testmoor", LABEL_LARGE)),
+        ];
+        let surface: [Icon; 6] = [(Some(0), 0, 3200, 3200), (Some(1), 0, 3210, 3220), (Some(1), 0, 3000, 3000), (Some(2), 0, 3205, 3205), (None, 0, 3201, 3201), (Some(40_000), 0, 3300, 3300)];
+        let cave: [Icon; 2] = [(Some(0), 1, 3200, 9600), (Some(3), 0, 3201, 9601)];
+        cache(&areas, &[compositemap(2, 1, &surface), compositemap(0, 3, &cave)])
+    }
+
+    #[test]
+    fn unnamed_icons_skipped() {
+        let ix = build_from(CACHE, &labelled_cache()).unwrap();
+        let want = [
+            label("Testville", 0, 3200, 3200, LABEL_SMALL),
+            label("Testville Market", 0, 3210, 3220, LABEL_MEDIUM),
+            label("Testville Market", 0, 3000, 3000, LABEL_MEDIUM),
+            label("Testmoor", 0, 3300, 3300, LABEL_LARGE),
+            label("Testville", 1, 3200, 9600, LABEL_SMALL),
+        ];
+        assert_eq!(ix.labels(), Some(&want[..]), "named icons only, on one line, trimmed, each with its size");
+        assert_eq!(ix.item("lobster").unwrap().inventory_ops(), strings(&["Eat", "Drop"]), "the menus as ever");
+    }
+
+    /// The labels cost three requests, after the menus' four: index 19's reference table,
+    /// config group 35, index 19 group 1.
+    #[test]
+    fn labels_fetched_in_three_requests() {
+        let src = labelled_cache();
+        build_from(CACHE, &src).unwrap();
+        let asked = src.asked.borrow().clone();
+        assert_eq!(asked, [(255, CONFIG), (CONFIG, ITEMS), (CONFIG, NPCS), (CONFIG, OBJECTS), (255, WORLDMAP), (CONFIG, AREAS), (WORLDMAP, WORLDMAP_COMPOSITE)]);
+        // A menus build that fails asks for no labels.
+        let mut src = labelled_cache();
+        src.groups.remove(&(CONFIG, NPCS));
+        assert!(build_from(CACHE, &src).is_err());
+        assert!(!src.asked.borrow().contains(&(255, WORLDMAP)));
+    }
+
+    #[test]
+    fn structure_mismatch_gives_no_labels() {
+        let good = build_from(CACHE, &labelled_cache()).unwrap();
+        let without = good.clone().with_labels(None);
+        let no_labels = |src: Fake, why: &str| {
+            let ix = build_from(CACHE, &src).unwrap_or_else(|e| panic!("{why}: the build fails: {e}"));
+            assert_eq!(ix, without, "{why}: no labels, the rest as ever");
+        };
+        // More composite files than details: not the groups expected.
+        let mut src = labelled_cache();
+        let files = vec![0, 1];
+        src.tables.insert(
+            WORLDMAP,
+            reftable_with(6, 0, &[TestGroup { id: 0, name_hash: 0, files: vec![0] }, TestGroup { id: 1, name_hash: 0, files }]),
+        );
+        no_labels(src, "counts differ");
+        let mut src = labelled_cache();
+        src.tables.insert(WORLDMAP, reftable_with(6, 0, &[TestGroup { id: 1, name_hash: 0, files: vec![0, 1] }]));
+        no_labels(src, "no details group");
+        let mut src = labelled_cache();
+        src.tables.insert(WORLDMAP, b"\x09 not a table".to_vec());
+        no_labels(src, "a table that doesn't parse");
+        // A composite file with a byte after its icons.
+        let mut src = labelled_cache();
+        let mut map = compositemap(0, 0, &[(Some(0), 0, 3200, 3200)]);
+        map.push(7);
+        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&map, &compositemap(0, 0, &[])], 1));
+        no_labels(src, "not to its end");
+        // Config without group 35, or a download failing.
+        let mut src = labelled_cache();
+        let config = RefTable::parse(&src.tables[&CONFIG]).unwrap();
+        let keep: Vec<TestGroup> = config.groups.iter().filter(|g| g.id != AREAS).map(|g| TestGroup { id: g.id, name_hash: 0, files: g.files.clone() }).collect();
+        src.tables.insert(CONFIG, reftable_with(7, 0, &keep));
+        no_labels(src, "no group 35");
+        for gone in [(WORLDMAP, WORLDMAP_COMPOSITE), (CONFIG, AREAS)] {
+            let mut src = labelled_cache();
+            src.groups.remove(&gone);
+            no_labels(src, &format!("group {gone:?} not downloaded"));
+        }
+        let mut src = labelled_cache();
+        src.tables.remove(&WORLDMAP);
+        no_labels(src, "no world map index");
+    }
+
+    #[test]
+    fn unknown_opcode_drops_one_element() {
+        let mut src = labelled_cache();
+        let areas = [(0, area("Testville", LABEL_SMALL)), (1, Def::new().op(3).s("Testville Market").op(99).done())];
+        src.groups.insert((CONFIG, AREAS), group(&areas.iter().map(|a| a.1.as_slice()).collect::<Vec<_>>(), 1));
+        let config = RefTable::parse(&src.tables[&CONFIG]).unwrap();
+        let groups: Vec<TestGroup> = config
+            .groups
+            .iter()
+            .map(|g| TestGroup { id: g.id, name_hash: 0, files: if g.id == AREAS { vec![0, 1] } else { g.files.clone() } })
+            .collect();
+        src.tables.insert(CONFIG, reftable_with(7, 0, &groups));
+        let ix = build_from(CACHE, &src).unwrap();
+        let names: Vec<&str> = ix.labels().unwrap().iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Testville", "Testville"], "the market's element is left out, the rest kept");
+    }
+
+    #[test]
+    fn index_without_labels_loads_none() {
+        // An index saved before the labels were: the same format, no "labels".
+        let saved = r#"{"format":3,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
+        let ix = parse_index(saved.as_bytes()).expect("it loads");
+        assert_eq!((ix.labels(), ix.npc("Banker")), (None, Some(&strings(&["Bank"])[..])), "without labels, the rest as saved");
+        // Saved with labels, or with none built: each read back as it was.
+        let built = build_from(CACHE, &labelled_cache()).unwrap();
+        for ix in [built.clone(), built.with_labels(None), MenuIndex::from_parts(1, None, [], []).with_labels(Some(Vec::new()))] {
+            assert_eq!(parse_index(&index_bytes(&ix).unwrap()), Some(ix));
+        }
+    }
+
+    /// The parser ignores what it doesn't know, so an index saved by a newer app (with
+    /// more in it) still loads here, as this one's labels load in an older app.
+    #[test]
+    fn unknown_field_ignored_by_parse() {
+        let saved = r#"{"format":3,"cache_id":2778,"build":null,"skipped":0,"items":{},"npcs":{},"objects":{},
+            "labels":[{"name":"Testville","x":3200,"y":3200,"plane":0,"size":0,"colour":7}],"regions":[1,2]}"#;
+        let ix = parse_index(saved.as_bytes()).expect("it loads");
+        assert_eq!(ix.labels(), Some(&[label("Testville", 0, 3200, 3200, 0)][..]));
+    }
+
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
     fn live_index_has_cloak_and_banker() {
@@ -683,6 +1007,7 @@ mod tests {
         for o in ["Talk-to", "Bank", "Collect"] {
             assert!(banker.iter().any(|b| b == o), "{o} in {banker:?}");
         }
+        eprintln!("{} map labels", ix.labels().map_or(0, <[MapLabel]>::len));
         eprintln!("{} objects", ix.object_count());
         for name in ["Bank booth", "Bank chest", "Spirit tree", "Bank deposit box", "Altar", "Fairy ring"] {
             eprintln!("object {name}: {:?}", ix.object(name));

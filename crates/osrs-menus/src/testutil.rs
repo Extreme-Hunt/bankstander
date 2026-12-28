@@ -163,3 +163,47 @@ pub fn every_object_opcode() -> Vec<u8> {
     d = d.params(&[(1, "x")]);
     d.op(30).s("Travel").op(34).s("Prune").name("Spirit tree").done()
 }
+
+/// A map element (index 2, group 35) using every opcode the decoder knows, then its
+/// name and size: "Testford", large.
+pub fn every_area_opcode() -> Vec<u8> {
+    let mut d = Def::new();
+    d = d.op(1).u16(5).op(2).i32(0x8001_0000u32 as i32).op(18).u16(6).op(25).u16(7);
+    for op in [10, 11, 12, 13, 14, 17] {
+        d = d.op(op).s("Menu");
+    }
+    for op in [4, 5, 23] {
+        d = d.op(op).u24(0x010203);
+    }
+    for op in [7, 8, 28, 29, 30] {
+        d = d.op(op).u8(0x81);
+    }
+    d = d.op(16).op(19).u16(4);
+    for op in [21, 22, 24] {
+        d = d.op(op).i32(-1);
+    }
+    // A polygon of two points and one int.
+    d = d.op(15).u8(2).u16(1).u16(2).u16(3).u16(4).i32(9).u8(1).i32(10).u8(0).u8(1);
+    d.op(3).s("Testford").op(6).u8(2).done()
+}
+
+/// A world map composite file (index 19, group 1): `squares` and `zones` zero-filled
+/// records, then `icons` as (element, plane, x, y).
+pub fn compositemap(squares: usize, zones: usize, icons: &[(Option<u32>, u8, u32, u32)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend((squares as u16).to_be_bytes());
+    b.extend(vec![0u8; squares * 11]);
+    b.extend((zones as u16).to_be_bytes());
+    b.extend(vec![0u8; zones * 15]);
+    b.extend((icons.len() as u16).to_be_bytes());
+    for &(element, plane, x, y) in icons {
+        match element {
+            None => b.extend(32767u16.to_be_bytes()),
+            Some(e) if e < 0x8000 => b.extend((e as u16).to_be_bytes()),
+            Some(e) => b.extend((e | 0x8000_0000).to_be_bytes()),
+        }
+        b.extend((u32::from(plane) << 28 | x << 14 | y).to_be_bytes());
+        b.push(0);
+    }
+    b
+}

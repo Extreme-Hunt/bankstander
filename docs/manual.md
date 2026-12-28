@@ -126,9 +126,16 @@ How the app works, in detail. What it is and how to install it is in the
   name with other options is a row of its own. A line under the list says the highlighted
   ground items are on **Ground items**. **Tile markers · 4** lists the marked tiles grouped
   by place, each place with its count ("3 tiles") and each tile as its position and floor
-  ("2934, 3282", "Ground", "Floor 1"). A place is named after the middle
-  of its map square ("Around 2912, 3296"); while the game menus aren't built a line says so
-  and where to build them (Settings). The search on this tab looks in the places' names.
+  ("2934, 3282", "Ground", "Floor 1"). Once the game menus are built, a place is named
+  after the nearest place name on the game's world map within 48 tiles,
+  preferring one on the marker's floor; markers near the same name are one place. The
+  world map's large names (kingdoms, oceans) never name a place. A marker with no name
+  near is placed by the middle of its map square ("Around 2912, 3296"). Named places are
+  listed first, by name, then those by position. While the game menus aren't built a line
+  says so and where to build them (Settings); menus built by an older version have no
+  place names, and a line says to refresh them. Places are grouped when the tab opens:
+  menus built while it shows name places the next time it opens. The search on this tab
+  looks in the places' names.
 - **The map.** A tapped tile marker is shown on a map of the game world, north up, on its
   floor: on a phone the map opens as a page (Back or Escape returns to the list as you left
   it, the marker still selected), on a window 840 pt or wider it sits beside the list and a
@@ -489,7 +496,10 @@ version, and nothing else unless said below:
   /caches.json`, the list of caches (the weekly check adds `If-None-Match` and
   `If-Modified-Since` from the last list's answer, when it had them), and the cache's
   files, `GET /caches/runescape/<cache>/archives/<archive>/groups/<group>.dat`, the same
-  User-Agent.
+  User-Agent. A menus build fetches seven of these: the config index's reference table and
+  its item, NPC and object groups, then for the world map's place names (about 56 KB) the
+  world map index's reference table, the config index's map-element group and the world
+  map's area group. If the place names can't be read the menus are built without them.
 - **GitHub** (`api.github.com`), once a day while Settings › Updates › "Tell me when there
   is a new version" is on, and on Check for updates: `GET
   /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.

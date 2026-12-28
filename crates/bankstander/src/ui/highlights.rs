@@ -19,7 +19,7 @@ use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Te
 use osrs_formats::{floor_name, options_line, region_of, Highlights, KeptWhy};
 
 use crate::app::count_label;
-use crate::highlights_state::{Place, PlaceCache};
+use crate::highlights_state::{LabelIndex, Place, PlaceCache};
 use crate::map_tiles::MapTiles;
 use crate::session::HighlightsRead;
 use crate::text_input;
@@ -39,6 +39,9 @@ pub(crate) const NO_TAGS_HOW: &str = "Tag-all on an NPC in the game highlights e
 pub(crate) const NO_MARKERS: &str = "No tiles marked yet.";
 /// On Tile markers while the game menus aren't built (and so no map labels).
 pub(crate) const BUILD_MENUS: &str = "The game menus aren't built yet, so places are named by position. Build them in Settings.";
+/// On Tile markers while the game menus are built without map labels (saved by an older
+/// version, or a cache whose map didn't read).
+pub(crate) const NO_LABELS: &str = "The game menus have no place names, so places are named by position. Refresh them in Settings.";
 /// Over the files and lines kept as they are.
 pub(crate) const KEPT_HEAD: &str = "Not shown, kept as they are";
 /// The NPC tags' file is there but can't be read (never taken for no tags).
@@ -133,9 +136,10 @@ impl HighlightsView {
         &self.places
     }
 
-    /// `read`: the open account's Highlights. `menus_built`: whether the game menus are
-    /// (without them no map labels can be). `tiles`: the map's pictures.
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool, tiles: &mut MapTiles) {
+    /// `read`: the open account's Highlights. `menus_built`: whether the game menus are;
+    /// `labels`: their map labels, if they have them (places are named by them, as they
+    /// were when the list was opened). `tiles`: the map's pictures.
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool, labels: Option<&LabelIndex>, tiles: &mut MapTiles) {
         // No action bar (nothing to add yet): the job strip on its own.
         session_bar::job_strip(ui, room);
         let frame = ui.ctx().cumulative_frame_nr();
@@ -160,7 +164,7 @@ impl HighlightsView {
         }
         let beside = room.size.map_beside() && self.tab == Tab::Markers;
         if self.map_open && !beside && self.selected.is_some() {
-            let places = self.places.places(read, None, entering);
+            let places = self.places.places(read, labels, entering);
             if map_pane(ui, &mut self.map, tiles, h, places, self.selected, true) {
                 self.map_open = false;
             }
@@ -173,10 +177,10 @@ impl HighlightsView {
                 .exact_size(w)
                 .resizable(false)
                 .frame(Frame::new().fill(theme::BG))
-                .show(ui, |ui| self.list(ui, read, h, menus_built, entering))
+                .show(ui, |ui| self.list(ui, read, h, menus_built, labels, entering))
                 .inner;
             egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
-                let places = self.places.places(read, None, false);
+                let places = self.places.places(read, labels, false);
                 let subject = self.selected.or_else(|| places.first().and_then(|p| p.markers.first().copied()));
                 if let Some(m) = subject.filter(|_| !self.map_placed) {
                     self.map.centre_on(&h.markers[m]);
@@ -186,7 +190,7 @@ impl HighlightsView {
             });
             tapped
         } else {
-            self.list(ui, read, h, menus_built, entering)
+            self.list(ui, read, h, menus_built, labels, entering)
         };
         if let Some(m) = tapped {
             self.selected = Some(m);
@@ -197,7 +201,7 @@ impl HighlightsView {
     }
 
     /// The tabs, the search and the list; returns the tile marker tapped.
-    fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, mut entering: bool) -> Option<usize> {
+    fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, labels: Option<&LabelIndex>, mut entering: bool) -> Option<usize> {
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         let sides = Margin { top: 0, ..margin };
         let counts = [format!("{TAGS_TAB} \u{b7} {}", h.tags.len()), format!("{MARKERS_TAB} \u{b7} {}", h.markers.len())];
@@ -220,14 +224,13 @@ impl HighlightsView {
                     r.request_focus();
                 }
                 unreadable_line(ui, self.tab, h);
-                if self.tab == Tab::Markers && !menus_built && !h.markers.is_empty() {
-                    widgets::muted(ui, BUILD_MENUS);
+                if self.tab == Tab::Markers && labels.is_none() && !h.markers.is_empty() {
+                    widgets::muted(ui, if menus_built { NO_LABELS } else { BUILD_MENUS });
                 }
                 ui.add_space(theme::SPACE_XS);
             })
         });
-        // The map labels arrive with Task 4.6: until then places are named by position.
-        let places = self.places.places(read, None, entering);
+        let places = self.places.places(read, labels, entering);
         let needle = self.filter.trim().to_lowercase();
         let mut rows = Vec::new();
         match self.tab {
