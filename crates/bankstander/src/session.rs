@@ -585,11 +585,11 @@ fn read_highlights_with(fs: &dyn Fs, l: &Layout, source: &SaveTarget, also: &[Pa
 }
 
 /// Why the Highlights couldn't be read (`e`), as the screen says it after "Highlights
-/// couldn't be read: ": a file by its name alone, never the folder's path nor the account
+/// can't be read: ": a file by its name alone, never the folder's path nor the account
 /// (the log has those, and the error's words).
 fn unreadable_why(e: &std::io::Error) -> String {
     let Some(f) = e.get_ref().and_then(|i| i.downcast_ref::<osrs_sync::SetFileError>()) else {
-        return "its folder couldn't be listed. The log has the details.".into();
+        return "its folder can't be listed. The log has the details.".into();
     };
     let name = f.name.as_str().rsplit('/').next().unwrap_or_default();
     if osrs_sync::is_torn(&f.error) {
@@ -1753,7 +1753,8 @@ impl Session {
     /// of its entry the folder has (the game may have written it anew: padded, or
     /// `1,3,5` for `1,03,5`), and goes when it has none; an add of an entry the folder has
     /// goes (the game made the same change). So an entry the user took off never comes
-    /// back by a rewrite, and a later change of the game's is never undone.
+    /// back by a rewrite, and a later change of the game's is never undone. A remove of a
+    /// file the folder doesn't have at all stays as it is (see below).
     fn prune_highlight_edits(&mut self) {
         let HighlightsRead::Read(base) = &*self.hl_read else { return };
         if self.hl_edits.is_empty() {
@@ -1781,10 +1782,21 @@ impl Session {
             let Some(entry) = hl_entry(e) else { return Vec::new() };
             lines.iter().filter(|(_, x)| *x == entry).map(|(l, _)| LineEdit { file: e.file.clone(), line: (*l).to_string() }).collect()
         };
+        // A file not in the folder as read at all (caught as the game makes it anew, or
+        // deleted): a remove of it, and its move, stay as they are until it reads again
+        // (they write nothing while it is missing). Not told by `by_file`: a file there
+        // with no lines is in neither.
+        let base_files = &self.hl_base;
+        let missing = |e: &LineEdit| hl_rel(&e.file).is_some_and(|rel| !base_files.contains_key(&rel));
         let e = &mut self.hl_edits;
         let mut remove = BTreeSet::new();
         let mut moved_from = BTreeMap::new();
         for r in &e.remove {
+            if missing(r) {
+                moved_from.insert(r.clone(), r.clone());
+                remove.insert(r.clone());
+                continue;
+            }
             let now = lines_of(r);
             if let Some(first) = now.first() {
                 moved_from.insert(r.clone(), first.clone());
@@ -2432,7 +2444,7 @@ mod tests {
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let w = Workspace::load(&fs, l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         let HighlightsRead::Unreadable(why) = &*w.session.highlights() else { panic!("read as {:?}", w.session.highlights()) };
-        assert_eq!(why, "its folder couldn't be listed. The log has the details.", "no path: the log has it");
+        assert_eq!(why, "its folder can't be listed. The log has the details.", "no path: the log has it");
         for k in FileKind::ALL {
             assert!(w.session.original(k).is_some(), "{k:?} loaded");
         }
@@ -4146,7 +4158,7 @@ mod tests {
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let mut s = Session::load(&fs, &l, game());
         let why = s.highlights_editable().unwrap_err();
-        assert_eq!(why, "Highlights can't be changed: its folder couldn't be listed. The log has the details.");
+        assert_eq!(why, "Highlights can't be changed: its folder can't be listed. The log has the details.");
         assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Err(why.clone()));
         assert_eq!(s.mark_tile(2934, 3282, 0), Err(why));
         assert_eq!((s.dirty(), s.changes(), s.can_undo()), (Vec::new(), 0, false));
@@ -4197,6 +4209,50 @@ mod tests {
         assert!(rebase_from(&mut s, &fs, &l).is_empty());
         assert_eq!(s.highlights_kept(), ["groups_hl.json"]);
         assert_eq!((s.highlights_editable(), s.changes()), (Ok(()), 1));
+    }
+
+    /// A remove and a move out of a file caught missing by a quiet read (the game making
+    /// it anew) stay as they are, the move still paired; once the file reads again the
+    /// remove takes its line out and the move moves (never a copy), and a save writes
+    /// that. While it is missing nothing of it is written.
+    #[test]
+    fn edits_of_a_file_caught_missing_stay() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))]);
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        assert_eq!(s.move_marker(&marker_key(&s, 3209, 3209), 2900, 3300, 0), Ok(true));
+        assert_eq!(s.hl_edits.moved.len(), 1);
+        fs.vanish_on_read(&game_highlight(&l, "50_50_thl.json"));
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.hl_edits.remove.len(), 2, "both removes stay: {:?}", s.hl_edits);
+        assert_eq!(s.hl_edits.moved.len(), 1, "the move still paired");
+        assert_eq!(written_lines(&s, "50_50_thl.json"), None, "nothing written of a missing file");
+        fs.clear_failures();
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.hl_edits.moved.len(), 1, "still paired");
+        assert_eq!(marked(&s), [(2900, 3300, 0)], "the marker removed stays removed; the moved one moved");
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), Vec::<String>::new());
+        assert_eq!(written_lines(&s, "45_51_thl.json").unwrap().len(), 1);
+    }
+
+    /// A draft's remove of a file missing as the draft goes in stays, and takes its line
+    /// out once the file reads again.
+    #[test]
+    fn draft_remove_of_a_missing_file_stays() {
+        let files = [("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))];
+        let (_, _, mut from) = hl_session(&files);
+        assert_eq!(from.unmark(&marker_key(&from, 3203, 3205)), Ok(true));
+        let ops = from.highlight_ops();
+        let (fs, l) = seeded(PREFS);
+        for (n, d) in &files {
+            fs.put(&game_highlight(&l, n), d.as_bytes());
+        }
+        fs.vanish_on_read(&game_highlight(&l, "50_50_thl.json"));
+        let mut s = Session::load(&fs, &l, game());
+        assert_eq!(s.apply_highlight_ops(&ops).applied, 1);
+        assert_eq!(s.hl_edits.remove.len(), 1, "kept while missing");
+        fs.clear_failures();
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), ["0,9,9"]);
     }
 
     /// The game rewriting a file in another order (as it does on closing) changes nothing:

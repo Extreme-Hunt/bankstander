@@ -3423,7 +3423,7 @@ fn torn_highlights_try_again_reads_them() {
     show(&mut h, Screen::Highlights);
     let said = format!("{UNREADABLE}46_51_thl.json changed while it was being read. The game may be writing it.");
     assert!(shown(&h, &said), "said plainly");
-    let paths = |x: &str| x.contains("couldn't be read") && (x.contains('/') || x.contains(&main.id));
+    let paths = |x: &str| x.contains("can't be read: ") && (x.contains('/') || x.contains(&main.id));
     assert!(h.query_all_by(|n| n.label().is_some_and(|x| paths(&x))).next().is_none(), "no path, no account id");
     assert!(shown(&h, READ_ONLY) && h.query_by_role_and_label(Role::Button, TAG_ALL).is_none(), "still read-only");
     assert!(!h.get_by_role_and_label(Role::Button, TRY_AGAIN).accesskit_node().is_disabled(), "ready");

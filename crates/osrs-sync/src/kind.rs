@@ -325,11 +325,14 @@ pub fn read_set(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> 
     read_set_with(fs, shape, base, &[], false).map(|(set, _)| set)
 }
 
+/// How long [`read_set_with`] waits before reading again files listed but missing.
+const GONE_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// [`read_set`], with the files `also` read in the same batch: their reads, in order,
 /// beside the set (one that fails is only its own error). With none of `shape`'s files and
 /// nothing `also`, nothing is read. With `gone_absent`, a file listed but gone when read
-/// (surely missing, `NotFound`, after the reads [`Fs::read_many`] tries again) is none of
-/// the set, as if it had not been listed: the set is the folder at a moment (the game
+/// (surely missing, `NotFound`, after the reads [`Fs::read_many`] tries again, and once
+/// more after a pause) is none of the set, as if it had not been listed: the set is the folder at a moment (the game
 /// deletes and makes its Highlights files anew as it runs). Any other failure is still an
 /// error.
 pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf], gone_absent: bool) -> io::Result<(FileSet, Vec<io::Result<Vec<u8>>>)> {
@@ -343,6 +346,18 @@ pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf], 
         return Err(io::Error::other(format!("{} files read of {}", read.len(), paths.len())));
     }
     let extra = read.split_off(names.len());
+    if gone_absent {
+        // A file listed then missing may be caught between the game deleting it and
+        // making it anew: read once more, after a pause, before it is taken as gone.
+        let gone: Vec<usize> = read.iter().enumerate().filter(|(_, r)| r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)).map(|(i, _)| i).collect();
+        if !gone.is_empty() {
+            std::thread::sleep(GONE_PAUSE);
+            let again = fs.read_many(&gone.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>());
+            for (i, r) in gone.into_iter().zip(again) {
+                read[i] = r;
+            }
+        }
+    }
     let set = names
         .into_iter()
         .zip(read)
@@ -531,6 +546,13 @@ mod tests {
         assert!(read_set(&fs, &TST, base).is_err());
         // Read as a moment of the folder: none of the set, as if not listed.
         assert_eq!(read_set_with(&fs, &TST, base, &[], true).unwrap().0, want(&["Tst/50_50_thl.json"]));
+        // Missing once only (made anew): read again, it is there.
+        fs.clear_failures();
+        fs.vanish_reads(&format!("{BASE}/Tst/groups_hl.json"), 1);
+        assert_eq!(read_set_with(&fs, &TST, base, &[], true).unwrap().0, want(&["Tst/50_50_thl.json", "Tst/groups_hl.json"]));
+        fs.vanish_reads(&format!("{BASE}/Tst/groups_hl.json"), 1);
+        assert!(read_set(&fs, &TST, base).is_err(), "strict: not read again");
+        fs.clear_failures();
         // Any other failure is still an error.
         fs.fail_reads_under(&format!("{BASE}/Tst/50_50_thl.json"));
         assert!(read_set_with(&fs, &TST, base, &[], true).is_err());

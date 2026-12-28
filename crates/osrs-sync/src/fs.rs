@@ -828,6 +828,8 @@ mod mem {
         vanish_on_read: Vec<String>,
         /// Reads torn this many more times (see `MemFs::tear_reads`).
         torn_reads: BTreeMap<String, usize>,
+        /// Read as missing this many more times (see `MemFs::vanish_reads`).
+        gone_reads: BTreeMap<String, usize>,
         /// What `info` says a file was last modified (see `MemFs::set_modified`).
         modified: BTreeMap<String, std::time::SystemTime>,
         /// The game starts once this many more writes went through (see
@@ -939,13 +941,15 @@ mod mem {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
         /// Ends what [`MemFs::fail_writes_under`], [`MemFs::fail_reads_under`],
-        /// [`MemFs::vanish_on_read`] and [`MemFs::tear_reads`] started.
+        /// [`MemFs::vanish_on_read`], [`MemFs::vanish_reads`] and [`MemFs::tear_reads`]
+        /// started.
         pub fn clear_failures(&self) {
             let mut st = self.state.lock().unwrap();
             st.fail_prefixes.clear();
             st.fail_read_prefixes.clear();
             st.vanish_on_read.clear();
             st.torn_reads.clear();
+            st.gone_reads.clear();
         }
         /// Makes `read` of `p` find nothing while `info` still sees it: a file deleted
         /// between the two.
@@ -956,6 +960,11 @@ mod mem {
         /// while it is read.
         pub fn tear_reads(&self, p: &str, times: usize) {
             self.state.lock().unwrap().torn_reads.insert(norm(p), times);
+        }
+        /// Makes the next `times` reads of `p` find nothing while `info` still sees it: the
+        /// game deleting it and making it anew.
+        pub fn vanish_reads(&self, p: &str, times: usize) {
+            self.state.lock().unwrap().gone_reads.insert(norm(p), times);
         }
         /// Makes `info` say `p` was last modified at `t` (else it says nothing).
         pub fn set_modified(&self, p: &str, t: std::time::SystemTime) {
@@ -994,6 +1003,10 @@ mod mem {
             let mut st = self.state.lock().unwrap();
             if under(&st.fail_read_prefixes, &p) {
                 return Err(io::Error::other("MemFs: reads blocked"));
+            }
+            if let Some(n) = st.gone_reads.get_mut(&p).filter(|n| **n > 0) {
+                *n -= 1;
+                return Err(io::Error::from(io::ErrorKind::NotFound));
             }
             if let Some(n) = st.torn_reads.get_mut(&p).filter(|n| **n > 0) {
                 *n -= 1;

@@ -70,7 +70,7 @@ pub(crate) const MARKERS_UNREADABLE: &str = "Some tile marker files can't be rea
 /// Under a folder that can't be read: nothing here changes it.
 pub(crate) const READ_ONLY: &str = "Nothing here can be changed until the folder can be read.";
 /// Over a folder that can't be read, then why (its file by name: see `session`).
-pub(crate) const UNREADABLE: &str = "Highlights couldn't be read: ";
+pub(crate) const UNREADABLE: &str = "Highlights can't be read: ";
 /// Its button: reads the folder again.
 pub(crate) const TRY_AGAIN: &str = "Try again";
 
