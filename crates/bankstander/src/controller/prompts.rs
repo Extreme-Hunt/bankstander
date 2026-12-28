@@ -665,7 +665,7 @@ impl Controller {
             let areas: Vec<Area> = kept.iter().map(area_of).collect();
             let mut lines = vec![format!("Your unsaved changes in {it}:")];
             lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| areas.contains(a)).map(|(a, n)| format!("  {}: {n}", a.label())));
-            lines.push(format!("The game's version can't take your changes, so yours {} not saved over {it}.", if one { "is" } else { "are" }));
+            lines.push(format!("The game's version can't take your changes, so they are not saved over {it}."));
             lines.push(format!("Use the game's: your changes to {} are dropped.", if one { "this file" } else { "these files" }));
             self.prompts.confirm = Some(Confirm {
                 title: format!("The game changed {} since you opened it", kept.join(", ")),
@@ -1042,11 +1042,16 @@ impl Controller {
     }
 
     /// The asked draft stays, its Highlights edits not put in because the folder can't be
-    /// read now: they are held (see `Keeper::hold`), so a draft of the source written
-    /// meanwhile keeps them, and they go in once the folder reads in an open session.
+    /// read now: they are held (see `Keeper::hold`), with its files skipped as read only,
+    /// so a draft of the source written meanwhile keeps them all, and they go in once the
+    /// folder reads (or the file's version is accepted) in an open session.
     fn hold_later(&self, ask: &DraftAsk) {
         if ask.hl.later.is_some() {
-            self.drafts.hold(&ask.stored.draft, &ask.ws.session.source, &[], true);
+            let read_only: Vec<FileKind> = match &ask.found {
+                Found::Ready { skip, .. } | Found::Nothing(skip) => skip.iter().filter(|(_, s)| matches!(s, drafts::Skip::ReadOnly(_))).map(|(k, _)| *k).collect(),
+                _ => Vec::new(),
+            };
+            self.drafts.hold(&ask.stored.draft, &ask.ws.session.source, &read_only, true);
         }
     }
 }

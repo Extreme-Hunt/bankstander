@@ -341,12 +341,13 @@ fn marker_words(m: &osrs_formats::TileMarker) -> String {
 }
 
 /// A tag as the change sheet names it: "Banker · Talk-to · Bank", or the name alone when
-/// it has no options.
+/// it has no options; the name without the game's markup, as the list shows it.
 fn tag_words(t: &osrs_formats::TagAll) -> String {
+    let name = osrs_formats::strip_markup(&t.name);
     if t.options.iter().all(String::is_empty) {
-        t.name.clone()
+        name
     } else {
-        format!("{} \u{b7} {}", t.name, osrs_formats::options_line(&t.options))
+        format!("{name} \u{b7} {}", osrs_formats::options_line(&t.options))
     }
 }
 
@@ -459,6 +460,10 @@ pub struct Session {
     /// edits of one remain, its edited bytes are never saved (they would put the old
     /// base back over the game's).
     hl_kept: BTreeSet<String>,
+    /// Why the Highlights couldn't be read the last time they were read again, while
+    /// there were edits: the base and edits stay as they were (nothing is kept on its
+    /// account), and a save writes none of them until they read again.
+    hl_unreadable: Option<String>,
 }
 
 /// A three-way merge of a file's edits with the file on disk now (see
@@ -734,6 +739,7 @@ impl Session {
             hl_view: OnceLock::new(),
             hl_reading: revision,
             hl_kept: BTreeSet::new(),
+            hl_unreadable: None,
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -774,6 +780,7 @@ impl Session {
             hl_view: OnceLock::from(self.hl_state().clone()),
             hl_reading: self.hl_reading,
             hl_kept: self.hl_kept.clone(),
+            hl_unreadable: self.hl_unreadable.clone(),
         }
     }
 
@@ -1407,23 +1414,31 @@ impl Session {
     /// takes the place of the base, and the edits are applied over it: the game's changes
     /// show, and the user's stay unsaved. An edit the game made too (a tag it added, a
     /// marker it removed) is no longer one. A file whose edits no longer apply (it no
-    /// longer reads, or would grow past 1 MiB) keeps the base it had, as does the whole
-    /// folder when it can't be read and there are edits: those files are returned, by
-    /// their own names. The undo steps that no longer apply go; the others stay. Not an
+    /// longer reads, or would grow past 1 MiB) keeps the base it had: those files are
+    /// returned, by their own names. A folder that can't be read while there are edits
+    /// (su refused for a moment, say) changes nothing but noting why: a save writes none
+    /// of the Highlights until they read again, and nothing is kept on its account (the
+    /// game may not have changed them at all). The undo steps that no longer apply go; the others stay. Not an
     /// edit, so the revision stays (as when the folder was only shown), unless an undo or
     /// redo step went: then the snack goes and the revision is new, so an Undo toast shown
     /// before (kept by revision) can't undo another edit. Nothing changes when it reads as
     /// before.
     pub fn rebase_highlights(&mut self, read: HighlightsRead, files: FileSet) -> Vec<String> {
         if files == self.hl_base && read == *self.hl_read {
+            // As read before: any file kept takes the edits again (a file is kept only
+            // while its base is not what was read).
+            self.hl_kept.clear();
+            self.hl_unreadable = None;
             return Vec::new();
         }
         let edited: Vec<String> = self.hl_edits.files().into_iter().map(str::to_string).collect();
         let mut kept = Vec::new();
+        self.hl_unreadable = None;
         match read {
-            HighlightsRead::Unreadable(_) if !edited.is_empty() => {
-                self.hl_kept = edited.iter().cloned().collect();
-                return edited;
+            HighlightsRead::Unreadable(why) if !edited.is_empty() => {
+                log::warn!("the Highlights couldn't be read again, so the edits stay over them as read before: {why}");
+                self.hl_unreadable = Some(why);
+                return Vec::new();
             }
             HighlightsRead::Unreadable(_) => {
                 self.hl_base = FileSet::new();
@@ -1530,6 +1545,7 @@ impl Session {
     pub fn reload_highlights(&mut self, read: HighlightsRead, files: FileSet) {
         self.hl_reading = next_revision();
         self.hl_kept.clear();
+        self.hl_unreadable = None;
         self.hl_base = files;
         self.hl_read = Arc::new(read);
         self.hl_edits = HlEdits::default();
@@ -1691,19 +1707,30 @@ impl Session {
     /// back by a rewrite, and a later change of the game's is never undone.
     fn prune_highlight_edits(&mut self) {
         let HighlightsRead::Read(base) = &*self.hl_read else { return };
+        if self.hl_edits.is_empty() {
+            return;
+        }
+        // Each file's lines as the folder has them, with their entries: worked out once
+        // here from the folder as read (as `hl_entry` would read each line).
+        let mut by_file: HashMap<&str, Vec<(&str, HlEntry)>> = HashMap::new();
+        for t in &base.tags {
+            by_file.entry(HL_TAGS).or_default().push((t.line.as_str(), HlEntry::Tag(t.name.clone(), t.options.clone())));
+        }
+        for m in &base.markers {
+            if let Some((f, _)) = m.key.split_once('|') {
+                by_file.entry(f).or_default().push((m.line.as_str(), HlEntry::Tile(m.plane, m.x, m.y)));
+            }
+        }
         // The lines of `e`'s file the folder has with `e`'s line or entry: `e`'s own line
         // alone when it has it.
         let lines_of = |e: &LineEdit| -> Vec<LineEdit> {
-            let entry = hl_entry(e);
-            let at = |line: &str| LineEdit { file: e.file.clone(), line: line.to_string() };
-            let lines: Vec<&str> = match osrs_formats::region_of(&e.file) {
-                Some(_) => base.markers.iter().filter(|m| m.key.split_once('|').is_some_and(|(f, _)| f == e.file)).map(|m| m.line.as_str()).collect(),
-                None => base.tags.iter().map(|t| t.line.as_str()).collect(),
-            };
-            if lines.contains(&e.line.as_str()) {
+            let file = if osrs_formats::region_of(&e.file).is_some() { e.file.as_str() } else { HL_TAGS };
+            let Some(lines) = by_file.get(file) else { return Vec::new() };
+            if lines.iter().any(|(l, _)| *l == e.line) {
                 return vec![e.clone()];
             }
-            lines.into_iter().map(at).filter(|l| entry.is_some() && hl_entry(l) == entry).collect()
+            let Some(entry) = hl_entry(e) else { return Vec::new() };
+            lines.iter().filter(|(_, x)| *x == entry).map(|(l, _)| LineEdit { file: e.file.clone(), line: (*l).to_string() }).collect()
         };
         let e = &mut self.hl_edits;
         let mut remove = BTreeSet::new();
@@ -1981,8 +2008,9 @@ impl Session {
     /// Writes the changed files and the Highlights files the edits change to `source`
     /// (see `save_profile`; a game target also updates `current/`, and saving into the PC
     /// client's folder is refused while the game runs). Locked and missing files are never
-    /// written, nor any Highlights file while one is kept (see [`Self::highlights_kept`]):
-    /// a failed line says so.
+    /// written, nor a Highlights file kept (see [`Self::highlights_kept`]), nor any while
+    /// the Highlights can't be read now (see [`Self::rebase_highlights`]): a failed line
+    /// says so.
     pub fn save(&self, fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
         let files = match self.encode() {
             Ok(f) => f,
@@ -1996,11 +2024,20 @@ impl Session {
         };
         // Highlights files whose base was kept (the game's version no longer takes the
         // edits) are never written: that would put the old base back over the game's.
+        // Each file's edits stand alone, so the others are written. None is while the
+        // folder can't be read now: what is on disk is not known.
         let kept = self.highlights_kept();
-        let highlights = if kept.is_empty() { self.highlight_files() } else { Vec::new() };
+        let unreadable = self.hl_unreadable.as_ref().filter(|_| !self.hl_edits.is_empty());
+        let highlights: Vec<(RelName, Vec<u8>)> = match unreadable {
+            Some(_) => Vec::new(),
+            None => self.highlight_files().into_iter().filter(|(n, _)| !kept.iter().any(|k| k == bare(n))).collect(),
+        };
         let mut rep = if files.is_empty() && highlights.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, &highlights, now, &self.versions)? };
-        if !kept.is_empty() {
-            rep.fail(format!("Highlights not saved: the game changed {} since it was read, and your changes can't be put on its version", kept.join(", ")));
+        if let Some(why) = unreadable {
+            rep.fail(format!("Highlights not saved: Highlights can't be read now ({why}), so your changes to them stay unsaved"));
+        } else if !kept.is_empty() {
+            let since = if kept.len() == 1 { "it since it was read, and your changes can't be put on its version" } else { "them since they were read, and your changes can't be put on their versions" };
+            rep.fail(format!("Not saved: {}: the game changed {since}", kept.join(", ")));
         }
         for kind in FileKind::ALL {
             let name = kind.file_name();
@@ -2053,12 +2090,12 @@ impl Session {
     }
 
     /// Takes off the tag whose key (`TagAll::key`) is `key`: one undoable edit, counted in
-    /// NPC highlights, with an Undo toast (`Removed "Banker"`). `Ok(false)` when no tag
+    /// NPC highlights, with an Undo toast (`Untagged "Banker"`). `Ok(false)` when no tag
     /// shown has that key.
     pub fn untag(&mut self, key: &str) -> Result<bool, String> {
         self.highlights_editable()?;
         let Some(t) = self.shown_highlights().and_then(|h| h.tags.iter().find(|t| t.key == key).cloned()) else { return Ok(false) };
-        let snack = format!("Removed \"{}\"", osrs_formats::strip_markup(&t.name));
+        let snack = format!("Untagged \"{}\"", osrs_formats::strip_markup(&t.name));
         self.edit_highlights(Area::NpcHighlights, Some(snack), |e| {
             e.remove(LineEdit { file: HL_TAGS.into(), line: t.line });
         })
@@ -4059,9 +4096,10 @@ mod tests {
         assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
         assert_eq!(tag_lines(&s), [ELF, "2|Zz Game|Attack||||||||", CLERK], "the edit still shows, over what was read");
         assert_eq!(s.changes(), 1);
-        // An unreadable folder with edits: everything kept.
+        // An unreadable folder with edits: nothing new kept (the file kept stays so).
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
-        assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!(s.highlights_kept(), ["groups_hl.json"]);
         assert_eq!((s.highlights_editable(), s.changes()), (Ok(()), 1));
     }
 
@@ -4130,7 +4168,7 @@ mod tests {
             ]
         );
         assert_eq!(s.untag(&shown(&s).tags[0].key), Ok(true));
-        assert_eq!(s.take_snack().map(|x| x.text), Some("Removed \"Testwick Clerk\"".to_string()));
+        assert_eq!(s.take_snack().map(|x| x.text), Some("Untagged \"Testwick Clerk\"".to_string()));
     }
 
     #[test]
@@ -4434,8 +4472,8 @@ mod tests {
     }
 
     /// A file whose edits a rebase couldn't apply (the game made it unparsable) keeps its
-    /// old base, and a save never writes it: a failed line, the game's file as it is.
-    /// "Use the game's" drops its edits, and the save goes on without it.
+    /// old base, and a save never writes it: a failed line, the game's file as it is (the
+    /// other files' edits are written). "Use the game's" drops its edits.
     #[test]
     fn save_never_writes_a_kept_file() {
         let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
@@ -4447,12 +4485,11 @@ mod tests {
         let rep = s.save(&fs, &l, now()).unwrap();
         assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).unwrap(), b"{", "never written over");
-        assert_eq!(fs.get(&game_highlight(&l, "45_51_thl.json")), None, "nothing of the Highlights written");
         s.drop_highlight_edits(&s.highlights_kept());
-        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        let kept = rebase_from(&mut s, &fs, &l);
+        assert!(kept.is_empty(), "{kept:?}");
         assert!(s.highlights_kept().is_empty());
-        assert_eq!(s.areas_unsaved(), [Area::TileMarkers]);
-        assert_eq!(s.save(&fs, &l, now()).unwrap().op_failures(), 0);
+        assert!(s.areas_unsaved().is_empty(), "the tile went in with the failed save: {:?}", s.areas_unsaved());
         assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).unwrap(), b"{");
         assert!(fs.get(&game_highlight(&l, "45_51_thl.json")).is_some());
     }
@@ -4510,5 +4547,58 @@ mod tests {
         assert_eq!(s.move_marker(&marker_key(&s, 2934, 3282), 3203, 3205, 1), Ok(true));
         assert_eq!((s.dirty(), s.highlight_files()), (Vec::new(), Vec::new()));
         assert_eq!(shown(&s).markers.iter().map(|m| m.line.as_str()).collect::<Vec<_>>(), ["0,9,9", "1,03,5"]);
+    }
+
+    /// A read of the Highlights that failed for a moment (su refused, say) keeps the base
+    /// and the edits as they were and marks nothing kept: a save then says they can't be
+    /// read now (never "the game changed" them) and writes none of them; once they read
+    /// again as before, the save writes them.
+    #[test]
+    fn brief_read_failure_keeps_nothing() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
+        assert!(rebase_from(&mut s, &fs, &l).is_empty(), "nothing kept");
+        assert!(s.highlights_kept().is_empty());
+        assert_eq!(tag_lines(&s), [ELF, CLERK], "the edit still shown");
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert!(rep.lines.iter().any(|x| x.text.contains("Highlights can't be read now")), "{:#?}", rep.lines);
+        assert!(!rep.lines.iter().any(|x| x.text.contains("the game changed")), "{:#?}", rep.lines);
+        fs.clear_failures();
+        assert_eq!(written_lines(&Session::load(&fs, &l, game()), "groups_hl.json"), None, "never written");
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert!(s.highlights_kept().is_empty());
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert_eq!(rep.op_failures(), 0, "{:#?}", rep.lines);
+        assert_eq!(tag_lines(&Session::load(&fs, &l, game())), [ELF, CLERK], "written");
+    }
+
+    /// A kept file's edits are never written; the other Highlights files' edits are, and
+    /// the save still fails (so nothing is taken for saved that wasn't).
+    #[test]
+    fn save_writes_the_files_not_kept() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
+        assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).unwrap(), b"{", "the kept file never written over");
+        assert!(fs.get(&game_highlight(&l, "45_51_thl.json")).is_some(), "the tile's file written");
+        let line = "Not saved: groups_hl.json: the game changed it since it was read, and your changes can't be put on its version";
+        assert!(rep.lines.iter().any(|x| x.text == line), "{:#?}", rep.lines);
+    }
+
+    /// A name tagged with the game's markup is named without it on the change sheet, as
+    /// the list and the toasts name it; an untag is "Untagged" in both.
+    #[test]
+    fn tag_names_without_markup_and_untag_words() {
+        let (_, _, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("<col=ffff00>Testwick Clerk</col>", &["Talk-to"]), Ok(true));
+        assert_eq!(s.take_snack().map(|n| n.text).as_deref(), Some("Tagged \"Testwick Clerk\""));
+        assert_eq!(s.changes_named_by_area(), [(Area::NpcHighlights, 1, vec!["Tagged Testwick Clerk \u{b7} Talk-to".to_string()])]);
+        assert_eq!(s.untag(ELF), Ok(true));
+        assert_eq!(s.take_snack().map(|n| n.text).as_deref(), Some("Untagged \"Testmoor Elf\""));
     }
 }

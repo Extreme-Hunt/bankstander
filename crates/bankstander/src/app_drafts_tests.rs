@@ -944,6 +944,34 @@ fn a_draft_skipped_as_read_only_is_never_deleted() {
     }
 }
 
+/// A draft of a read-only file and Highlights edits whose folder can't be read: "Keep
+/// for later" or Cancel holds both, so a draft written meanwhile (the account opened and
+/// edited) keeps the read-only file's edits beside the Highlights ones.
+#[test]
+fn keep_for_later_holds_a_read_only_file_too() {
+    for answer in ["Keep for later", "Cancel"] {
+        let tag = |w: &mut Workspace| assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        let blocked = |fs: &MemFs, l: &Layout| fs.fail_reads_under(game_highlight(l, "").trim_end_matches('/'));
+        let only_swaps = |d: &mut Draft| d.files.retain(|f| f.kind == FileKind::EntrySwaps);
+        let (mut h, _fs, _l, d) = restart_with(&format!("draft-ro-keep-{}", answer.len()), dirty_main_v2, tag, blocked, None, only_swaps);
+        let kept = d.files.iter().find(|f| f.kind == FileKind::EntrySwaps).unwrap().bytes.clone();
+        assert_eq!(d.highlights.len(), 1);
+        assert!(h.query_by_label("Keep for later").is_some(), "{answer}: offered");
+        press_label(&mut h, answer);
+        wait_idle(&mut h);
+        open_game(&mut h, "Test Main · Personal");
+        press_button(&mut h, "Not now");
+        h.run_steps(2);
+        let a = h.state_mut().as_mut().unwrap();
+        crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Newer edit".into()));
+        h.run_steps(1);
+        close(&mut h);
+        let written = draft(&h).unwrap();
+        assert_eq!(written.highlights, d.highlights, "{answer}: the Highlights edits stay");
+        assert_eq!(drafted_swaps(&h).as_ref(), Some(&kept), "{answer}: the read-only file's edits stay drafted");
+    }
+}
+
 /// I2 (review): a file held back from a restore as read only whose version is then
 /// accepted ("Continue") in the same run gets its drafted edits at once, so no later
 /// edit or draft write can drop them; the next draft write keeps them with the new edit.

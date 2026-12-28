@@ -179,11 +179,13 @@ How the app works, in detail. What it is and how to install it is in the
     break in a name shows as a space), and kept with them. While the game menus aren't built, or were built by a version without NPC
     names, the tab says so and where to build or refresh them (Settings), and **Tag
     all…** can't be pressed.
-  - **Removing.** Each tag and marker has a **✕**; holding a row (or right-clicking it)
-    offers **Remove** too. A marker selected on the map goes with **Remove** under the
-    map, or Delete on a keyboard.
-  - **Mark a tile…** opens the map where you last looked when marking (else at the tile
-    you marked last, else Lumbridge), on the Ground floor, with **Search places** above it
+  - **Untagging and removing.** Each tag and marker has a **✕**; holding a row (or
+    right-clicking it) offers **Untag** (a tag) or **Remove** (a marker) too, and the
+    toast says "Untagged" or "Removed". A marker selected on the map goes with
+    **Remove** under the map, or Delete on a keyboard.
+  - **Mark a tile…** opens the map where you last looked when marking, on the floor you
+    last looked at (else at the tile you marked last, else Lumbridge on the Ground
+    floor), with **Search places** above it
     once the game menus have place names: a result centres the map there. Tapping the map
     picks a tile (shown in gold; switching floor lets it go); **Mark x, y** under the map
     marks it on the floor shown, and the map stays open for the next one. A mark or a move

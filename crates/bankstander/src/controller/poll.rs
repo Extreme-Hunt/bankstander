@@ -374,7 +374,7 @@ impl Controller {
     /// A finished save (and the copy after it, "Save and copy"); "Save first" goes on with
     /// what it was for.
     pub(super) fn on_saved(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, saved: Saved) -> bool {
-        let Saved { mut run, reloaded, copied, revision, source, at, then, written, hl_base } = saved;
+        let Saved { mut run, reloaded, copied, revision, source, at, then, written, hl_base, saved_hl } = saved;
         let then = then.filter(|_| reloaded.is_some());
         out.toasts.push(self.save_toast(&run, &source, at));
         // Edited since the save began (on another screen): taken before the rebase below,
@@ -409,6 +409,14 @@ impl Controller {
             self.apply_held(ws, out);
         }
         if let Some(mut new) = reloaded {
+            // A copy after the save wrote the source again: the edits are carried onto
+            // the save's own read-back of the Highlights (so none it wrote comes back as
+            // unsaved), and rebased on the copy's below (its version wins).
+            let copied_hl = saved_hl.map(|(read, files)| {
+                let copy = new.session.highlights_base();
+                new.session.rebase_highlights(read, files);
+                copy
+            });
             // What it wrote stays the base as written (see `Session::adopt_saved`); said,
             // so a later check reading them again is no surprise.
             if let (false, HighlightsRead::Unreadable(why)) = (hl_written.is_empty(), &*new.session.highlights()) {
@@ -442,6 +450,9 @@ impl Controller {
                         fail_in(&mut run, note);
                     }
                 }
+            }
+            if let Some((w, (read, files))) = ws.as_mut().filter(|w| w.session.source == source).zip(copied_hl) {
+                w.session.rebase_highlights(read, files);
             }
             // Held Highlights edits go in once the folder reads (`replace` did it above).
             if edited_meanwhile {

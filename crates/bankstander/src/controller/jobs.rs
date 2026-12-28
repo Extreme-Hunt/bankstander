@@ -212,6 +212,11 @@ pub(crate) struct Saved {
     /// its own base is still the one the snapshot started from (a newer read, say a
     /// check on coming back while it saved, is kept). `None`: nothing saved.
     pub(crate) hl_base: Option<SavedBase>,
+    /// The Highlights as the save read them back (what they read as, the files), when a
+    /// copy that followed it ("Save and copy") wrote the source again, so `reloaded` is
+    /// the copy's: the edits are carried onto the save's own read-back, then rebased on
+    /// the copy's (the copy's version wins over what the save wrote).
+    pub(crate) saved_hl: Option<(HighlightsRead, FileSet)>,
 }
 
 /// See [`Saved::hl_base`]: the files the snapshot started from, then the Highlights as

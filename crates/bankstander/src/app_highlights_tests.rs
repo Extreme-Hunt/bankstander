@@ -158,7 +158,8 @@ fn npc_rows_show_options_line() {
     assert!(shows(&h, "Goblin (level-2)") && shows(&h, "Attack"));
     assert_eq!(h.query_all_by_label("Banker, Talk-to \u{b7} Bank \u{b7} Collect").count(), 1, "each row read out by its name and options");
     assert_eq!(h.query_all_by_label("Banker, no menu options").count(), 1);
-    assert_eq!(h.query_all_by_label_contains("Remove").count(), 3, "each tag removable");
+    assert_eq!(h.query_all_by_label_contains("Untag").count(), 3, "each tag can be untagged");
+    assert!(h.query_by_label_contains("Remove").is_none(), "a tag is untagged, not removed");
 }
 
 #[test]
@@ -1189,12 +1190,12 @@ fn older_index_says_refresh() {
 #[test]
 fn x_and_hold_remove_with_undo_toast() {
     let mut h = on_highlights("hl-remove", PHONE, sample());
-    let cross = h.get_by_role_and_label(Role::Button, "Remove Goblin (level-2)").rect().center();
+    let cross = h.get_by_role_and_label(Role::Button, "Untag Goblin (level-2)").rect().center();
     super::bank_tests::tap(&mut h, cross, egui::PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 2");
     assert_eq!(changes(&h), 1);
-    let undo = h.get_by_role_and_label(Role::Button, "Undo Removed \"Goblin (level-2)\"").rect().center();
+    let undo = h.get_by_role_and_label(Role::Button, "Undo Untagged \"Goblin (level-2)\"").rect().center();
     super::bank_tests::tap(&mut h, undo, egui::PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(tab_label(&h, "NPC highlights"), "NPC highlights \u{b7} 3", "Undo puts it back");
@@ -1434,7 +1435,7 @@ fn kept_rows_have_no_x() {
     let mut h = on_highlights("hl-kept-x", PHONE, read_of(&fs));
     assert!(h.query_by_label("notes.txt, not a file the app reads").is_some(), "the kept file listed");
     assert!(h.query_by_label_contains("Remove notes").is_none(), "with no remove");
-    assert!(h.query_by_role_and_label(Role::Button, "Remove Banker").is_some(), "a tag has one");
+    assert!(h.query_by_role_and_label(Role::Button, "Untag Banker").is_some(), "a tag has one");
     to_markers(&mut h);
     assert!(h.query_by_label_contains("Remove notes").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Remove 3203, 3205").is_some());
@@ -1509,7 +1510,7 @@ fn unreadable_folder_is_read_only() {
     use_menus(&mut h, Some(menus_with_tags()));
     assert!(shows(&h, READ_ONLY), "says nothing can be changed");
     assert!(h.query_by_role_and_label(Role::Button, TAG_ALL).is_none() && h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_none());
-    assert!(h.query_by_label_contains("Remove").is_none());
+    assert!(h.query_by_label_contains("Remove").is_none() && h.query_by_label_contains("Untag").is_none());
 }
 
 /// The editing scenes on the phone (`h`): no text past the screen's edges, the bars'

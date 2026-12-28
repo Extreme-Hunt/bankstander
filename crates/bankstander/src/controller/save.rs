@@ -222,16 +222,17 @@ impl Controller {
             let hl_base = Some((from, read, files));
             if reloaded.is_none() {
                 run.title.push_str("; nothing copied");
-                return Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written, hl_base }));
+                return Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written, hl_base, saved_hl: None }));
             }
             let result = sync_op(fs, &l, next, clock.now(), &ok).map_err(Refusal::from);
             // The copy may write the saved session's files.
             let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
+            let saved_hl = reloaded.as_ref().filter(|_| rewritten).map(|r| r.session.highlights_base());
             let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
             let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
             let mut changed = saved_accounts(&w);
             changed.extend(next_accounts);
-            let job = Job::Saved(Box::new(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written, hl_base }));
+            let job = Job::Saved(Box::new(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written, hl_base, saved_hl }));
             with_status(fs, &l, job, &changed, false)
         });
     }
@@ -278,7 +279,7 @@ fn snapshot(ws: &Option<Workspace>) -> Option<Workspace> {
 fn refused_save(fs: &dyn Fs, w: &Workspace, title: String, at: chrono::DateTime<chrono::Utc>, then: Option<Then>, r: Refused) -> Job {
     let run = Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result: Err(Refusal::from(r)) };
     let source = w.session.source.clone();
-    let job = Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision: w.session.revision(), source, at, then, written: Vec::new(), hl_base: None }));
+    let job = Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision: w.session.revision(), source, at, then, written: Vec::new(), hl_base: None, saved_hl: None }));
     with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 
@@ -289,7 +290,7 @@ fn refused_save(fs: &dyn Fs, w: &Workspace, title: String, at: chrono::DateTime<
 fn save_job(fs: &dyn Fs, w: &Workspace, from: FileSet, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>, then: Option<Then>) -> Job {
     let SaveRun { run, reloaded, written, hl_base: (read, files) } = save_run(fs, w, title, drafts, at);
     let source = w.session.source.clone();
-    let job = Job::Saved(Box::new(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written, hl_base: Some((from, read, files)) }));
+    let job = Job::Saved(Box::new(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written, hl_base: Some((from, read, files)), saved_hl: None }));
     with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 

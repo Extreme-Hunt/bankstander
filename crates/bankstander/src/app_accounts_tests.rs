@@ -2273,10 +2273,14 @@ fn copy_from_an_account_whose_copy_is_open_with_edits_offers_save_and_copy() {
     let (mut h, fs, l) = dirty_main_copy("acct-copy-from-open-copy");
     let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
     let game = main_game(&fs, &l);
+    // A Highlights edit too, and the game's own Highlights, which the copy takes into
+    // the open copy after the save.
+    fs.put(&game_hl(&l, &main, "groups_hl.json"), serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    tag_clerk(&mut h);
     open_copy(&mut h, "Test Main · Personal");
     copy_next(&mut h, &["Test Alt · Work"]);
     assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
-    assert!(shown(&h, UNSAVED), "the open copy's unsaved edits are named");
+    assert!(shown(&h, "Unsaved changes in Ground items and NPC highlights are not included."), "the open copy's unsaved edits are named");
     assert!(h.query_by_label("Copy without them").is_some());
     press_last(&mut h, "Save and copy");
     wait_idle(&mut h);
@@ -2285,6 +2289,10 @@ fn copy_from_an_account_whose_copy_is_open_with_edits_offers_save_and_copy() {
     assert!(backups.iter().any(|b| b.contains("/preferences2") && hides_unsaved(&fs.get(b).unwrap())), "saved into the copy first: {backups:#?}");
     assert_eq!(main_game(&fs, &l), game, "the game folder is not written");
     assert_eq!(fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), pushed_prefs(&game, &alt, "Test Alt"), "the game's files copied");
+    let copy = format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&main)));
+    assert_eq!(hl_lines_at(&fs, &copy), Some(vec![HL_GAME.to_string()]), "the copy's version in the open copy");
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &alt, "groups_hl.json")), Some(vec![HL_GAME.to_string()]), "and in the target");
+    assert!(open_session(&mut h).highlights_kept().is_empty() && open_session(&mut h).changes() == 0, "the save's edits don't come back as unsaved");
 }
 
 /// A copy into the open account's game folder reads it again when it has no unsaved edits.
@@ -3375,7 +3383,7 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     assert!(shown(&h, "Your unsaved changes in it:"));
     assert!(shown(&h, "  NPC highlights: 1"), "the kept file's area named");
     assert!(!shown(&h, "  Tile markers: 1"), "not the area of a file that can take the edits");
-    assert!(shown(&h, "The game's version can't take your changes, so yours is not saved over it."));
+    assert!(shown(&h, "The game's version can't take your changes, so they are not saved over it."));
     assert!(shown(&h, "Use the game's: your changes to this file are dropped."));
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
@@ -3390,6 +3398,35 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     assert!(!backup_files(&fs, &l, &main).iter().any(|p| p.contains("Highlights") && fs.get(p).as_deref() == Some(serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes())), "the old base is never written or kept as current");
     assert_ne!(main_game(&fs, &l), game, "the other edit saved");
     assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "45_51_thl.json")), Some(vec!["0,54,18".to_string()]), "and the tile");
+    assert!(session_clean(&h), "nothing left");
+}
+
+/// The Highlights couldn't be read for a moment (su refused) on coming back: nothing is
+/// taken for "the game changed" them. A save meanwhile asks nothing, writes none of them
+/// and says they can't be read now; once they read again (as before), Save writes them.
+#[test]
+fn brief_read_failure_then_save_writes() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    let mut h = phone_on("acct-hl-brief-unreadable", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    let dir = groups.trim_end_matches("/groups_hl.json").to_string();
+    fs.fail_reads_under(&dir);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    save_open(&mut h);
+    assert!(h.ctx.memory(|m| m.top_modal_layer().is_none()), "nothing asked");
+    assert!(newest_run(&h).iter().any(|x| x.contains("Highlights can't be read now")), "{:?}", newest_run(&h));
+    fs.clear_failures();
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_GAME.to_string()]), "not written");
+    assert!(open_session(&mut h).highlights_kept().is_empty(), "nothing kept");
+    save_open(&mut h);
+    assert!(h.ctx.memory(|m| m.top_modal_layer().is_none()), "nothing asked");
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_GAME.to_string(), HL_CLERK.to_string()]), "written");
     assert!(session_clean(&h), "nothing left");
 }
 

@@ -7,7 +7,8 @@
 //! another shape) is listed muted under the lists, with why, and is never edited; a folder
 //! that can't be read says so, and nothing can be changed.
 //!
-//! Editing: a row's ✕ (or Remove in its hold menu) takes it off, with an Undo toast.
+//! Editing: a row's ✕ (or Untag, for a tag, or Remove, for a marker, in its hold menu)
+//! takes it off, with an Undo toast.
 //! "+ Tag all…" opens the add dialog over the NPCs the game menus know (tap one to tag it;
 //! a tick on those tagged already). "+ Mark a tile…" opens the map to mark tiles: a tap
 //! picks a tile, the bar's "Mark x, y" marks it on the floor shown, and the map stays
@@ -89,6 +90,8 @@ pub(crate) const SEARCH_PLACES: &str = "Search places";
 /// The map's bar.
 pub(crate) const MOVE: &str = "Move\u{2026}";
 pub(crate) const REMOVE: &str = "Remove";
+/// A tag's ✕ and hold-menu entry: tags are untagged, markers removed.
+pub(crate) const UNTAG: &str = "Untag";
 pub(crate) const CANCEL: &str = "Cancel";
 /// The map bar's Undo of the edit just made.
 const UNDO: &str = "Undo";
@@ -727,7 +730,7 @@ impl HighlightsView {
                         match row {
                             Row::Tag(i) => {
                                 let t = &h.tags[i];
-                                let look = RowLook { ink: theme::TEXT, tap: false, selected: false, removable: editable };
+                                let look = RowLook { ink: theme::TEXT, tap: false, selected: false, remove: editable.then_some(UNTAG) };
                                 // Shown without the game's markup, as Tag all lists it.
                                 let r = two_line_row(ui, id(&t.key), row_h, &strip_markup(&t.name), &options_line(&t.options), look);
                                 if r.removed {
@@ -738,7 +741,7 @@ impl HighlightsView {
                             Row::Marker(m) => {
                                 let mk = &h.markers[m];
                                 let pos = format!("{}, {}", mk.x, mk.y);
-                                let look = RowLook { ink: theme::TEXT, tap: true, selected: selected == Some(mk.key.as_str()), removable: editable };
+                                let look = RowLook { ink: theme::TEXT, tap: true, selected: selected == Some(mk.key.as_str()), remove: editable.then_some(REMOVE) };
                                 let r = two_line_row(ui, id(&mk.key), row_h, &pos, &floor_name(mk.plane), look);
                                 if r.tapped {
                                     out.tapped = Some(mk.key.clone());
@@ -757,7 +760,7 @@ impl HighlightsView {
                             Row::Kept(k) => {
                                 let kept = &h.kept[k];
                                 // Kept as it is: muted, and never removable.
-                                let look = RowLook { ink: theme::MUTED, tap: false, selected: false, removable: false };
+                                let look = RowLook { ink: theme::MUTED, tap: false, selected: false, remove: None };
                                 two_line_row(ui, egui::Id::unique(("hl-kept", tab, k)), row_h, &kept.file, &kept_why(&kept.why), look);
                             }
                         }
@@ -1149,21 +1152,22 @@ struct RowLook {
     tap: bool,
     /// It has the selected fill.
     selected: bool,
-    /// A remove ✕ at its right end, and Remove in its hold menu.
-    removable: bool,
+    /// A remove ✕ at its right end, and this word (Untag, Remove) in its hold menu and the
+    /// ✕'s name.
+    remove: Option<&'static str>,
 }
 
 /// What a row of [`two_line_row`] was asked this frame.
 struct RowOut {
     tapped: bool,
-    /// Its ✕, or Remove in its hold menu.
+    /// Its ✕, or its remove word in its hold menu.
     removed: bool,
 }
 
 /// A row of `main` (in `look.ink`) over `second` (muted, smaller), `id`; see [`RowLook`].
 fn two_line_row(ui: &mut Ui, id: egui::Id, h: f32, main: &str, second: &str, look: RowLook) -> RowOut {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let sense = if look.tap || look.removable { Sense::click() } else { Sense::hover() };
+    let sense = if look.tap || look.remove.is_some() { Sense::click() } else { Sense::hover() };
     let resp = ui.interact(rect, id, sense);
     // A label's text is its value: read out with its second line. A button is its first,
     // its value the second.
@@ -1177,8 +1181,10 @@ fn two_line_row(ui: &mut Ui, id: egui::Id, h: f32, main: &str, second: &str, loo
         }
     });
     let mut out = RowOut { tapped: false, removed: false };
-    if look.removable && widgets::choose_option(&resp, || vec![MenuEntry::new(REMOVE, Some(main))]) == Some(0) {
-        out.removed = true;
+    if let Some(word) = look.remove {
+        if widgets::choose_option(&resp, || vec![MenuEntry::new(word, Some(main))]) == Some(0) {
+            out.removed = true;
+        }
     }
     out.tapped = look.tap && widgets::tapped(&resp);
     if !ui.is_rect_visible(rect) {
@@ -1193,8 +1199,8 @@ fn two_line_row(ui: &mut Ui, id: egui::Id, h: f32, main: &str, second: &str, loo
         widgets::focus_ring(ui, &resp, rect);
     }
     let mut right = rect.right() - theme::SPACE_S;
-    if look.removable {
-        let cross = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| widgets::remove_cross(ui, &format!("Remove {main}")));
+    if let Some(word) = look.remove {
+        let cross = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| widgets::remove_cross(ui, &format!("{word} {main}")));
         right = cross.inner.rect.left() - theme::SPACE_S;
         out.removed |= cross.inner.clicked();
     }
