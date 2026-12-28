@@ -181,10 +181,10 @@ fn restore_cost() {
     assert_eq!(got.cmds, RESTORE_CMDS, "{got}");
 }
 
-/// Opening the Backups list: one job, its listing and the game's files (read once, for
-/// "same as now"). A backup file is read only when its size is the game file's, and only
-/// in the newest 20 sets: when every set's files have the game files' sizes (the worst
-/// case), 3 reads more per set compared, however many sets are kept.
+/// Opening the Backups list: one job, its listing and the game's files (read once, in one
+/// batch, for "same as now"). A backup file is read only when its size is the game
+/// file's, and only in the newest 20 sets, all in one batch: when every set's files have
+/// the game files' sizes (the worst case), one command more, however many sets are kept.
 #[test]
 fn backups_list_cost() {
     let main = AccountId::fixture(Place::U0);
@@ -212,7 +212,7 @@ fn backups_list_cost() {
     assert_eq!((many.jobs, many.cmds, &many.by), (few.jobs, few.cmds, &few.by), "the same with 250 sets");
     let worst = open(250, true);
     eprintln!("PERF backups list, 250 sets, all the game files' sizes: {worst}");
-    assert_eq!(worst.cmds, LIST_CMDS + 3 * 20, "{worst}");
+    assert_eq!(worst.cmds, LIST_CMDS + 1, "{worst}");
 }
 
 /// What Refresh, Back up now and Save cost does not grow with the backups kept: with 250
@@ -271,17 +271,22 @@ fn many_backups_cost_the_same() {
 // lists the game's and the copy's Highlights folders in one batch, and reads both sync
 // records in one; a push lists the target's and the copy's in one batch (save 28, copy
 // 66, back up now 20, restore 40 before). With highlights files, see
-// `osrs_sync::ops::tests::cost`. The list of backups is unchanged.
+// `osrs_sync::ops::tests::cost`. The list of backups is unchanged. The app's Copy carries
+// Highlights (Task 3.5): its check before the confirm lists the source's game Highlights
+// folder, to compare with the targets' (copy 69 before); the push's listing of the
+// target's Highlights joins the batch with the copy's (no more commands).
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
 const SAVE_CMDS: usize = 28;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 69;
+const COPY_CMDS: usize = 70;
 const BACKUP_JOBS: usize = 1;
 const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;
 const RESTORE_CMDS: usize = 41;
 // The Backups list (2026-12-22): its listing (one command for the folder and its sets),
-// then the game's three files, read once for "same as now" (a backup file is read only
-// when its size is the game file's).
-const LIST_CMDS: usize = 4;
+// then the game's files, read once for "same as now" (a backup file is read only when its
+// size is the game file's). Since Task 3.5: the game's Highlights folder listed, then its
+// three files and every Highlights file read in one batch (`read_many`), and the backup
+// files compared read in one batch too (4 before, and 3 more per set compared).
+const LIST_CMDS: usize = 3;

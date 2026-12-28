@@ -2509,7 +2509,7 @@ fn copy_can_leave_out_bank_tags() {
     let played = with_hidden(&fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), "Played item");
     fs.put(&game_file(&l, &alt, FileKind::Preferences2), &played);
     open_copy(&mut h, "Test Main · Personal");
-    let ticks = ["Swaps", "Shift-click swaps", TAGS_TICK];
+    let ticks = ["Swaps", "Shift-click swaps", TAGS_TICK, "Highlights"];
     for t in ticks {
         assert!(checkbox_ticked(&h, t), "{t}: on at first");
     }
@@ -2533,6 +2533,46 @@ fn copy_can_leave_out_bank_tags() {
     let main = AccountId::fixture(Place::U0);
     assert_eq!(fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), played, "the bank tags stay");
     assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)), fs.get(&game_file(&l, &main, FileKind::EntrySwaps)), "the swaps are copied");
+}
+
+/// The Copy dialog's fourth tick, Highlights (on at first, as the files are), with a
+/// line in the confirm that it replaces each target's, and the folder in its list. The
+/// copy puts the source's Highlights in the target exactly: a file the target had that
+/// the source lacks goes, after the target's backup holds it.
+#[test]
+fn copy_dialog_has_four_ticks() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let dir = |a: &AccountId| format!("{}/Highlights", norm(&a.base(&l).unwrap()));
+    let main_hl = [("groups_hl.json", &br#"{"6":["2|Man|Talk"]}"#[..]), ("50_50_thl.json", &br#"{"7":["1|Goblin|Attack"]}"#[..])];
+    for (n, d) in main_hl {
+        fs.put(&format!("{}/{n}", dir(&main)), d);
+    }
+    let alt_own = format!("{}/60_60_thl.json", dir(&alt));
+    fs.put(&alt_own, br#"{"9":["1|Cow|Attack"]}"#);
+    let mut h = phone_on("copy-four-ticks", fs.clone(), l.clone());
+    open_copy(&mut h, "Test Main · Personal");
+    let ticks = ["Swaps", "Shift-click swaps", TAGS_TICK, "Highlights"];
+    for t in ticks {
+        assert!(checkbox_ticked(&h, t), "{t}: on at first");
+    }
+    let labels: Vec<String> = h.query_all_by_role(Role::CheckBox).filter_map(|n| n.accesskit_node().label()).collect();
+    let files: Vec<&str> = labels.iter().map(String::as_str).filter(|l| !others().iter().any(|o| o == l)).collect();
+    assert_eq!(files, ticks, "four file ticks, Highlights last, once");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
+    assert!(shown(&h, "Highlights: Test Main · Personal's replace each target's; a target keeps its own if Test Main · Personal has none."), "it says it replaces the target's");
+    press_label(&mut h, "Files");
+    h.run_steps(2);
+    assert!(shown(&h, "  Highlights (Highlights/)"), "listed under the target");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    for (n, d) in main_hl {
+        assert_eq!(fs.get(&format!("{}/{n}", dir(&alt))).as_deref(), Some(d), "{n}: copied");
+    }
+    assert_eq!(fs.get(&alt_own), None, "the target's own file the source lacks is gone");
+    let backed = backup_files(&fs, &l, &alt);
+    assert!(backed.iter().any(|b| b.ends_with("/Highlights/60_60_thl.json")), "after a backup that holds it: {backed:#?}");
 }
 
 #[test]
@@ -2760,6 +2800,20 @@ fn card_status_files_unreadable() {
     fs.fail_reads_under(&game_file(&l, &alt_u10(), FileKind::EntrySwaps));
     let h = phone_on("acct-card-unreadable", fs, l);
     assert_eq!(h.query_all_by_label("Files unreadable").count(), 1);
+}
+
+/// A Highlights folder that can't be checked says so on the card, in its own words; a
+/// missing one (no account here has highlights but the main) is never mentioned.
+#[test]
+fn card_status_highlights_unreadable() {
+    let (fs, l) = accounts_fs();
+    let hl = format!("{}/Highlights", norm(&alt_u10().base(&l).unwrap()));
+    fs.put(&format!("{hl}/groups_hl.json"), br#"{"6":["2|Man|Talk"]}"#);
+    fs.fail_reads_under(&hl);
+    let h = phone_on("acct-card-hl-unreadable", fs, l);
+    assert_eq!(h.query_all_by_label("Highlights unreadable").count(), 1, "the alt's card");
+    assert!(!shown(&h, "Files unreadable"), "the game files read");
+    assert!(!h.query_all_by_label_contains("Highlights").any(|n| n.accesskit_node().label().is_some_and(|t| t.starts_with("Missing"))), "a missing Highlights is never said");
 }
 
 /// An account with a copy but no game folder on this device.

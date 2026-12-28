@@ -1628,14 +1628,19 @@ fn backups_list_fits_and_scrolls() {
         let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(n.rect()));
         assert!(hidden, "{scene}: the list is longer than the screen");
         let mut r = bring_into_view(&mut h, oldest);
-        // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of Close.
+        // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of
+        // Close, and of the header above the list (on a short landscape screen the list's
+        // view is less than a row of every kind high, so the end of the list leaves the
+        // last row's Restore under the header).
         for _ in 0..10 {
             let cancel = h.query_all_by_role_and_label(Role::Button, "Close").last().unwrap().rect();
-            if r.bottom() <= cancel.top() {
+            let header = h.query_by_label(&format!("{dir}/")).unwrap().rect().bottom();
+            if r.bottom() <= cancel.top() && r.top() >= header {
                 break;
             }
+            let dy = if r.top() < header { 30.0 } else { -100.0 };
             h.hover_at(screen.center());
-            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100.0), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
             h.run_steps(4);
             r = bring_into_view(&mut h, oldest);
         }

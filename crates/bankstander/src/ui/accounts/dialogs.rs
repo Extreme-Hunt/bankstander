@@ -37,7 +37,7 @@ where
 const NONE_TICKED: &str = "Tick at least one account.";
 
 impl AccountsScreen {
-    /// The Copy dialog: a tick per file (all at first), and a tick per target; Next (with one ticked) checks
+    /// The Copy dialog: a tick per kind (all at first), and a tick per target; Next (with one ticked) checks
     /// that the game is closed, then goes on (see `check_copy_closed`).
     pub(super) fn copy_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller) {
         let (Some(d), accounts) = (&mut ctl.prompts.copy, &ctl.accounts) else { return };
@@ -76,8 +76,8 @@ impl AccountsScreen {
         }
     }
 
-    /// The Backups list: each set, newest first: when and what made it, its files (each
-    /// the game has now, byte for byte, says "same as now"), and its "Restore…", which
+    /// The Backups list: each set, newest first: when and what made it, a line per kind it
+    /// holds (each the game has now says "same as now"), and its "Restore…", which
     /// asks to restore it to the game. The app draws it on every screen.
     pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &Option<Workspace>) {
         // Its own dialog is open: only a running job turns its buttons off.
@@ -89,12 +89,12 @@ impl AccountsScreen {
         // An account with no game folder can't be restored into: its list is only shown.
         let read_only = ctl.accounts.read && !ctl.accounts.found.contains(&d.account);
         let gap = theme::SPACE_XS;
-        // Every row is as tall as one with all the game files: the list is laid out by
-        // row number, only the rows in view. (One line per kind, Highlights' among them,
-        // comes with Task 3.5.)
+        // Every row is as tall as one with every kind (a line each, Highlights' one
+        // however many files it has): the list is laid out by row number, only the rows
+        // in view.
         let height = move |ui: &egui::Ui| {
             let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-            let kinds = osrs_sync::Kind::ALL.iter().filter(|k| k.single().is_some()).count();
+            let kinds = osrs_sync::Kind::ALL.len();
             gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + kinds as f32 * line
         };
         let closed = widgets::rows_dialog(
@@ -153,7 +153,7 @@ impl AccountsScreen {
                             ui.add(egui::Label::new(RichText::new(head).color(theme::TEXT)).truncate());
                         });
                     });
-                    for (f, same) in r.files.iter().zip(r.same.iter().chain(std::iter::repeat(&false))) {
+                    for (f, same) in r.lines.iter().zip(r.same.iter().chain(std::iter::repeat(&false))) {
                         let text = if *same { format!("{f} · same as now") } else { f.clone() };
                         ui.label(RichText::new(text).color(theme::TEXT));
                     }
@@ -173,20 +173,20 @@ impl AccountsScreen {
         }
     }
 
-    /// The restore of a backup set: a tick per file of the set (all ticked at first), what
-    /// a restore does, and Restore (or, with unsaved edits in the account, "Save first"
-    /// and "Discard and restore"), off with nothing ticked or while a job runs. Only the
-    /// ticked files are restored. The app draws it on every screen.
+    /// The restore of a backup set: a tick per kind of the set (a game file each,
+    /// Highlights as one), what a restore does, and Restore (or, with unsaved edits in the
+    /// account, "Save first" and "Discard and restore"), off with nothing ticked or while a
+    /// job runs. Only the ticked kinds are restored. The app draws it on every screen.
     pub(crate) fn restore_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &Option<Workspace>) {
         // Its own dialog is open: only a running job turns its buttons off.
         let idle = !ctl.busy();
         let Some(d) = &mut ctl.prompts.restore else { return };
-        let can = idle && d.ticks.iter().any(|t| t.1);
+        let can = idle && d.ticks.iter().any(|t| t.2);
         let red = d.dirty().then_some(1);
         let actions = d.actions();
         let choice = widgets::choice_dialog(ctx, "sync-restore", &d.title.clone(), actions, can, red, widgets::Backdrop::Keeps, |ui| {
-            for (file, on) in &mut d.ticks {
-                widgets::checkbox(ui, on, file);
+            for (_, line, on) in &mut d.ticks {
+                widgets::checkbox(ui, on, line);
             }
             ui.add_space(theme::SPACE_XS);
             for l in d.shown_lines() {

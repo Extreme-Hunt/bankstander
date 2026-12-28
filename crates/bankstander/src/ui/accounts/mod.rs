@@ -429,9 +429,10 @@ impl AccountsScreen {
     }
 
     /// The line under a card's name, if one is due: no game folder here, the game running
-    /// (on the open account's card: saving would be refused), files that couldn't be
-    /// checked, or missing ones (not entryswapsalt.dat, which only an account with
-    /// Shift-click swaps has).
+    /// (on the open account's card: saving would be refused), game files that couldn't be
+    /// checked, then a Highlights folder that couldn't be, or missing game files (not
+    /// entryswapsalt.dat, which only an account with Shift-click swaps has; Highlights
+    /// missing is never said: an account without any has none).
     fn card_status(&self, ctl: &Controller, a: &AccountId, open: bool, found: bool) -> Option<(String, egui::Color32)> {
         if !found {
             let text = if ctl.accounts.backups_only(a) { "Backups only" } else { "Not found in the game on this device" };
@@ -441,8 +442,11 @@ impl AccountsScreen {
             return Some(("Game running: close it to save".into(), theme::WARNING));
         }
         let rows: Vec<&StatusRow> = ctl.accounts.status.iter().filter(|r| r.account == *a).collect();
-        if rows.iter().any(|r| r.info.is_err()) {
+        if rows.iter().any(|r| r.info.is_err() && r.kind.single().is_some()) {
             return Some(("Files unreadable".into(), FAIL));
+        }
+        if rows.iter().any(|r| r.info.is_err()) {
+            return Some(("Highlights unreadable".into(), FAIL));
         }
         // An account that never set a Shift-click swap has no entryswapsalt.dat: normal,
         // not said. The files the game always writes are.

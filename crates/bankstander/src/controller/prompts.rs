@@ -13,7 +13,7 @@ pub(crate) struct Prompts {
     pub(crate) copy: Option<CopyDialog>,
     pub(crate) delete: Option<DeleteDialog>,
     pub(crate) backups: Option<BackupsDialog>,
-    /// The restore of a backup set: its files to tick.
+    /// The restore of a backup set: its kinds to tick.
     pub(crate) restore: Option<RestoreDialog>,
     pub(crate) confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
@@ -128,17 +128,17 @@ pub(crate) struct BackupRow {
     pub(crate) time: String,
     /// What made it, in words (`origin_text`); `None` for a set without the record.
     pub(crate) origin: Option<String>,
-    /// Its files, each as `set_file` shows it.
-    pub(crate) files: Vec<String>,
-    /// Each file holds what the game has now (`same_as_now`); the same order.
+    /// What it holds, a line per kind ([`set_kinds`]).
+    pub(crate) lines: Vec<String>,
+    /// Each kind holds what the game has now (`same_as_now`); the same order.
     pub(crate) same: Vec<bool>,
 }
 
 /// The Backups list's rows for `sets` (newest first), worded once: each time as
 /// [`set_time_in`] shows it, with seconds only when another set shares its minute; what
-/// made it ([`origin_text`]; `own` is the list's account, `label` names the others); its
-/// files, and which of them hold what the game has now (`same`, from [`same_as_now`]; none
-/// for a set it doesn't cover).
+/// made it ([`origin_text`]; `own` is the list's account, `label` names the others); what
+/// it holds, a line per kind ([`set_kinds`]), and which of them hold what the game has now
+/// (`same`, from [`same_as_now`]; none for a set it doesn't cover).
 pub(super) fn backup_rows<Tz: chrono::TimeZone>(sets: &[BackupSet], same: &[Vec<bool>], own: &AccountId, label: &dyn Fn(&AccountId) -> String, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> Vec<BackupRow>
 where
     Tz::Offset: std::fmt::Display,
@@ -153,9 +153,9 @@ where
         .enumerate()
         .map(|(i, s)| {
             let shared = per_minute.get(&minute(s)).is_some_and(|&n| n > 1);
-            let files: Vec<String> = s.files.iter().map(|f| set_file(&f.name, f.size)).collect();
-            let same = same.get(i).cloned().unwrap_or_else(|| vec![false; files.len()]);
-            BackupRow { time: set_time_in(s, shared, now, tz), origin: origin_text(s.origin.as_ref(), own, label, now, tz), files, same }
+            let lines: Vec<String> = set_kinds(s).into_iter().map(|(_, line)| line).collect();
+            let same = same.get(i).cloned().unwrap_or_else(|| vec![false; lines.len()]);
+            BackupRow { time: set_time_in(s, shared, now, tz), origin: origin_text(s.origin.as_ref(), own, label, now, tz), lines, same }
         })
         .collect()
 }
@@ -178,41 +178,126 @@ where
     })
 }
 
+/// What `s` holds, a line per kind, in kind order, as its Backups row and the Restore
+/// dialog's ticks show it: a one-file kind's file as [`set_file`] shows it
+/// ("entryswaps.dat (16.4 KB)"), a folder kind it records as one line ("Highlights (3
+/// files)", "Highlights (none)": [`kind_files`]). A folder kind it doesn't record (made
+/// before the kind was carried) is not in it: a restore leaves it alone.
+pub(crate) fn set_kinds(s: &BackupSet) -> Vec<(Kind, String)> {
+    let mut out = Vec::new();
+    for &k in Kind::ALL {
+        let files = s.files.iter().filter(|f| f.kind == k);
+        match k.single() {
+            Some(_) => out.extend(files.map(|f| (k, set_file(&f.name, f.size)))),
+            None if s.recorded.contains(&k) => out.push((k, kind_files(k, files.count()))),
+            None => {}
+        }
+    }
+    out
+}
+
+/// A folder kind with `n` files, as one line: "Highlights (3 files)", "Highlights (1
+/// file)", "Highlights (none)".
+pub(crate) fn kind_files(k: Kind, n: usize) -> String {
+    let words = copy_words(k);
+    match n {
+        0 => format!("{words} (none)"),
+        1 => format!("{words} (1 file)"),
+        n => format!("{words} ({n} files)"),
+    }
+}
+
 /// How many of the newest sets [`same_as_now`] compares with the game's files: a bound on
 /// the reads (root commands on the phone) a listing costs, however many sets are kept.
 pub(super) const SAME_CHECK_SETS: usize = 20;
 
-/// For each of `sets` (newest first), which of its files hold exactly what the game has
-/// now (`current`, from [`game_files_now`]): a backup file is read only when its size is
-/// the game file's, and only in the newest [`SAME_CHECK_SETS`] sets (the older ones' are
-/// all `false`). A file that can't be read is not the same.
+/// For each of `sets` (newest first), which of its kinds (its lines, [`set_kinds`]) hold
+/// what the game has now (`current`, from [`game_files_now`]): the same names, each the
+/// same content ([`osrs_sync::same_content`]: reordered highlights are the same). Only
+/// the newest [`SAME_CHECK_SETS`] sets are compared (the older ones' are all `false`),
+/// and a backup file is read only when its kind's names are the game's (a one-file
+/// kind's also only at the game file's size), all of them in one batch
+/// ([`osrs_sync::Fs::read_many`]). A kind the game's can't be read of, or a file that
+/// can't be read, is not the same.
 pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(Kind, FileSet)], sets: &[BackupSet]) -> Vec<Vec<bool>> {
-    sets.iter()
+    // Each set's kinds: the game's files of it, if they can be compared.
+    let candidates: Vec<Vec<(Kind, Option<&FileSet>)>> = sets
+        .iter()
         .enumerate()
         .map(|(i, s)| {
-            s.files
-                .iter()
-                .map(|f| {
-                    let now = current.iter().find(|(c, _)| *c == f.kind).and_then(|(_, files)| files.get(&f.name));
-                    i < SAME_CHECK_SETS && now.is_some_and(|d| d.len() as u64 == f.size && fs.read(&f.path).is_ok_and(|b| b == *d))
+            let kinds = set_kinds(s).into_iter().map(|(k, _)| k);
+            kinds
+                .map(|k| {
+                    let now = current.iter().find(|(c, _)| *c == k).map(|(_, f)| f).filter(|_| i < SAME_CHECK_SETS);
+                    let mine: Vec<&osrs_sync::BackupFile> = s.files.iter().filter(|f| f.kind == k).collect();
+                    let comparable = now.filter(|now| {
+                        now.len() == mine.len() && mine.iter().all(|f| now.get(&f.name).is_some_and(|d| k.single().is_none() || d.len() as u64 == f.size))
+                    });
+                    (k, comparable)
+                })
+                .collect()
+        })
+        .collect();
+    let paths: Vec<std::path::PathBuf> = sets
+        .iter()
+        .zip(&candidates)
+        .flat_map(|(s, c)| c.iter().filter(|(_, now)| now.is_some()).flat_map(move |(k, _)| s.files.iter().filter(move |f| f.kind == *k).map(|f| f.path.clone())))
+        .collect();
+    let read = if paths.is_empty() { Vec::new() } else { fs.read_many(&paths) };
+    let mut read = read.into_iter();
+    sets.iter()
+        .zip(candidates)
+        .map(|(s, c)| {
+            c.into_iter()
+                .map(|(k, now)| {
+                    let Some(now) = now else { return false };
+                    // Every file read (each one taken from the batch, in order).
+                    let mut same = true;
+                    for f in s.files.iter().filter(|f| f.kind == k) {
+                        let got = read.next();
+                        same &= got.is_some_and(|r| r.is_ok_and(|d| now.get(&f.name).is_some_and(|n| osrs_sync::same_content(&f.name, &d, n))));
+                    }
+                    same
                 })
                 .collect()
         })
         .collect()
 }
 
-/// `a`'s game files as they are now, each kind it has with its files' bytes (a one-file
-/// kind's read once, without a check first; a folder's listed, then each read): what
-/// [`same_as_now`] compares with. None when it has no game folder here; a kind with no
-/// file, or one that can't be read or listed, is left out (nothing of it is "same as now"
-/// then). The game files' kinds only: Highlights are compared with Task 3.5 (in one
-/// batch, `Fs::read_many`), until then none of a set's is "same as now".
+/// `a`'s game files as they are now, each kind with its files' bytes (none: it has no
+/// file of the kind, a missing Highlights folder too): what [`same_as_now`] compares
+/// with. A folder kind's folder is listed, then every file read in one batch
+/// ([`osrs_sync::Fs::read_many`]). None when it has no game folder here; a kind that
+/// can't be read or listed is left out (nothing of it is "same as now" then).
 pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(Kind, FileSet)> {
     let Some(base) = a.base(l) else { return Vec::new() };
-    Kind::ALL
+    // Each kind's names (a one-file kind's one, maybe missing), or none if unlistable.
+    let names: Vec<(Kind, Vec<RelName>)> = Kind::ALL
         .iter()
-        .filter(|k| k.single().is_some())
-        .filter_map(|&k| Some((k, osrs_sync::read_kind(fs, &k.shape(), &base).ok()?)).filter(|(_, f)| !f.is_empty()))
+        .filter_map(|&k| match k.shape() {
+            Shape::One(name) => Some((k, vec![RelName::new(name)?])),
+            shape => Some((k, osrs_sync::names_in(fs, &shape, &base).ok()?)),
+        })
+        .collect();
+    let paths: Vec<std::path::PathBuf> = names.iter().flat_map(|(_, n)| n.iter().map(|n| n.path_in(&base))).collect();
+    let mut read = fs.read_many(&paths).into_iter();
+    names
+        .into_iter()
+        .filter_map(|(k, names)| {
+            let mut files = FileSet::new();
+            let mut ok = true;
+            for n in names {
+                match read.next() {
+                    Some(Ok(d)) => {
+                        files.insert(n, d);
+                    }
+                    // A one-file kind's file that isn't there: none of it.
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound && k.single().is_some() => {}
+                    _ => ok = false,
+                }
+            }
+            ok.then_some((k, files))
+        })
         .collect()
 }
 
@@ -234,11 +319,15 @@ pub(crate) struct ListedSets {
     pub(crate) same: Vec<Vec<bool>>,
 }
 
-/// The restore of one backup set into the game: a tick per file of the set (all ticked
-/// at first); only the ticked ones are restored.
+/// The restore of one backup set into the game: a tick per kind of the set
+/// ([`set_kinds`]: a game file each, Highlights as one); only the ticked kinds are
+/// restored, a folder kind exactly ("none" included: the game's files of it the set
+/// lacks are removed).
 pub(crate) struct RestoreDialog {
     pub(crate) account: AccountId,
-    /// The files offered.
+    /// The files offered (their kinds are `ticks`; kept as offered, which the tests
+    /// check: a restore point's narrowed set).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) set: BackupSet,
     /// The whole set they come from (holding each of them): the restore sends it, so the
     /// prune afterwards keeps every file of it.
@@ -246,8 +335,11 @@ pub(crate) struct RestoreDialog {
     /// The set's time as shown (in the title, and the toast afterwards).
     pub(crate) time: String,
     pub(crate) title: String,
-    /// Each file of `set` as shown (`set_file`), and whether it is ticked.
-    pub(crate) ticks: Vec<(String, bool)>,
+    /// Each kind of `set` as shown ([`set_kinds`]), and whether it is ticked: every one at
+    /// first, but a folder kind with no files (restoring it removes every file of it the
+    /// game has). The ticked kinds are what is restored, kept here, not narrowed through
+    /// `BackupSet::with_files` (which drops a folder kind with no files by design).
+    pub(crate) ticks: Vec<(Kind, String, bool)>,
     /// The lines under the ticks: what a restore does.
     pub(crate) lines: Vec<String>,
     /// The areas of the open account with unsaved changes (none when it isn't open), and
@@ -269,13 +361,16 @@ impl RestoreDialog {
         !self.unsaved_ticked().is_empty()
     }
 
-    /// The lines under the ticks as they read now: the unsaved changes (by area) only
-    /// while a ticked file has them, those of the ticked files.
+    /// The lines under the ticks as they read now: that a folder kind's files not in the
+    /// backup are removed, while it is ticked; the unsaved changes (by area) only while a
+    /// ticked file has them, those of the ticked files.
     pub(crate) fn shown_lines(&self) -> Vec<String> {
+        let ticked = self.ticked();
+        let exact = ticked.iter().filter(|k| k.single().is_none()).map(|&k| format!("{} not in this backup are removed from the game.", copy_words(k)));
         let unsaved = self.unsaved_ticked();
         let line = (!unsaved.is_empty())
             .then(|| format!("{} has unsaved changes in {}: restoring discards them unless you save first.", self.shown, area_list(&unsaved)));
-        self.lines.iter().cloned().chain(line).collect()
+        exact.chain(self.lines.iter().cloned()).chain(line).collect()
     }
 
     /// The buttons, the main one first.
@@ -287,9 +382,9 @@ impl RestoreDialog {
         }
     }
 
-    /// The kinds of the ticked files, in the set's order, each once.
+    /// The ticked kinds, in the set's order, each once.
     fn ticked(&self) -> Vec<Kind> {
-        kinds_once(self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f.kind))
+        kinds_once(self.ticks.iter().filter(|t| t.2).map(|t| t.0))
     }
 }
 
@@ -329,15 +424,31 @@ impl BackupsDialog {
     }
 }
 
-/// `sets` (newest first) with the sets taken in the same second that hold the same files
-/// (same kinds, same bytes) as one, the lowest round kept: they are one state to go back
-/// to. A backups folder may hold such pairs (a save or a restore used to back up the
+/// `sets` (newest first) with the sets taken in the same second that hold the same (they
+/// record the same kinds, and hold the same names, each of the same content by
+/// [`osrs_sync::same_content`]) as one, the lowest round kept: they are one state to go
+/// back to. A backups folder may hold such pairs (a save or a restore used to back up the
 /// snapshot in `current/` too, the round after the game's files); sets that differ both
-/// stay. Sets that can't be read stay as they are.
+/// stay, so do a set recording Highlights (none) and one made before they were carried.
+/// Sets that can't be read stay as they are.
 pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
-    type Files = Vec<(osrs_sync::RelName, Vec<u8>)>;
+    struct Files {
+        recorded: Vec<Kind>,
+        files: Vec<(RelName, Vec<u8>)>,
+    }
+    impl PartialEq for Files {
+        fn eq(&self, o: &Self) -> bool {
+            self.recorded == o.recorded
+                && self.files.len() == o.files.len()
+                && self.files.iter().zip(&o.files).all(|((n, a), (m, b))| n == m && osrs_sync::same_content(n, a, b))
+        }
+    }
+    // Its files read in one batch; any that can't be read: none.
     let content = |s: &BackupSet| -> Option<Files> {
-        s.files.iter().map(|f| fs.read(&f.path).ok().map(|d| (f.name.clone(), d))).collect()
+        let paths: Vec<PathBuf> = s.files.iter().map(|f| f.path.clone()).collect();
+        let read = if paths.is_empty() { Vec::new() } else { fs.read_many(&paths) };
+        let files = s.files.iter().zip(read).map(|(f, r)| r.ok().map(|d| (f.name.clone(), d))).collect::<Option<Vec<_>>>()?;
+        (files.len() == s.files.len()).then(|| Files { recorded: s.recorded.clone(), files })
     };
     // Each kept set with its files' bytes (read only when another set shares its second).
     let mut kept: Vec<(BackupSet, Option<Files>)> = Vec::new();
@@ -487,12 +598,10 @@ pub(crate) fn copy_words(k: Kind) -> &'static str {
     }
 }
 
-/// The Copy dialog's ticks as it opens on an account with a game folder here: every game
-/// file's kind, in [`Kind::ALL`] order, all ticked. Highlights get their tick (and the
-/// confirm its line) with the app's Highlights words (Task 3.5); until then a Copy from
-/// the app leaves every target's Highlights as they are.
+/// The Copy dialog's ticks as it opens on an account with a game folder here: every kind,
+/// in [`Kind::ALL`] order (the three game files, then Highlights), all ticked.
 pub(super) fn every_file() -> Vec<(Kind, bool)> {
-    Kind::ALL.iter().filter(|k| k.single().is_some()).map(|&k| (k, true)).collect()
+    Kind::ALL.iter().map(|&k| (k, true)).collect()
 }
 
 /// How a copy's confirm lists what a target gets of kind `k` (under the target's name):
@@ -634,6 +743,11 @@ impl Controller {
         if let Some(areas) = &unsaved {
             lines.push(format!("Unsaved changes in {areas} are not included."));
         }
+        // A folder kind replaces the target's whole (its files the source lacks go),
+        // but only from a source that has some (the library skips one with none).
+        for k in kinds.iter().filter(|k| k.single().is_none()) {
+            lines.push(format!("{}: {from}'s replace each target's; a target keeps its own if {from} has none.", copy_words(*k)));
+        }
         lines.push(BACKS_UP.into());
         // By target (the source is in the title): its name, then what it gets, in the
         // Copy dialog's words, the file after.
@@ -647,7 +761,8 @@ impl Controller {
     }
 
     /// The confirm before `set` (a backup of `a`'s game files) is put back into the game:
-    /// the files it holds, and that the game's current files are backed up first. If `a`
+    /// a tick per kind it holds ([`RestoreDialog`]), and that the game's current files are
+    /// backed up first. If `a`
     /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
     /// restore" or Cancel.
     /// `time`: the set's time as the list showed it (`set_time` from elsewhere).
@@ -656,7 +771,7 @@ impl Controller {
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(format!("Restore {name}"), why);
         }
-        let ticks = set.files.iter().map(|f| (set_file(&f.name, f.size), true)).collect();
+        let ticks = set_kinds(&set).into_iter().map(|(k, line)| (k, line, k.single().is_some() || set.files.iter().any(|f| f.kind == k))).collect();
         let lines = vec![BACKS_UP.to_string()];
         let (time, title) = (time.to_string(), format!("Restore {name}'s files from {time} to the game?"));
         let (unsaved, shown) = match Self::open_for(ws, &a) {
@@ -667,7 +782,7 @@ impl Controller {
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see
-    /// `RestoreDialog::actions`), or `None` for Cancel. The ticked files are restored, or
+    /// `RestoreDialog::actions`), or `None` for Cancel. The ticked kinds are restored, or
     /// saved first then restored.
     pub(crate) fn restore_answered(&mut self, ws: &Option<Workspace>, choice: Option<usize>) {
         let Some(d) = self.prompts.restore.take() else { return };
@@ -1038,19 +1153,21 @@ mod tests {
         assert_eq!(word(None), None);
     }
 
-    /// The Copy dialog by kind still opens with the same three ticks, in the same words
-    /// and order, all ticked; its confirm lists each with its file as before.
+    /// The Copy dialog by kind opens with the same three ticks, in the same words and
+    /// order, then Highlights, all ticked; its confirm lists each with its file (the
+    /// folder for Highlights).
     #[test]
-    fn the_copy_dialog_has_the_same_three_ticks() {
+    fn the_copy_dialog_has_the_three_ticks_then_highlights() {
         const TAGS: &str = "Bank tags, ground items and client settings";
         let ticks: Vec<(&str, bool)> = every_file().into_iter().map(|(k, on)| (copy_words(k), on)).collect();
-        assert_eq!(ticks, [("Swaps", true), ("Shift-click swaps", true), (TAGS, true)]);
+        assert_eq!(ticks, [("Swaps", true), ("Shift-click swaps", true), (TAGS, true), ("Highlights", true)]);
         let listed: Vec<String> = every_file().into_iter().map(|(k, _)| copied_line(k)).collect();
-        assert_eq!(listed, ["  Swaps (entryswaps.dat)", "  Shift-click swaps (entryswapsalt.dat)", &format!("  {TAGS} (preferences2.dat)")]);
+        assert_eq!(listed, ["  Swaps (entryswaps.dat)", "  Shift-click swaps (entryswapsalt.dat)", &format!("  {TAGS} (preferences2.dat)"), "  Highlights (Highlights/)"]);
     }
 
-    /// "same as now": the game's files are read once; a backup file only when its size is
-    /// the game file's, and only in the newest `SAME_CHECK_SETS` sets.
+    /// "same as now": the game's files are read once, in one batch; a backup file only
+    /// when its size is the game file's, and only in the newest `SAME_CHECK_SETS` sets,
+    /// all in one batch.
     #[test]
     fn same_as_now_reads_only_equal_sizes() {
         use osrs_sync::Place;
@@ -1073,8 +1190,10 @@ mod tests {
         let sets = osrs_sync::list_backups_strict(&fs.inner, &l, &a).unwrap();
         fs.reset();
         let current = game_files_now(&fs, &l, &a);
-        assert!(fs.of("read") <= 3, "the game's files read once: {:?}", fs.calls());
-        assert_eq!(current.len(), 2);
+        assert_eq!(fs.calls(), [("list_entries", 1), ("read_many", 1)].into_iter().collect(), "the Highlights folder listed, then the game's files read once");
+        let with_files: Vec<Kind> = current.iter().filter(|(_, f)| !f.is_empty()).map(|(k, _)| *k).collect();
+        assert_eq!(with_files, [FileKind::EntrySwaps.into(), FileKind::Preferences2.into()]);
+        assert_eq!(current.len(), Kind::ALL.len(), "a kind with none is known to have none");
         fs.reset();
         let same = same_as_now(&fs, &current, &sets);
         assert_eq!(same[0], [true, true], "the same bytes");
@@ -1083,7 +1202,10 @@ mod tests {
         assert_eq!(same.len(), sets.len());
         assert!(same[3..SAME_CHECK_SETS].iter().all(|s| s == &[true]), "{same:?}");
         assert!(same[SAME_CHECK_SETS..].iter().all(|s| s == &[false]), "older rows: nothing compared");
-        // Read: the two equal ones, the same-size one, and the newest 20's others (17).
-        assert_eq!(fs.calls(), [("read", 2 + 1 + (SAME_CHECK_SETS - 3))].into_iter().collect(), "only equal sizes, only the newest {SAME_CHECK_SETS}");
+        // Read in one batch: the two equal ones, the same-size one, and the newest 20's
+        // others (17).
+        assert_eq!(fs.calls(), [("read_many", 1)].into_iter().collect());
+        let log = fs.log();
+        assert_eq!(log[0].matches(".dat").count(), 2 + 1 + (SAME_CHECK_SETS - 3), "only equal sizes, only the newest {SAME_CHECK_SETS}: {log:?}");
     }
 }

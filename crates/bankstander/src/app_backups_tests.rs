@@ -473,7 +473,8 @@ fn restore_dialog_fits_360() {
     for l in ["Restore", "Cancel"] {
         nodes.push((l.into(), h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect()));
     }
-    assert_eq!(nodes.len(), 5);
+    // The three files, Highlights (none) (the snapshot records none), and the buttons.
+    assert_eq!(nodes.len(), 6);
     for (l, r) in nodes {
         assert!(r.left() >= 0.0 && r.right() <= 360.0, "{l} inside the screen: {r:?}");
         assert!(r.top() >= 0.0 && r.bottom() <= 800.0, "{l} inside the screen: {r:?}");
@@ -537,4 +538,146 @@ fn snapshots_screenshots() {
         h.run_steps(2);
         shot(&mut h, "restore-one-unticked");
     }
+}
+
+/// The main account's game `Highlights/` folder, as the in-memory folders name it.
+fn highlights_dir(l: &Layout) -> String {
+    format!("{}/Highlights", main_id().base(l).unwrap().to_string_lossy().replace('\\', "/"))
+}
+
+/// The files in `dir` (a game `Highlights/`), by name, with their bytes.
+fn files_in(fs: &MemFs, dir: &str) -> Vec<(String, Vec<u8>)> {
+    fs.paths().into_iter().filter_map(|p| p.strip_prefix(&format!("{dir}/")).map(str::to_string)).map(|n| (n.clone(), fs.get(&format!("{dir}/{n}")).unwrap())).collect()
+}
+
+const GROUPS: &[u8] = br#"{"6":["2|Man|Talk"],"7":["1|Goblin|Attack"]}"#;
+const THL: &[u8] = br#"{"8":["1|Cow|Attack"]}"#;
+const TILE: &[u8] = b"tile markers";
+
+/// The restore dialog ticks a set's Highlights as one ("Highlights (3 files)"), never
+/// file by file, and says that a restore of them removes the game's highlights the set
+/// doesn't have. Restored alone, the game's Highlights are the set's exactly. A set that
+/// recorded none offers "Highlights (none)", unticked at first; ticked, the game's go
+/// (after a backup that holds them).
+#[test]
+fn restore_dialog_ticks_highlights_as_one() {
+    const REMOVED: &str = "Highlights not in this backup are removed from the game.";
+    let (fs, l) = accounts_fs();
+    let hl = highlights_dir(&l);
+    let held = [("50_50_thl.json", THL), ("groups_hl.json", GROUPS), ("x.hl", TILE)];
+    for (n, d) in held {
+        fs.put(&format!("{hl}/{n}"), d);
+    }
+    let mut h = phone_on("bk-restore-highlights", fs.clone(), l.clone());
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_failed_toasts(&mut h);
+    app(&h).ctl.next_second_for_test();
+    // Played since: one changed, one new.
+    fs.put(&format!("{hl}/groups_hl.json"), br#"{"6":[]}"#);
+    fs.put(&format!("{hl}/60_60_thl.json"), THL);
+    open_backups(&mut h);
+    let first = restore_rows(&h).remove(0);
+    press_label(&mut h, &first);
+    h.run_steps(3);
+    let ticks: Vec<String> = h.query_all_by_role(Role::CheckBox).filter_map(|n| n.accesskit_node().label()).collect();
+    assert_eq!(ticks.iter().filter(|t| t.contains("Highlights") || t.contains(".json") || t.contains(".hl")).collect::<Vec<_>>(), ["Highlights (3 files)"], "one tick: {ticks:?}");
+    assert_eq!(ticks.len(), 4, "the three game files and Highlights: {ticks:?}");
+    let on = |h: &AppHarness, t: &str| h.get_by_role_and_label(Role::CheckBox, t).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True);
+    assert!(on(&h, "Highlights (3 files)"), "ticked at first");
+    assert!(h.query_by_label(REMOVED).is_some(), "said while Highlights are ticked");
+    // Only the Highlights go back.
+    for t in ticks.iter().filter(|t| !t.starts_with("Highlights")) {
+        press_label(&mut h, t);
+        h.run_steps(2);
+    }
+    let game = game_now(&fs, &l);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    let want: Vec<(String, Vec<u8>)> = held.iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect();
+    assert_eq!(files_in(&fs, &hl), want, "the set's Highlights exactly: the new one removed, the changed one back");
+    assert_eq!(game_now(&fs, &l), game, "the game files left as they are");
+    let snapshot = &sets(&fs, &l)[0];
+    assert!(snapshot.files.iter().any(|f| f.name.as_str() == "Highlights/60_60_thl.json"), "the removed file is in the restore's snapshot: {:?}", snapshot.files);
+    dismiss_failed_toasts(&mut h);
+
+    // An account with none recorded: "Highlights (none)", off at first.
+    let alt = AccountId::fixture(Place::U10);
+    let label = app(&h).ctl.accounts.label(&alt);
+    more(&mut h, &label, "Back up now");
+    wait_idle(&mut h);
+    dismiss_failed_toasts(&mut h);
+    app(&h).ctl.next_second_for_test();
+    let alt_hl = format!("{}/Highlights", alt.base(&l).unwrap().to_string_lossy().replace('\\', "/"));
+    fs.put(&format!("{alt_hl}/groups_hl.json"), GROUPS);
+    more(&mut h, &label, "Backups\u{2026}");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    let first = restore_rows(&h).remove(0);
+    press_label(&mut h, &first);
+    h.run_steps(3);
+    assert!(!on(&h, "Highlights (none)"), "off at first: restoring none removes every highlight");
+    assert!(h.query_by_label(REMOVED).is_none(), "not said while not ticked");
+    press_label(&mut h, "Highlights (none)");
+    h.run_steps(2);
+    assert!(h.query_by_label(REMOVED).is_some(), "said once ticked");
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert!(files_in(&fs, &alt_hl).is_empty(), "none, as the set recorded");
+    let alt_sets = osrs_sync::list_backups(&*fs, &l, &alt);
+    assert!(alt_sets[0].files.iter().any(|f| f.name.as_str() == "Highlights/groups_hl.json"), "backed up first");
+}
+
+/// A Backups row lists Highlights once, as one line ("Highlights (3 files)"), never
+/// file by file; it is "same as now" while the game's hold the same, reordered or not.
+/// Every row has room for a line per kind: the Highlights line ends above the next row.
+#[test]
+fn backups_row_lists_highlights_once() {
+    let (fs, l) = accounts_fs();
+    let hl = highlights_dir(&l);
+    for (n, d) in [("50_50_thl.json", THL), ("groups_hl.json", GROUPS), ("x.hl", TILE)] {
+        fs.put(&format!("{hl}/{n}"), d);
+    }
+    let mut h = phone_on("bk-row-highlights", fs.clone(), l.clone());
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_failed_toasts(&mut h);
+    app(&h).ctl.next_second_for_test();
+    fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nChanged,Withdraw-1\n");
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_failed_toasts(&mut h);
+    // The game rewrote its groups in another order: the same highlights.
+    fs.put(&format!("{hl}/groups_hl.json"), br#"{"7":["1|Goblin|Attack"],"6":["2|Man|Talk"]}"#);
+    open_backups(&mut h);
+    assert_eq!(h.query_all_by_label_contains("Highlights").count(), 2, "once per row");
+    assert_eq!(h.query_all_by_label("Highlights (3 files) · same as now").count(), 2, "one line each, the same as now");
+    assert!(h.query_all_by_label_contains(".json").next().is_none(), "no file of it listed");
+    let line = h.query_all_by_label("Highlights (3 files) · same as now").next().unwrap().rect();
+    let next = h.get_by_role_and_label(Role::Button, &restore_rows(&h)[1]).rect();
+    assert!(line.bottom() <= next.top(), "the row has room for it: {line:?} above {next:?}");
+}
+
+/// Sets of one second are one state only when they record the same kinds and hold the
+/// same: one recording Highlights (none) and one made before they were carried stay
+/// two; the same highlights in another order are one.
+#[test]
+fn same_state_sets_differ_by_recorded() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    fs.put(&format!("{dir}/2026-12-05_10-00-00Z/entryswaps.dat"), &swaps);
+    fs.mkdir(&format!("{dir}/2026-12-05_10-00-00Z/Highlights"));
+    fs.put(&format!("{dir}/2026-12-05_10-00-00Z_2/entryswaps.dat"), &swaps);
+    fs.put(&format!("{dir}/2026-12-06_10-00-00Z/entryswaps.dat"), &swaps);
+    fs.put(&format!("{dir}/2026-12-06_10-00-00Z/Highlights/groups_hl.json"), br#"{"a":["1","2"],"b":["3"]}"#);
+    fs.put(&format!("{dir}/2026-12-06_10-00-00Z_2/entryswaps.dat"), &swaps);
+    fs.put(&format!("{dir}/2026-12-06_10-00-00Z_2/Highlights/groups_hl.json"), br#"{ "b": ["3"], "a": ["2", "1"] }"#);
+    let mut h = phone_on("bk-same-state-recorded", fs.clone(), l.clone());
+    open_backups(&mut h);
+    let d = app(&h).ctl.prompts.backups.as_ref().unwrap();
+    let got: Vec<(String, u32, bool)> = d.sets.iter().map(|s| (osrs_sync::shown_time(s.at), s.round, s.recorded.contains(&osrs_sync::Kind::Highlights))).collect();
+    let t = |s: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(s).unwrap().0);
+    let (five, six) = (t("2026-12-05_10-00-00Z"), t("2026-12-06_10-00-00Z"));
+    assert_eq!(got, [(six.clone(), 1, true), (five.clone(), 2, false), (five, 1, true)], "the reordered pair is one (the lowest round); the other two differ by what they record");
 }
