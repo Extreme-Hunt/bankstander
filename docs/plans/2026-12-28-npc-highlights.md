@@ -308,6 +308,13 @@ NotFound; map spawn errors through `not_run` in those so a phone folder never re
 removal never reads as already gone, and cover it in `unlistable_game_folder_never_reads_as_empty`
 with a stand-in Fs whose listing returns a spawn NotFound.
 
+Also required in 3.4 (from the Task 3.2 reviews): every mirror names the copy files it removed
+in `record_synced`'s `gone` (pull, restore, push to the same account), with an end-to-end Copy and
+pull test of it; an end-to-end test that an edited Highlights copy is backed up whole before a pull
+overwrites or removes it; update the two `kinds_are_the_three_files_in_order` assertions when
+Highlights joins `Kind::ALL`; pass each Highlights file's name to the damage check
+(`kind_damage` takes only a Kind today) so `highlights_damage` is wired.
+
 ### Task 3.5: the app
 `controller/{prompts,ops,poll,jobs}.rs`, `ui/accounts/{mod,dialogs}.rs`. `copy_words(Highlights)` =
 "Highlights" and a confirm line that it replaces the target's; `RestoreDialog.ticks: Vec<(Kind,
