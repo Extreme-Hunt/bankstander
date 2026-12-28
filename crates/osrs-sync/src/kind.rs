@@ -91,6 +91,7 @@ impl RelName {
                 && !p.starts_with('.')
                 && !p.ends_with(['.', ' '])
                 && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' ' | b'-'))
+                && !windows_device(p)
         };
         let parts: Vec<&str> = s.split('/').collect();
         (parts.len() <= 2 && parts.iter().all(|p| part_ok(p))).then(|| RelName(s.to_string()))
@@ -109,6 +110,14 @@ impl RelName {
     pub fn path_in(&self, base: &Path) -> PathBuf {
         self.0.split('/').fold(base.to_path_buf(), |p, part| p.join(part))
     }
+}
+
+/// Whether `part` names a Windows device (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case),
+/// with or without an extension: no file can be so named there.
+fn windows_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(stem.as_bytes(), [b'C', b'O', b'M', d] | [b'L', b'P', b'T', d] if (b'1'..=b'9').contains(d))
 }
 
 impl std::fmt::Display for RelName {
@@ -234,6 +243,17 @@ mod tests {
         }
         assert_eq!(rel("Tst/x.json").path_in(Path::new("/b")), Path::new("/b").join("Tst").join("x.json"));
         assert_eq!(rel("preferences2.dat").path_in(Path::new("/b")), Path::new("/b").join("preferences2.dat"));
+    }
+
+    /// Windows device names are no files there, with or without an extension, in any case.
+    #[test]
+    fn rel_name_refuses_windows_device_names() {
+        for bad in ["CON", "prn", "Aux.json", "NUL", "Tst/NUL.json", "nul.tar.gz", "COM1", "com9.dat", "LPT1", "Tst/lpt9.json", "NUL /x.json", "CON/x.json"] {
+            assert_eq!(RelName::new(bad), None, "{bad:?}");
+        }
+        for good in ["CONSOLE.json", "Tst/nullable.json", "COM0", "COM10.dat", "LPT", "auxiliary", "Tst/con_hl.json", "xNUL"] {
+            assert!(RelName::new(good).is_some(), "{good:?}");
+        }
     }
 
     #[test]

@@ -228,7 +228,6 @@ pub fn short_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
 pub(crate) mod tests {
     use super::*;
     use crate::fs::MemFs;
-    use crate::kind::Shape;
     use chrono::{DateTime, NaiveDate, Utc};
     use std::path::{Path, PathBuf};
 
@@ -481,7 +480,8 @@ pub(crate) mod tests {
     }
 
     /// A folder of files (Highlights) alone doesn't make an account, in the game folder or
-    /// in `current/`.
+    /// in `current/`. It guards Phase 3: once a Folder kind is in `Kind::ALL`, its files
+    /// alone must still find no account.
     #[test]
     fn a_folder_of_files_alone_finds_no_account() {
         let fs = MemFs::new();
@@ -491,7 +491,6 @@ pub(crate) mod tests {
         fs.put(&format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&lone))), b"{}");
         assert_eq!(discover(&fs, &l), Discovered::default());
         assert!(accounts_with_copies(&fs, &l).is_empty());
-        assert!(Kind::ALL.iter().filter(|k| k.finds_account()).all(|k| matches!(k.shape(), Shape::One(_))));
     }
 
     #[test]

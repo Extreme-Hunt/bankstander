@@ -19,6 +19,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::accounts::account_kinds;
+use crate::kind::names_in;
 use crate::layout::is_account_id;
 use crate::Fs;
 
@@ -357,7 +359,7 @@ pub fn check_game_folder(fs: &dyn Fs, picked: &Path) -> Result<ClientFolder, Gam
     let has_files = |c: &ClientFolder| {
         let mut ids = fs.list_dir(&c.users).unwrap_or_default();
         ids.retain(|id| is_account_id(id));
-        ids.iter().any(|id| crate::accounts::account_kinds().any(|k| matches!(crate::kind::names_in(fs, &k.shape(), &c.users.join(id)), Ok(n) if !n.is_empty())))
+        ids.iter().any(|id| account_kinds().any(|k| matches!(names_in(fs, &k.shape(), &c.users.join(id)), Ok(n) if !n.is_empty())))
     };
     match found.iter().position(has_files) {
         Some(i) => Ok(found.swap_remove(i)),
