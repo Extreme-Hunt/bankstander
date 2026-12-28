@@ -142,7 +142,7 @@ pub fn names_in(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelNa
 }
 
 /// A [`Shape::One`]'s name as a [`RelName`]; a shape naming no valid file is an error.
-fn one_name(name: &str) -> io::Result<RelName> {
+pub(crate) fn one_name(name: &str) -> io::Result<RelName> {
     RelName::new(name).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("not a file name: {name:?}")))
 }
 

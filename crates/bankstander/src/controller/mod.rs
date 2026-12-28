@@ -18,7 +18,7 @@ use std::sync::Arc;
 use osrs_fonts::Face;
 use osrs_sync::removed::{self, BringBack};
 use osrs_sync::retention::{self, Keep};
-use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, SaveTarget, StatusRow, Subject};
+use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, FileSet, Fs, Kind, Layout, Place, PushSource, RelName, Refused, Report, SaveTarget, Shape, StatusRow, Subject};
 // What a check before a copy found (`drafts::Found` is the start-up draft's).
 use osrs_sync::Found as Checked;
 
@@ -168,7 +168,7 @@ enum SyncOp {
     /// the confirm listed (this device's). `from_copy`: `from` has no game folder on this
     /// device (the phone's copy on the desktop, the PC's on the phone): its copy is
     /// pushed as it is, never refreshed or written.
-    Copy { from: AccountId, to: Vec<AccountId>, kinds: Vec<FileKind>, from_copy: bool },
+    Copy { from: AccountId, to: Vec<AccountId>, kinds: Vec<Kind>, from_copy: bool },
 }
 
 impl SyncOp {
@@ -195,9 +195,9 @@ enum Action {
     /// Restore the files of the backups `set` of the kinds `only` into `account`'s game
     /// files (its copy follows for those kinds only); the whole set is kept by the prune.
     /// `time`: the set's time as the dialog showed it, for the toast.
-    Restore { account: AccountId, set: BackupSet, only: Vec<FileKind>, time: String },
+    Restore { account: AccountId, set: BackupSet, only: Vec<Kind>, time: String },
     /// Save the open session, then (only if every write succeeded) the same restore.
-    SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<FileKind>, time: String },
+    SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<Kind>, time: String },
     /// Save the open session, then (only if every write succeeded) open that.
     SaveThenOpen(SaveTarget, Layout),
     /// Close the open session (nothing open after it), its unsaved changes dropped.
@@ -260,7 +260,7 @@ impl Conflict {
 #[derive(Debug, Clone)]
 enum Then {
     /// That restore (the set's time as shown last).
-    Restore(AccountId, Box<BackupSet>, Vec<FileKind>, String),
+    Restore(AccountId, Box<BackupSet>, Vec<Kind>, String),
     /// The copy's change check and confirm.
     CheckCopy(CopyDialog),
     /// Opening that.

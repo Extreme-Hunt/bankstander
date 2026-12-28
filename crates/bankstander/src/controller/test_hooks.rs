@@ -91,12 +91,13 @@ impl Controller {
 
     /// Runs a copy of `from` to `to` as its confirm does.
     pub(crate) fn copy_for_test(&mut self, ws: &Option<Workspace>, from: AccountId, to: Vec<AccountId>) {
-        self.run(ws, Action::Sync(SyncOp::Copy { from, to, kinds: FileKind::ALL.to_vec(), from_copy: false }));
+        self.run(ws, Action::Sync(SyncOp::Copy { from, to, kinds: Kind::ALL.to_vec(), from_copy: false }));
     }
 
     /// Starts restoring `set` into `a`'s game files as its confirm does.
     pub(crate) fn restore_for_test(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
-        let only = set.files.iter().filter_map(|f| f.kind.single()).collect();
+        let mut only: Vec<Kind> = set.files.iter().map(|f| f.kind).collect();
+        only.dedup();
         let time = set_time(&set);
         self.start_restore(ws, a, set, only, time);
     }

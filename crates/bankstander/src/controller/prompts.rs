@@ -73,8 +73,9 @@ pub(crate) struct CopyDialog {
     /// this line says where the files come from and how fresh (see [`copy_source_line`]).
     pub(crate) from_copy: Option<String>,
     pub(crate) targets: Vec<(AccountId, bool)>,
-    /// The files to copy, each ticked or not (all at first).
-    pub(crate) files: Vec<(FileKind, bool)>,
+    /// The files to copy, each ticked or not (all at first): by kind, as the carrying
+    /// code takes them.
+    pub(crate) files: Vec<(Kind, bool)>,
 }
 
 impl CopyDialog {
@@ -83,8 +84,8 @@ impl CopyDialog {
         self.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect()
     }
 
-    /// The ticked files.
-    pub(crate) fn kinds(&self) -> Vec<FileKind> {
+    /// The ticked files' kinds.
+    pub(crate) fn kinds(&self) -> Vec<Kind> {
         self.files.iter().filter(|f| f.1).map(|f| f.0).collect()
     }
 }
@@ -185,14 +186,14 @@ pub(super) const SAME_CHECK_SETS: usize = 20;
 /// now (`current`, from [`game_files_now`]): a backup file is read only when its size is
 /// the game file's, and only in the newest [`SAME_CHECK_SETS`] sets (the older ones' are
 /// all `false`). A file that can't be read is not the same.
-pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(FileKind, Vec<u8>)], sets: &[BackupSet]) -> Vec<Vec<bool>> {
+pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(Kind, FileSet)], sets: &[BackupSet]) -> Vec<Vec<bool>> {
     sets.iter()
         .enumerate()
         .map(|(i, s)| {
             s.files
                 .iter()
                 .map(|f| {
-                    let now = current.iter().find(|(c, _)| f.kind.single() == Some(*c)).map(|(_, d)| d);
+                    let now = current.iter().find(|(c, _)| *c == f.kind).and_then(|(_, files)| files.get(&f.name));
                     i < SAME_CHECK_SETS && now.is_some_and(|d| d.len() as u64 == f.size && fs.read(&f.path).is_ok_and(|b| b == *d))
                 })
                 .collect()
@@ -200,12 +201,24 @@ pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(FileKind, Vec<u8>)
         .collect()
 }
 
-/// `a`'s game files as they are now, each kind it has with its bytes (one read each): what
-/// [`same_as_now`] compares with. None when it has no game folder here, or a file that
-/// can't be read (left out: nothing is "same as now" then).
-pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(FileKind, Vec<u8>)> {
+/// `a`'s game files as they are now, each kind it has with its files' bytes (a one-file
+/// kind's read once, without a check first; a folder's listed, then each read): what
+/// [`same_as_now`] compares with. None when it has no game folder here; a kind with no
+/// file, or one that can't be read or listed, is left out (nothing of it is "same as now"
+/// then).
+pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(Kind, FileSet)> {
     let Some(base) = a.base(l) else { return Vec::new() };
-    FileKind::ALL.into_iter().filter_map(|k| fs.read(&base.join(k.file_name())).ok().map(|d| (k, d))).collect()
+    let files = |k: Kind| -> Option<FileSet> {
+        match k.shape() {
+            Shape::One(name) => {
+                let name = RelName::new(name)?;
+                let data = fs.read(&name.path_in(&base)).ok()?;
+                Some(FileSet::from([(name, data)]))
+            }
+            shape @ Shape::Folder { .. } => osrs_sync::read_set(fs, &shape, &base).ok(),
+        }
+    };
+    Kind::ALL.iter().filter_map(|&k| Some((k, files(k)?)).filter(|(_, f)| !f.is_empty())).collect()
 }
 
 /// `a`'s backup sets as the Backups list shows them (newest first, same-state sets as one:
@@ -252,7 +265,7 @@ impl RestoreDialog {
     /// The areas with unsaved changes in the open account whose files are ticked.
     fn unsaved_ticked(&self) -> Vec<Area> {
         let ticked = self.ticked();
-        self.unsaved.iter().copied().filter(|a| ticked.contains(&a.file())).collect()
+        self.unsaved.iter().copied().filter(|a| ticked.contains(&a.file().into())).collect()
     }
 
     /// Whether a ticked file has unsaved changes in the open account (R3-UI-6): then
@@ -279,9 +292,15 @@ impl RestoreDialog {
         }
     }
 
-    /// The kinds of the ticked files, in the set's order.
-    fn ticked(&self) -> Vec<FileKind> {
-        self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).filter_map(|(f, _)| f.kind.single()).collect()
+    /// The kinds of the ticked files, in the set's order, each once.
+    fn ticked(&self) -> Vec<Kind> {
+        let mut kinds: Vec<Kind> = Vec::new();
+        for (f, _) in self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1) {
+            if !kinds.contains(&f.kind) {
+                kinds.push(f.kind);
+            }
+        }
+        kinds
     }
 }
 
@@ -457,13 +476,30 @@ pub(crate) fn set_time_calls_reset() {
     SET_TIME_CALLS.with(|c| c.set(0));
 }
 
-/// What file `k` holds, as the Copy dialog ticks it and its confirm lists it.
-pub(crate) fn copy_words(k: FileKind) -> &'static str {
+/// What the files of kind `k` hold, as the Copy dialog ticks them and its confirm lists
+/// them.
+pub(crate) fn copy_words(k: Kind) -> &'static str {
     match k {
-        FileKind::EntrySwaps => "Swaps",
-        FileKind::EntrySwapsAlt => "Shift-click swaps",
-        FileKind::Preferences2 => "Bank tags, ground items and client settings",
+        Kind::File(FileKind::EntrySwaps) => "Swaps",
+        Kind::File(FileKind::EntrySwapsAlt) => "Shift-click swaps",
+        Kind::File(FileKind::Preferences2) => "Bank tags, ground items and client settings",
     }
+}
+
+/// The Copy dialog's ticks as it opens on an account with a game folder here: every kind,
+/// in [`Kind::ALL`] order, all ticked.
+pub(super) fn every_file() -> Vec<(Kind, bool)> {
+    Kind::ALL.iter().map(|&k| (k, true)).collect()
+}
+
+/// How a copy's confirm lists what a target gets of kind `k` (under the target's name):
+/// "  Swaps (entryswaps.dat)", a folder's files as its folder ("Highlights/").
+pub(super) fn copied_line(k: Kind) -> String {
+    let file = match k.shape() {
+        Shape::One(name) => name.to_string(),
+        Shape::Folder { dir, .. } => format!("{dir}/"),
+    };
+    format!("  {} ({file})", copy_words(k))
 }
 
 /// Areas as a question about unsaved changes names them: "Swaps", "Swaps and Bank
@@ -589,16 +625,16 @@ impl Controller {
         let of_source = |w: &Workspace| {
             Self::is_game_of(w, &d.from) || matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from))
         };
-        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && of_source(w));
+        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|&k| kinds.contains(&k.into())) && of_source(w));
         // Named by area: those of the files copied.
-        let unsaved = unsaved.map(|w| area_list(&w.session.areas_unsaved().into_iter().filter(|a| kinds.contains(&a.file())).collect::<Vec<_>>()));
+        let unsaved = unsaved.map(|w| area_list(&w.session.areas_unsaved().into_iter().filter(|a| kinds.contains(&a.file().into())).collect::<Vec<_>>()));
         if let Some(areas) = &unsaved {
             lines.push(format!("Unsaved changes in {areas} are not included."));
         }
         lines.push(BACKS_UP.into());
         // By target (the source is in the title): its name, then what it gets, in the
         // Copy dialog's words, the file after.
-        let folded = names.iter().flat_map(|t| std::iter::once(format!("{t}:")).chain(kinds.iter().map(|&k| format!("  {} ({})", copy_words(k), k.file_name())))).collect();
+        let folded = names.iter().flat_map(|t| std::iter::once(format!("{t}:")).chain(kinds.iter().map(|&k| copied_line(k)))).collect();
         let op = SyncOp::Copy { from: d.from, to, kinds, from_copy: d.from_copy.is_some() };
         let (button, action, alt) = match unsaved {
             Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
@@ -997,6 +1033,17 @@ mod tests {
         let at = osrs_sync::parse_backup_folder("2026-12-17_11-58-04Z").unwrap().0;
         assert_eq!(word(Some(Origin::Restore(at))).as_deref(), Some("Before restore of 17 Dec 12:58"));
         assert_eq!(word(None), None);
+    }
+
+    /// The Copy dialog by kind still opens with the same three ticks, in the same words
+    /// and order, all ticked; its confirm lists each with its file as before.
+    #[test]
+    fn the_copy_dialog_has_the_same_three_ticks() {
+        const TAGS: &str = "Bank tags, ground items and client settings";
+        let ticks: Vec<(&str, bool)> = every_file().into_iter().map(|(k, on)| (copy_words(k), on)).collect();
+        assert_eq!(ticks, [("Swaps", true), ("Shift-click swaps", true), (TAGS, true)]);
+        let listed: Vec<String> = every_file().into_iter().map(|(k, _)| copied_line(k)).collect();
+        assert_eq!(listed, ["  Swaps (entryswaps.dat)", "  Shift-click swaps (entryswapsalt.dat)", &format!("  {TAGS} (preferences2.dat)")]);
     }
 
     /// "same as now": the game's files are read once; a backup file only when its size is

@@ -206,6 +206,10 @@ pub(crate) struct Saved {
     pub(crate) written: Vec<(FileKind, Vec<u8>)>,
 }
 
+/// A kind's files in a folder and what they are, by name (none: it has no file there), or
+/// why they couldn't be checked (`osrs_sync::stat_sets`).
+pub(crate) type KindInfo = std::io::Result<Vec<(RelName, osrs_sync::FileInfo)>>;
+
 pub(crate) enum Job {
     /// What an account read found (see [`StatusData`]).
     Status(StatusData),
@@ -251,7 +255,7 @@ pub(crate) enum Job {
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace>, settings: Option<osrs_sync::settings::Doc> },
     /// "Copy settings…" of an account with no game folder on this device: its copy's
     /// files as checked (for the Copy dialog: which there are, and when last written).
-    CopySource { from: AccountId, files: Vec<(FileKind, std::io::Result<Option<osrs_sync::FileInfo>>)> },
+    CopySource { from: AccountId, files: Vec<(Kind, KindInfo)> },
     /// The Copy dialog's choice, whether the game is closed (`check_closed`), and, unless
     /// it runs, the change check of `CopyChecked` made in the same job.
     CopyClosed { dialog: CopyDialog, closed: Result<(), Refused>, found: Option<Result<Checked, Refused>> },
@@ -297,10 +301,13 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
     accounts.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
     accounts.dedup();
     let rows = osrs_sync::status_for(fs, l, &accounts);
-    let files: Vec<PathBuf> = accounts.iter().flat_map(|a| FileKind::ALL.map(|k| l.current_path(a, k))).collect();
-    let checked = fs.stat_many(&files);
-    let n = FileKind::ALL.len();
-    let copies = accounts.iter().enumerate().filter(|(i, _)| checked[i * n..(i + 1) * n].iter().any(|c| matches!(c, Ok(Some(_))))).map(|(_, a)| a.clone()).collect();
+    // An account has a copy when its copy folder has a file of a kind that finds one (as
+    // `osrs_sync::accounts_with_copies`): all checked in one batch.
+    let kinds: Vec<Kind> = Kind::ALL.iter().copied().filter(Kind::finds_account).collect();
+    let sets: Vec<(Shape, PathBuf)> = accounts.iter().flat_map(|a| kinds.iter().map(|k| (k.shape(), l.current_copies(a)))).collect();
+    let checked = osrs_sync::stat_sets(fs, &sets);
+    let has = |i: usize| checked[i * kinds.len()..(i + 1) * kinds.len()].iter().any(|c| c.as_ref().is_ok_and(|f| !f.is_empty()));
+    let copies = accounts.iter().enumerate().filter(|(i, _)| has(*i)).map(|(_, a)| a.clone()).collect();
     let last: Vec<(AccountId, Option<chrono::DateTime<chrono::Utc>>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::last_backup_at(fs, l, a))).collect();
     let backups = last.iter().filter(|(_, at)| at.is_some()).map(|(a, _)| a.clone()).collect();
     let last_backup = last.iter().filter_map(|(a, at)| Some((a.clone(), (*at)?))).collect();
@@ -416,7 +423,7 @@ pub(super) fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keepe
         Ok(r) => {
             let kinds = written_kinds(r, &w.session.source, &w.layout);
             let files = w.session.encode().unwrap_or_default();
-            (None, files.into_iter().filter(|(k, _)| kinds.contains(k)).collect())
+            (None, files.into_iter().filter(|&(k, _)| kinds.contains(&k.into())).collect())
         }
         Err(_) => (None, Vec::new()),
     };
@@ -431,16 +438,18 @@ pub(crate) struct SaveRun {
     pub(crate) written: Vec<(FileKind, Vec<u8>)>,
 }
 
-/// The kinds `rep`, a save's report, says it wrote to `source`'s own files.
-pub(super) fn written_kinds(rep: &Report, source: &SaveTarget, l: &Layout) -> Vec<FileKind> {
-    rep.lines
-        .iter()
-        .filter(|x| wrote_line_to(x, source, l))
-        .filter_map(|x| match &x.subject {
-            Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) => FileKind::ALL.into_iter().find(|k| k.file_name() == to.name()),
-            _ => None,
-        })
-        .collect()
+/// The kinds `rep`, a save's report, says it wrote to `source`'s own files: each file's
+/// kind found by its name (`Kind::owning`).
+pub(super) fn written_kinds(rep: &Report, source: &SaveTarget, l: &Layout) -> Vec<Kind> {
+    let mut kinds: Vec<Kind> = Vec::new();
+    for x in rep.lines.iter().filter(|x| wrote_line_to(x, source, l)) {
+        let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { continue };
+        let kind = RelName::new(&to.name()).as_ref().and_then(Kind::owning);
+        if let Some(k) = kind.filter(|k| !kinds.contains(k)) {
+            kinds.push(k);
+        }
+    }
+    kinds
 }
 
 /// The backups a save made of the game files it wrote over (its restore point): of its
@@ -485,7 +494,6 @@ pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<
     let src = PushSource::From(from.clone());
     // The targets are this device's accounts: the PC client's, or the phone's.
     let pc = to.first().map_or(from.place, |t| t.place) == Place::Pc;
-    let kinds: Vec<osrs_sync::Kind> = kinds.iter().map(|&k| k.into()).collect();
     let pushed = if pc { osrs_sync::push_pc(fs, l, &src, &to, &kinds, at, ok) } else { osrs_sync::push(fs, l, &src, &to, &kinds, at, ok) }?;
     rep.append(pushed);
     Ok(rep)
@@ -593,5 +601,32 @@ impl Controller {
             job
         };
         spawn(&self.repaint, job, on_panic)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A save's written kinds are found by each written file's name: those of the saved
+    /// account's game folder only, a name of no kind (a file in a folder no kind has)
+    /// none, each kind once.
+    #[test]
+    fn written_kinds_found_by_name() {
+        let l = Layout::android_default();
+        let (a, other) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+        let rel = |s: &str| RelName::new(s).unwrap();
+        let line = |ok: bool, subject: Subject| osrs_sync::ReportLine { ok, text: String::new(), subject: Some(subject) };
+        let game = |acc: &AccountId, name: &str| End::Game { account: acc.clone(), name: rel(name) };
+        let edited = |name: &str| End::Edited(name.into());
+        let mut rep = Report::default();
+        rep.lines.push(line(true, Subject::Copied { from: edited("preferences2.dat"), to: game(&a, "preferences2.dat") }));
+        rep.lines.push(line(true, Subject::Created { from: edited("entryswaps.dat"), to: game(&a, "entryswaps.dat") }));
+        rep.lines.push(line(true, Subject::Copied { from: edited("entryswapsalt.dat"), to: game(&other, "entryswapsalt.dat") }));
+        rep.lines.push(line(true, Subject::Copied { from: edited("x.json"), to: game(&a, "Tst/x.json") }));
+        rep.lines.push(line(true, Subject::Copied { from: edited("entryswaps.dat"), to: game(&a, "entryswaps.dat") }));
+        let kinds = written_kinds(&rep, &SaveTarget::Game(a.clone()), &l);
+        assert_eq!(kinds, [Kind::File(FileKind::Preferences2), Kind::File(FileKind::EntrySwaps)]);
+        assert!(written_kinds(&rep, &SaveTarget::Game(AccountId::new(Place::U0, "1")), &l).is_empty(), "another account's game folder");
     }
 }

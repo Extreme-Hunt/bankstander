@@ -93,7 +93,7 @@ impl AccountsScreen {
         // row number, only the rows in view.
         let height = move |ui: &egui::Ui| {
             let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-            gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + FileKind::ALL.len() as f32 * line
+            gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + osrs_sync::Kind::ALL.len() as f32 * line
         };
         let closed = widgets::rows_dialog(
             ctx,

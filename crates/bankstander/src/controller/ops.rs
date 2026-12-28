@@ -127,14 +127,14 @@ impl Controller {
     pub(crate) fn open_copy(&mut self, from: AccountId) {
         if self.accounts.found.contains(&from) {
             let targets = self.copy_targets(&from);
-            self.prompts.copy = Some(CopyDialog { from, from_copy: None, targets, files: FileKind::ALL.map(|k| (k, true)).to_vec() });
+            self.prompts.copy = Some(CopyDialog { from, from_copy: None, targets, files: every_file() });
             return;
         }
         let Some(l) = self.known_layout() else { return };
         let label = format!("Reading the copy of {}…", self.accounts.label(&from));
         self.start(&label, move |fs| {
-            let paths: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(&from, *k)).collect();
-            let files = FileKind::ALL.into_iter().zip(fs.stat_many(&paths)).collect();
+            let sets: Vec<(Shape, PathBuf)> = Kind::ALL.iter().map(|k| (k.shape(), l.current_copies(&from))).collect();
+            let files = Kind::ALL.iter().copied().zip(osrs_sync::stat_sets(fs, &sets)).collect();
             Job::CopySource { from, files }
         });
     }
@@ -146,18 +146,18 @@ impl Controller {
     }
 
     /// The copy of `from` (no game folder on this device) as checked (`Job::CopySource`):
-    /// the Copy dialog with a tick for each file it has, all ticked, and the line saying
-    /// where the files come from and how fresh. A file whose check failed is offered: the
-    /// copy then says why it can't be read.
+    /// the Copy dialog with a tick for each kind it has files of, all ticked, and the line
+    /// saying where the files come from and how fresh. A kind whose check failed is
+    /// offered: the copy then says why it can't be read.
     ///
     /// Ruling (Task 8): "last synced" is the newest time the copy's files were written,
     /// not `synced.txt`: the record holds no time, isn't rewritten by every write of the
     /// copy (a Save to the copy's folder leaves it) and may be missing or moved aside as
     /// damaged; the files are what is copied, and a sync tool keeps their times. Cost: a
     /// tool that doesn't keep them shows when they arrived.
-    pub(super) fn copy_source_read(&mut self, from: AccountId, files: Vec<(FileKind, std::io::Result<Option<osrs_sync::FileInfo>>)>) {
-        let kinds = files.iter().filter(|(_, i)| !matches!(i, Ok(None))).map(|(k, _)| (*k, true)).collect();
-        let at = files.iter().filter_map(|(_, i)| i.as_ref().ok()?.as_ref()?.modified).max().map(chrono::DateTime::<chrono::Utc>::from);
+    pub(super) fn copy_source_read(&mut self, from: AccountId, files: Vec<(Kind, KindInfo)>) {
+        let kinds = files.iter().filter(|(_, i)| !matches!(i.as_deref(), Ok([]))).map(|(k, _)| (*k, true)).collect();
+        let at = files.iter().filter_map(|(_, i)| i.as_ref().ok()).flatten().filter_map(|(_, f)| f.modified).max().map(chrono::DateTime::<chrono::Utc>::from);
         let line = copy_source_line(from.place, at, chrono::Utc::now(), &chrono::Local);
         let targets = self.copy_targets(&from);
         self.prompts.copy = Some(CopyDialog { from, from_copy: Some(line), targets, files: kinds });
@@ -171,7 +171,7 @@ impl Controller {
         let ok = self.accepted.versions().clone();
         self.start(CHECKING_CLOSED, move |fs| {
             let closed = osrs_sync::check_closed(fs);
-            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &kinds_of(&d.kinds()), &ok, d.from_copy.is_some()));
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &d.kinds(), &ok, d.from_copy.is_some()));
             Job::CopyClosed { closed, found, dialog: d }
         });
     }
@@ -181,7 +181,7 @@ impl Controller {
     /// those files alone, and a dirty session is not read again after it.
     fn unsaved_target<'w>(ws: &'w Option<Workspace>, d: &CopyDialog) -> Option<&'w Workspace> {
         let kinds = d.kinds();
-        ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
+        ws.as_ref().filter(|w| w.session.dirty().iter().any(|&k| kinds.contains(&k.into())) && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
     }
 
     /// The game is closed and the change check made (`found`): its confirm, unless a target
@@ -241,7 +241,7 @@ impl Controller {
         self.start(CHECKING, move |fs| {
             // Against what the copy writes: the source's game files, or its copy as it is
             // when copied from it (see `sync_op`).
-            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds_of(&kinds), &ok, d.from_copy.is_some());
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds, &ok, d.from_copy.is_some());
             Job::CopyChecked { dialog: d, found }
         });
     }
@@ -345,7 +345,7 @@ impl Controller {
     /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
     /// any (the confirm asked), are discarded with it.
     /// `at`: the set's time as shown (the toast says it).
-    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, only: Vec<FileKind>, at: String) {
+    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, only: Vec<Kind>, at: String) {
         let title = format!("Restore {}", self.accounts.label(&a));
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(title, why);
@@ -360,12 +360,14 @@ impl Controller {
         self.names_next = true;
         let (clock, ok) = (self.clock.clone(), self.accepted.versions().clone());
         self.start("Restoring…", move |fs| {
-            let result = osrs_sync::restore_kinds_to_game(fs, &l, &a, &set, &kinds_of(&only), clock.now(), &ok).map_err(Refusal::from);
+            let result = osrs_sync::restore_kinds_to_game(fs, &l, &a, &set, &only, clock.now(), &ok).map_err(Refusal::from);
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
             let reloaded = reload.filter(|_| went_through).map(|mut w| {
-                w.session.reload_kinds(fs, &w.layout, &only);
+                // The session holds game files: those of the kinds restored.
+                let files: Vec<FileKind> = only.iter().filter_map(Kind::single).collect();
+                w.session.reload_kinds(fs, &w.layout, &files);
                 Box::new(w)
             });
             let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
@@ -515,9 +517,4 @@ impl Controller {
             Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result }, None)
         });
     }
-}
-
-/// The carrying code's kinds of the game files `kinds` (Task 2.5 moves the app to `Kind`).
-fn kinds_of(kinds: &[FileKind]) -> Vec<osrs_sync::Kind> {
-    kinds.iter().map(|&k| k.into()).collect()
 }

@@ -2,7 +2,7 @@ use crate::accounts::{discover, with_name_of};
 use crate::backup::Origin;
 use crate::versions::{same_version, version_of, Unusable, VersionRule, Versions};
 use crate::fs::{FileInfo, Fs};
-use crate::kind::{names_in, stat_sets, Kind, RelName, Shape};
+use crate::kind::{names_in, one_name, stat_sets, Kind, RelName, Shape};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::synced::{content_hash, Conflict, Found, Side, Unchecked};
 use chrono::{DateTime, Utc};
@@ -529,7 +529,7 @@ impl<'a> CopyEdits<'a> {
 /// listed, which is not "none".
 fn names_of(fs: &dyn Fs, shape: &Shape, dir: &Path) -> Result<Vec<RelName>, (PathBuf, io::Error)> {
     match shape {
-        Shape::One(name) => RelName::new(name).map(|r| vec![r]).ok_or_else(|| (dir.to_path_buf(), io::Error::new(io::ErrorKind::InvalidInput, format!("not a file name: {name:?}")))),
+        Shape::One(name) => one_name(name).map(|r| vec![r]).map_err(|e| (dir.to_path_buf(), e)),
         Shape::Folder { dir: sub, .. } => names_in(fs, shape, dir).map_err(|e| (dir.join(sub), e)),
     }
 }
@@ -867,9 +867,9 @@ pub(crate) fn unusable_text(u: &Unusable) -> String {
 /// preferences2.dat with `t`'s own name; and the failed line of each file it leaves out.
 /// `Err` is the failed line of a target that gets nothing: a copy (or copy folder) that
 /// can't be read, looks damaged, or is in a version `ok` doesn't allow (see
-/// `Versions::check`), or an account name that can't be kept. A game file is never written over when it is in a version `ok` doesn't
-/// allow, or in another version than its copy (a push never changes an account's file
-/// version): that file is left out. Worked out before anything is written; the conflict
+/// `Versions::check`), or an account name that can't be kept. A game file is never
+/// written over when it is in a version `ok` doesn't allow, or in another version than
+/// its copy (a push never changes an account's file version): that file is left out. Worked out before anything is written; the conflict
 /// check uses it too (see `copy_conflicts`).
 fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &Copies, ok: &Versions) -> Result<(PushData, Vec<String>), String> {
     let unread = |p: &Path, e: &io::Error| format!("{}: nothing copied: the copy {} could not be read: {}", t.key(), shown(p), why(e));
