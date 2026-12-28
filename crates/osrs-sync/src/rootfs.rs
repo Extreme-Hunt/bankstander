@@ -1389,7 +1389,10 @@ impl Shell {
     /// Runs `script` as root in the global mount namespace, in this job's shell (started
     /// if there is none), or as its own `su` when shells don't get their commands. After a
     /// timeout nothing runs until "Check again" (see [`Hung`]), and the next command after
-    /// that starts a new shell. A command that succeeds shows root works.
+    /// that starts a new shell. A command that succeeds shows root works. A command that
+    /// didn't run is never `NotFound` (an `su` binary that is missing, whose spawn fails
+    /// so, is no missing file or folder): every check, listing and removal through it reads
+    /// as failed, never as "not there" or "already gone".
     fn run(&mut self, script: &str) -> std::io::Result<CmdOut> {
         let state = self.state;
         let r = state.hung.guard(|| self.run_somehow(script));
@@ -1398,7 +1401,7 @@ impl Shell {
             Ok(out) if out.success() => state.root.store(ROOT_OK, Ordering::Relaxed),
             _ => {}
         }
-        r
+        r.map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { std::io::Error::other(e.to_string()) } else { e })
     }
 
     fn run_somehow(&mut self, script: &str) -> std::io::Result<CmdOut> {
@@ -3255,6 +3258,39 @@ mod tests {
         assert!(!fs.root_ok());
         assert_eq!(SU_TIMEOUT, Duration::from_secs(30));
         assert_eq!(su_args(ROOT_SHELL, true), vec!["--mount-master", "-c", "sh"]);
+    }
+
+    /// `su` missing (its spawn fails `NotFound`): no check, listing or removal reads as a
+    /// missing file or folder (a folder kind's files as none, a removal as already gone):
+    /// each is an error of another kind, saying why.
+    #[test]
+    fn su_missing_never_reads_as_missing() {
+        let launch: Launcher = Box::new(|_, _| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "program not found")));
+        let fs = root_fs(launch, leak_state(None), Duration::from_secs(10));
+        let d = Path::new("/data/data/x/files/users/1");
+        let f = vec![d.join("Highlights").join("a.json")];
+        let errors: Vec<(&str, std::io::Error)> = vec![
+            ("list_entries", fs.list_entries(d).unwrap_err()),
+            ("list_entries_deep", fs.list_entries_deep(d).unwrap_err()),
+            ("list_set_tree", fs.list_set_tree(d, &["Highlights"]).unwrap_err()),
+            ("list_dir", fs.list_dir(d).unwrap_err()),
+            ("info", fs.info(&f[0]).unwrap_err()),
+            ("is_dir", fs.is_dir(d).unwrap_err()),
+            ("stat_many", fs.stat_many(&f).pop().unwrap().unwrap_err()),
+            ("remove_game_files", fs.remove_game_files(&f).pop().unwrap().unwrap_err()),
+            ("remove_files", fs.remove_files(&f).pop().unwrap().unwrap_err()),
+            ("remove_empty_dirs", fs.remove_empty_dirs(&[d.to_path_buf()]).pop().unwrap().unwrap_err()),
+            ("remove_file", fs.remove_file(&f[0]).unwrap_err()),
+            ("remove_dir_all", fs.remove_dir_all(d).unwrap_err()),
+            ("read_many", fs.read_many(&f).pop().unwrap().unwrap_err()),
+            ("list_entries_many", fs.list_entries_many(&[d.to_path_buf()]).pop().unwrap().unwrap_err()),
+        ];
+        for (what, e) in errors {
+            assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{what}: {e}");
+            assert!(e.to_string().contains("`su` binary not found"), "{what}: {e}");
+        }
+        // A folder kind's files over it: an error, never none.
+        assert!(crate::kind::names_in(&fs, &crate::kind::Kind::Highlights.shape(), d).is_err());
     }
 
     /// The shells the `sh_` tests run their scripts under: `OSRS_TEST_SHELLS` (space
