@@ -575,6 +575,13 @@ fn parse_entries_deep(out: &[u8]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
     let top = parse_groups(&mut rest, b"/\n", true)?;
     rest = rest.strip_prefix(b"//\n").ok_or_else(bad)?;
     let deep = parse_groups(&mut rest, b"//\n", false)?;
+    with_kids(top, deep)
+}
+
+/// Each of a folder's entries `top` with its own entries, from the `<folder>/<name>`
+/// entries `deep` (none for anything that isn't a folder here: a link's are left out).
+fn with_kids(top: Vec<Entry>, deep: Vec<Entry>) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
     let mut kids: std::collections::HashMap<String, Vec<Entry>> = std::collections::HashMap::new();
     for mut e in deep {
         let (dir, name) = e.name.split_once('/').ok_or_else(bad)?;
@@ -595,6 +602,64 @@ fn parse_entries_deep(out: &[u8]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
 fn interpret_list_entries_deep(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
     if success {
         parse_entries_deep(stdout)
+    } else if said_not_found(stdout, stderr) {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such folder"))
+    } else {
+        Err(su_failure("su listing failed", stdout, stderr))
+    }
+}
+
+/// Lists an account's backups folder `dir` as [`list_entries_deep_script`] does, then
+/// `//` and a newline, then the entries of each subfolder named in `sub` of each of its
+/// folders, hidden ones included, as `<folder>/<sub>/<name>` records ending in `//` and a
+/// newline: for each name the nine `<folder pattern>/<sub>/<name pattern>` pairs, one
+/// group each, as before (no loop; one root command, at most 12 + 9 per name `stat`s). A
+/// link is listed through, never descended: its entries are left out by
+/// [`parse_set_tree`] (a link in a set's place, or in a named subfolder's). A name that
+/// isn't one plain part of a [`crate::kind::RelName`] (`[A-Za-z0-9._ -]`, no leading
+/// `.`) is refused (`InvalidInput`) before anything runs.
+fn list_set_tree_script(dir: &Path, sub: &[&str]) -> std::io::Result<String> {
+    const PATTERNS: [&str; 3] = ["*", ".[!.]*", "..?*"];
+    if let Some(bad) = sub.iter().find(|s| s.contains('/') || crate::kind::RelName::new(s).is_none()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not a folder name: {bad:?}")));
+    }
+    let third: String = sub
+        .iter()
+        .flat_map(|s| PATTERNS.iter().flat_map(move |d| PATTERNS.iter().map(move |n| format!(" && __osrs_ld {} {d}/{}/{n}", sh_quote(&format!("{d}/{s}/{n}")), sh_quote(s)))))
+        .collect();
+    Ok(format!("{} && printf '//\\n'{third}", list_entries_deep_script(dir)))
+}
+
+/// The entries in `list_set_tree_script` output (see there): as [`parse_entries_deep`],
+/// and in each folder the entries of its named subfolders, each as `<sub>/<name>`, only
+/// when the folder and the subfolder are folders here (not links). Unexpected output is
+/// an `InvalidData` error.
+fn parse_set_tree(out: &[u8]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
+    let mut rest = out;
+    let top = parse_groups(&mut rest, b"/\n", true)?;
+    rest = rest.strip_prefix(b"//\n").ok_or_else(bad)?;
+    let deep = parse_groups(&mut rest, b"//\n", true)?;
+    rest = rest.strip_prefix(b"//\n").ok_or_else(bad)?;
+    let third = parse_groups(&mut rest, b"//\n", false)?;
+    let mut tree = with_kids(top, deep)?;
+    for mut e in third {
+        let mut parts = e.name.splitn(3, '/');
+        let (Some(dir), Some(sub), Some(name)) = (parts.next(), parts.next(), parts.next()) else { return Err(bad()) };
+        let (dir, named) = (dir.to_string(), format!("{sub}/{name}"));
+        let Some((_, kids)) = tree.iter_mut().find(|(t, _)| t.kind == EntryKind::Dir && t.name == dir) else { continue };
+        if kids.iter().any(|k| k.kind == EntryKind::Dir && k.name == sub) {
+            e.name = named;
+            kids.push(e);
+        }
+    }
+    Ok(tree)
+}
+
+/// The result of running `list_set_tree_script`, as [`interpret_list_entries`].
+fn interpret_list_set_tree(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+    if success {
+        parse_set_tree(stdout)
     } else if said_not_found(stdout, stderr) {
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such folder"))
     } else {
@@ -1430,6 +1495,17 @@ impl Fs for RootFs {
         shell_path(dir)?;
         let out = self.run(&list_entries_deep_script(dir))?;
         interpret_list_entries_deep(out.success(), &out.stdout, &out.stderr_text())
+    }
+
+    /// Without names the deep listing; with names one root command for all three levels
+    /// (see `list_set_tree_script`).
+    fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+        if sub.is_empty() {
+            return self.list_entries_deep(dir);
+        }
+        shell_path(dir)?;
+        let out = self.run(&list_set_tree_script(dir, sub)?)?;
+        interpret_list_set_tree(out.success(), &out.stdout, &out.stderr_text())
     }
 
     /// One root command (see `rename_dir_script`).
@@ -2315,6 +2391,37 @@ mod tests {
 
     fn root_fs(launch: Launcher, state: &'static RootState, timeout: Duration) -> RootFs {
         RootFs::with(std::env::temp_dir(), launch, state, timeout, "/tmp")
+    }
+
+    /// `list_set_tree` with names is one root command, the set tree's script; without
+    /// names it is the deep listing's, as before.
+    #[test]
+    fn root_set_tree_is_one_command() {
+        let scripts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = scripts.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if !s.contains("__osrs_ld()") {
+                return ok("");
+            }
+            seen.lock().unwrap().push(s.to_string());
+            if s.contains("/'Tst'/") {
+                ok("set/\n/\ndirectory|0\n//\nset/Tst//\n//\ndirectory|0\n//\nset/Tst/a.json//\n//\nregular file|2\n")
+            } else {
+                ok("set/\n/\ndirectory|0\n//\nset/Tst//\n//\ndirectory|0\n")
+            }
+        });
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+        let dir = Path::new("/data/x");
+        let tree = fs.list_set_tree(dir, &["Tst"]).unwrap();
+        assert_eq!(tree, vec![(entry("set", EntryKind::Dir, 0), vec![entry("Tst", EntryKind::Dir, 0), entry("Tst/a.json", EntryKind::File, 2)])]);
+        assert_eq!(fs.list_set_tree(dir, &[]).unwrap(), vec![(entry("set", EntryKind::Dir, 0), vec![entry("Tst", EntryKind::Dir, 0)])]);
+        let got = scripts.lock().unwrap().clone();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].ends_with(&list_set_tree_script(dir, &["Tst"]).unwrap()), "{}", got[0]);
+        assert!(got[1].ends_with(&list_entries_deep_script(dir)), "{}", got[1]);
+        assert_eq!(fs.list_set_tree(dir, &["../x"]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs.list_set_tree(Path::new("rel"), &["Tst"]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(scripts.lock().unwrap().len(), 2, "nothing run for those");
     }
 
     /// Every operation of a job goes through one shell: one `su`, however many commands.
@@ -3208,6 +3315,61 @@ mod tests {
         }
     }
 
+    /// The set tree's third section: `<folder>/<sub>/<name>` records ending in `//`, after
+    /// a line `//`. A named subfolder's entries go with its folder as `<sub>/<name>`; those
+    /// under a link (in a set's place or a subfolder's) or under a file are left out.
+    #[test]
+    fn parse_set_tree_records() {
+        let out = b"set/\nlink/\nempty/\n/\ndirectory|0\nsymbolic link|3\ndirectory|0\n//\n\
+                    set/entryswaps.dat//\nset/Tst//\nset/Lnk//\nset/F//\nlink/Tst//\n//\nregular file|5\ndirectory|0\nsymbolic link|9\nregular file|1\ndirectory|0\n\
+                    //\n\
+                    set/Tst/a.json//\nset/Tst/x\nodd//\nset/Lnk/b.json//\nlink/Tst/c.json//\n//\nregular file|2\nregular file|3\nregular file|4\nregular file|6\n\
+                    set/Tst/.h//\n//\ndirectory|0\n";
+        let got = parse_set_tree(out).unwrap();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    entry("set", EntryKind::Dir, 0),
+                    vec![
+                        entry("entryswaps.dat", EntryKind::File, 5),
+                        entry("Tst", EntryKind::Dir, 0),
+                        entry("Lnk", EntryKind::Other, 0),
+                        entry("F", EntryKind::File, 1),
+                        entry("Tst/a.json", EntryKind::File, 2),
+                        entry("Tst/x\nodd", EntryKind::File, 3),
+                        entry("Tst/.h", EntryKind::Dir, 0),
+                    ]
+                ),
+                (entry("link", EntryKind::Other, 0), vec![]),
+                (entry("empty", EntryKind::Dir, 0), vec![]),
+            ]
+        );
+        assert_eq!(parse_set_tree(b"//\n//\n").unwrap(), vec![], "an empty folder");
+        assert_eq!(parse_set_tree(b"d/\n/\ndirectory|0\n//\n//\n").unwrap(), vec![(entry("d", EntryKind::Dir, 0), vec![])]);
+        for bad in [&b""[..], b"//\n", b"//\n//\nd/x//\n//\nregular file|1\n", b"//\n//\nd/Tst/x//\n//\n", b"//\n//\nd/Tst/x//\n//\nregular file|1\nleft"] {
+            assert_eq!(parse_set_tree(bad).unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// The set tree is one script: the deep listing (its guard first), then a group per
+    /// named subfolder and pattern pair, the name quoted; a name that isn't one plain part
+    /// is refused before anything runs.
+    #[test]
+    fn list_set_tree_script_shape() {
+        let dir = Path::new("/a/b");
+        let s = list_set_tree_script(dir, &["Tst", "My Folder"]).unwrap();
+        assert!(s.starts_with(&format!("{} && printf '//\\n' && ", list_entries_deep_script(dir))), "{s}");
+        assert!(s.ends_with(" && __osrs_ld '..?*/My Folder/..?*' ..?*/'My Folder'/..?*"), "{s}");
+        assert!(s.contains(" && __osrs_ld '*/Tst/*' */'Tst'/* && __osrs_ld '*/Tst/.[!.]*' */'Tst'/.[!.]* && "), "{s}");
+        assert_eq!(s.matches("__osrs_ld '").count(), 9 + 2 * 9, "{s}");
+        assert_eq!(s.matches("stat -c '%F|%s'").count(), 1, "one listing `stat`, in the chunk function: {s}");
+        for bad in ["", "a/b", ".x", "..", "a'b", "a*", "a$b", "a\nb", "CON"] {
+            assert_eq!(list_set_tree_script(dir, &["Tst", bad]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        assert!(list_set_tree_script(dir, &[]).unwrap().ends_with(" && printf '//\\n'"));
+    }
+
     /// `remove_empty_dirs` runs one command per chunk, as `remove_files` does, each folder
     /// removed with `rmdir` (only an empty one) after its own checks.
     #[test]
@@ -3403,6 +3565,88 @@ mod tests {
             assert!(got[0].is_ok() && got[1].is_err() && got[2].is_err(), "{shell}: {got:?}");
             assert!(!fs.is_dir(&to).unwrap() && fs.is_dir(&PathBuf::from(format!("{dir}/set"))).unwrap(), "{shell}");
             fs.create_dir_all(&from).unwrap();
+        }
+        assert!(run(&shells[0], &remove_dir_script(Path::new(&root))).0);
+    }
+
+    /// The set tree in a real `sh`: both levels, and the entries of a named subfolder in
+    /// each folder (hidden ones too, a name with a space), never those of a folder of
+    /// another name, of a folder in a named one, of a link in a named subfolder's place
+    /// or of a link in a set's place; missing is `NotFound`. One root command. Ignored by
+    /// default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_list_set_tree_behaves() {
+        let shells = some_shells();
+        let run = |shell: &str, script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let root = format!("/tmp/osrs-sync-tree-{}", std::process::id());
+        let dir = format!("{root}/it's");
+        let made = run(
+            &shells[0],
+            &format!(
+                "mkdir -p {d}/set/Tst/deeper {d}/set/mine {d}/'.t.osrs-tmp'/Tst {d}/other/elsewhere && cd {d} && printf 1 > a.dat && printf 22 > set/entryswaps.dat \
+                 && printf 333 > set/Tst/'a b.json' && printf 4 > set/Tst/.h && printf 5 > set/mine/x.dat && printf 66 > .t.osrs-tmp/Tst/z.json && printf 7 > other/elsewhere/w.json",
+                d = sh_quote(&dir)
+            ),
+        );
+        assert!(made.0, "{}", made.2);
+        // Links (Git Bash may copy instead of linking: then none is made).
+        let link = |target: &str, at: &str| {
+            let (t, a) = (sh_quote(&format!("{dir}/{target}")), sh_quote(&format!("{dir}/{at}")));
+            let ok = run(&shells[0], &format!("ln -s {t} {a}")).0 && run(&shells[0], &format!("[ -L {a} ]")).0;
+            if !ok {
+                let _ = run(&shells[0], &format!("rm -rf -- {a}"));
+            }
+            ok
+        };
+        let sub_linked = link("other/elsewhere", "other/Tst");
+        let set_linked = link("set", "lnk");
+        let sorted = |mut v: Vec<(Entry, Vec<Entry>)>| {
+            v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+            for (_, kids) in &mut v {
+                kids.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            v
+        };
+        let mut other = vec![entry("elsewhere", EntryKind::Dir, 0)];
+        if sub_linked {
+            other.push(entry("Tst", EntryKind::Other, 0));
+        }
+        let mut want = vec![
+            (entry(".t.osrs-tmp", EntryKind::Dir, 0), vec![entry("Tst", EntryKind::Dir, 0), entry("Tst/z.json", EntryKind::File, 2)]),
+            (entry("a.dat", EntryKind::File, 1), vec![]),
+            (entry("other", EntryKind::Dir, 0), other),
+            (
+                entry("set", EntryKind::Dir, 0),
+                vec![
+                    entry("Tst", EntryKind::Dir, 0),
+                    entry("Tst/.h", EntryKind::File, 1),
+                    entry("Tst/a b.json", EntryKind::File, 3),
+                    entry("Tst/deeper", EntryKind::Dir, 0),
+                    entry("entryswaps.dat", EntryKind::File, 2),
+                    entry("mine", EntryKind::Dir, 0),
+                ],
+            ),
+        ];
+        if set_linked {
+            want.push((entry("lnk", EntryKind::Other, 0), vec![]));
+        }
+        let want = sorted(want);
+        for shell in &shells {
+            let script = list_set_tree_script(Path::new(&dir), &["Tst"]).unwrap();
+            let (ok, out, err) = run(shell, &script);
+            assert_eq!(sorted(interpret_list_set_tree(ok, &out, &err).unwrap()), want, "{shell}: {err}");
+            let (ok, out, err) = run(shell, &list_set_tree_script(Path::new(&format!("{dir}/set/mine")), &["Tst"]).unwrap());
+            assert_eq!(interpret_list_set_tree(ok, &out, &err).unwrap(), vec![(entry("x.dat", EntryKind::File, 1), vec![])], "{shell}");
+            let (ok, out, err) = run(shell, &list_set_tree_script(Path::new(&format!("{dir}/nope")), &["Tst"]).unwrap());
+            assert_eq!(interpret_list_set_tree(ok, &out, &err).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+            // Through a root shell session.
+            let (launch, _) = sh_shells(shell);
+            let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
+            assert_eq!(sorted(fs.list_set_tree(Path::new(&dir), &["Tst"]).unwrap()), want, "{shell}");
         }
         assert!(run(&shells[0], &remove_dir_script(Path::new(&root))).0);
     }

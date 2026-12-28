@@ -98,6 +98,25 @@ pub trait Fs {
         }
         Ok(out)
     }
+    /// [`Fs::list_entries_deep`] of an account's backups folder `dir`, and in each folder
+    /// there the entries of its subfolders named in `sub` (the folders of a backup set's
+    /// folder-shaped kinds), each as an entry `<sub>/<name>` beside that subfolder's own:
+    /// a third level only there (a link, a file, or a folder of another name is never
+    /// looked into; nor is a folder in a named one). Without names, the deep listing. On
+    /// the phone one root command. Strict like `list_entries_deep`: a named subfolder
+    /// that can't be listed is an error, never one left out.
+    fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        let mut tree = self.list_entries_deep(dir)?;
+        for (e, kids) in tree.iter_mut().filter(|(e, _)| e.kind == EntryKind::Dir) {
+            let named: Vec<String> = kids.iter().filter(|k| k.kind == EntryKind::Dir && sub.contains(&k.name.as_str())).map(|k| k.name.clone()).collect();
+            for s in named {
+                for k in self.list_entries(&dir.join(&e.name).join(&s))? {
+                    kids.push(Entry { name: format!("{s}/{}", k.name), ..k });
+                }
+            }
+        }
+        Ok(tree)
+    }
     /// Marks folder `from` complete ([`SET_COMPLETE`], an empty file in it, made durable)
     /// and renames it to `to`, in the same folder, in one step (on the phone one root
     /// command for both): refused (`AlreadyExists`) when anything is at `to`, an empty
@@ -206,6 +225,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
         (**self).list_entries_deep(dir)
+    }
+    fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        (**self).list_set_tree(dir, sub)
     }
     fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
         (**self).rename_dir(from, to, origin)
@@ -1132,6 +1154,14 @@ pub mod counting {
             self.count("list_entries_deep");
             self.inner.list_entries_deep(dir)
         }
+        /// Without names, the deep listing (counted as that); with names, one call.
+        fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+            if sub.is_empty() {
+                return self.list_entries_deep(dir);
+            }
+            self.count("list_set_tree");
+            self.inner.list_set_tree(dir, sub)
+        }
         fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
             self.count("rename_dir");
             self.inner.rename_dir(from, to, origin)
@@ -1629,6 +1659,90 @@ mod tests {
         std::fs::write(dir.join("set").join("deeper").join("c.dat"), b"x").unwrap();
         deep_case(&LocalFs, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A set tree: both levels, and in each folder the entries of a subfolder named in
+    /// `sub` as `<sub>/<name>` (a folder there listed, not looked into); a subfolder of
+    /// another name, a file so named, or a top-level folder so named is not looked into.
+    /// No names: the deep listing. Strict as `list_entries`.
+    fn set_tree_case(fs: &dyn Fs, dir: &Path) {
+        type Listed = (String, EntryKind, Vec<(String, EntryKind, u64)>);
+        let listed = |sub: &[&str]| -> Vec<Listed> {
+            let mut got: Vec<Listed> = fs.list_set_tree(dir, sub).unwrap().into_iter().map(|(e, kids)| (e.name, e.kind, sorted(kids))).collect();
+            got.sort_by(|a, b| a.0.cmp(&b.0));
+            got
+        };
+        assert_eq!(
+            listed(&["Tst", "Other"]),
+            vec![
+                (".t.osrs-tmp".into(), EntryKind::Dir, vec![e("Tst", EntryKind::Dir, 0), e("Tst/z.json", EntryKind::File, 2)]),
+                ("Tst".into(), EntryKind::Dir, vec![e("Tst", EntryKind::Dir, 0), e("Tst/w.json", EntryKind::File, 1)]),
+                ("a.dat".into(), EntryKind::File, vec![]),
+                ("empty".into(), EntryKind::Dir, vec![]),
+                (
+                    "set".into(),
+                    EntryKind::Dir,
+                    vec![
+                        e("Other", EntryKind::Dir, 0),
+                        e("Tst", EntryKind::Dir, 0),
+                        e("Tst/c.json", EntryKind::File, 4),
+                        e("Tst/deeper", EntryKind::Dir, 0),
+                        e("b.dat", EntryKind::File, 3),
+                        e("mine", EntryKind::Dir, 0),
+                    ]
+                ),
+                ("set2".into(), EntryKind::Dir, vec![e("Tst", EntryKind::File, 1)]),
+            ]
+        );
+        let deep: Vec<Listed> = {
+            let mut d: Vec<Listed> = fs.list_entries_deep(dir).unwrap().into_iter().map(|(e, kids)| (e.name, e.kind, sorted(kids))).collect();
+            d.sort_by(|a, b| a.0.cmp(&b.0));
+            d
+        };
+        assert_eq!(listed(&[]), deep, "no names: both levels only");
+        assert_eq!(fs.list_set_tree(&dir.join("nope"), &["Tst"]).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    fn set_tree_files() -> [(&'static str, &'static [u8]); 8] {
+        [
+            ("a.dat", b"1"),
+            ("set/b.dat", b"123"),
+            ("set/Tst/c.json", b"1234"),
+            ("set/Tst/deeper/d.json", b"x"),
+            ("set/mine/y.dat", b"y"),
+            ("set2/Tst", b"f"),
+            (".t.osrs-tmp/Tst/z.json", b"zz"),
+            ("Tst/Tst/w.json", b"w"),
+        ]
+    }
+
+    #[test]
+    fn list_set_tree_lists_named_subfolders() {
+        let fs = MemFs::new();
+        for (n, d) in set_tree_files() {
+            fs.put(&format!("/d/{n}"), d);
+        }
+        fs.mkdir("/d/empty");
+        fs.mkdir("/d/set/Other");
+        set_tree_case(&fs, Path::new("/d"));
+        // The trait's default, from `list_entries`.
+        set_tree_case(&Plain(fs, ""), Path::new("/d"));
+        let dir = scratch("set-tree");
+        for (n, d) in set_tree_files() {
+            let p = dir.join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, d).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::create_dir_all(dir.join("set").join("Other")).unwrap();
+        set_tree_case(&LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A named subfolder that can't be listed fails the listing, never left out.
+        let fs = MemFs::new();
+        fs.put("/d/set/Tst/c.json", b"1");
+        fs.fail_reads_under("/d/set/Tst/c.json");
+        assert!(fs.list_set_tree(Path::new("/d"), &["Tst"]).is_err());
+        assert!(fs.list_set_tree(Path::new("/d"), &[]).is_ok(), "not looked into without its name");
     }
 
     /// A folder is renamed whole, never over anything already at the new name.

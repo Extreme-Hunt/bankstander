@@ -456,6 +456,15 @@ impl<F: Fs> Fs for CachedFs<F> {
         Ok(deep)
     }
 
+    /// Without names, the deep listing (remembered); with names, asked in one call each
+    /// time (on the phone one root command, not one per subfolder), and not remembered.
+    fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        if sub.is_empty() {
+            return self.list_entries_deep(dir);
+        }
+        self.inner.list_set_tree(dir, sub)
+    }
+
     /// What was known of `from` is now `to`'s; a rename that fails forgets both.
     fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
         let r = self.inner.rename_dir(from, to, origin);
@@ -600,6 +609,23 @@ mod tests {
         c.reset();
         assert_eq!(names(&fs), want(false));
         assert_eq!(c.of("list_entries_deep"), 1, "{:?}", c.calls());
+    }
+
+    /// A set tree with named subfolders is asked of the filesystem underneath in one call
+    /// (on the phone one root command), never built from listings one by one; without
+    /// names it is the deep listing, remembered as ever.
+    #[test]
+    fn a_set_tree_is_one_call_below() {
+        let (c, fs) = setup();
+        c.inner.put("/d/sub/Tst/c.json", b"1234");
+        let tree = fs.list_set_tree(Path::new("/d"), &["Tst"]).unwrap();
+        let kids: Vec<String> = tree.into_iter().find(|(e, _)| e.name == "sub").map(|(_, k)| k.into_iter().map(|k| k.name).collect()).unwrap_or_default();
+        assert!(kids.contains(&"Tst/c.json".to_string()), "{kids:?}");
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_set_tree", 1)]));
+        c.reset();
+        fs.list_set_tree(Path::new("/d"), &[]).unwrap();
+        fs.list_set_tree(Path::new("/d"), &[]).unwrap();
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_entries_deep", 1)]));
     }
 
     /// What the job writes, makes or removes is what it reads after, without asking.
