@@ -1211,4 +1211,111 @@ mod tests {
         let marks = fs.list_dir("/bk/2026-12-01_10-00-00Z".as_ref()).unwrap().into_iter().filter(|n| n.starts_with(crate::fs::ORIGIN_PREFIX)).collect::<Vec<_>>();
         assert_eq!(marks, [".origin-save"], "exactly one marker");
     }
+
+    /// Golden: an account's backups folder as today's versions leave it (sets in rounds,
+    /// completion marks, origin markers parsed and not, a stray file in a set and beside
+    /// them, an old flat backup, a folder that is no set, a set holding a folder, an empty
+    /// set-named folder, a leftover temporary folder) lists, dedupes, prunes and is planned
+    /// for Delete… exactly so.
+    #[test]
+    fn an_old_backup_tree_reads_as_before() {
+        use crate::accounts::tests::{a, c, layout};
+        let fs = MemFs::new();
+        let l = layout();
+        let bk = l.backup_dir_for(&a());
+        let dir = norm(&bk);
+        let copy = format!(".origin-copy-from-{}", c().key());
+        let tree: Vec<(String, &[u8])> = vec![
+            ("2026-10-01_10-00-00Z/entryswaps.dat".into(), b"e1"),
+            (format!("2026-10-01_10-00-00Z/{SET_COMPLETE}"), b""),
+            ("2026-10-02_10-00-00Z/entryswaps.dat".into(), b"e22"),
+            ("2026-10-03_10-00-00Z/entryswaps.dat".into(), b"e333"),
+            ("2026-10-03_10-00-00Z/.origin-save".into(), b""),
+            ("2026-11-02_10-00-00Z/entryswaps.dat".into(), b"mine"),
+            ("2026-11-02_10-00-00Z/mine/x.txt".into(), b"x"),
+            ("2026-12-01_10-00-00Z/entryswaps.dat".into(), b"swaps"),
+            ("2026-12-01_10-00-00Z/preferences2.dat".into(), b"prefs-1"),
+            (format!("2026-12-01_10-00-00Z/{SET_COMPLETE}"), b""),
+            ("2026-12-01_10-00-00Z/.origin-save".into(), b""),
+            ("2026-12-01_10-00-00Z_2/entryswapsalt.dat".into(), b"alt"),
+            (format!("2026-12-01_10-00-00Z_2/{SET_COMPLETE}"), b""),
+            (format!("2026-12-01_10-00-00Z_2/{copy}"), b""),
+            ("2026-12-02_09-00-00Z/entryswaps.dat".into(), b"swaps-2"),
+            ("2026-12-02_09-00-00Z/.origin-from-a-later-version".into(), b""),
+            ("2026-12-02_09-00-00Z/notes.txt".into(), b"n"),
+            ("2026-12-03_08-00-00Z/preferences2.dat".into(), b"prefs-3"),
+            ("entryswaps_20261130_120000Z.dat".into(), b"flat"),
+            ("notes.txt".into(), b"n"),
+            ("misc/entryswaps.dat".into(), b"m"),
+            (".2026-12-04_07-00-00Z.osrs-tmp/entryswaps.dat".into(), b"t"),
+        ];
+        for (n, d) in &tree {
+            fs.put(&format!("{dir}/{n}"), d);
+        }
+        fs.mkdir(&format!("{dir}/2026-12-05_00-00-00Z"));
+        let t = |n: &str| parse_backup_folder(n).unwrap().0;
+        let rel = |p: &Path| norm(p)[dir.len() + 1..].to_string();
+        type Shown = (String, DateTime<Utc>, u32, Option<Origin>, Vec<String>, usize);
+        let shown = |sets: &[BackupSet]| -> Vec<Shown> {
+            sets.iter().map(|s| (rel(&s.dir), s.at, s.round, s.origin.clone(), s.markers.clone(), s.files.len())).collect()
+        };
+        let listed = shown(&list_backups(&fs, &l, &a()));
+        let want: Vec<Shown> = vec![
+            ("2026-12-03_08-00-00Z".into(), t("2026-12-03_08-00-00Z"), 1, None, vec![], 1),
+            ("2026-12-02_09-00-00Z".into(), t("2026-12-02_09-00-00Z"), 1, None, vec![".origin-from-a-later-version".into()], 1),
+            ("2026-12-01_10-00-00Z_2".into(), t("2026-12-01_10-00-00Z"), 2, Some(Origin::CopyFrom(c())), vec![copy.clone()], 1),
+            ("2026-12-01_10-00-00Z".into(), t("2026-12-01_10-00-00Z"), 1, Some(Origin::Save), vec![".origin-save".into()], 2),
+            ("2026-11-02_10-00-00Z".into(), t("2026-11-02_10-00-00Z"), 1, None, vec![], 1),
+            ("2026-10-03_10-00-00Z".into(), t("2026-10-03_10-00-00Z"), 1, Some(Origin::Save), vec![".origin-save".into()], 1),
+            ("2026-10-02_10-00-00Z".into(), t("2026-10-02_10-00-00Z"), 1, None, vec![], 1),
+            ("2026-10-01_10-00-00Z".into(), t("2026-10-01_10-00-00Z"), 1, None, vec![], 1),
+        ];
+        assert_eq!(listed, want);
+        assert_eq!(list_backups_strict(&fs, &l, &a()).map(|s| shown(&s)), Ok(want.clone()));
+        let per_kind: Vec<Vec<String>> = FileKind::ALL.iter().map(|k| newest_first(&fs, &bk, *k).iter().map(|p| rel(p)).collect()).collect();
+        assert_eq!(
+            per_kind,
+            [
+                vec![
+                    "2026-12-02_09-00-00Z/entryswaps.dat",
+                    "2026-12-01_10-00-00Z/entryswaps.dat",
+                    "2026-11-02_10-00-00Z/entryswaps.dat",
+                    "2026-10-03_10-00-00Z/entryswaps.dat",
+                    "2026-10-02_10-00-00Z/entryswaps.dat",
+                    "2026-10-01_10-00-00Z/entryswaps.dat"
+                ],
+                vec!["2026-12-01_10-00-00Z_2/entryswapsalt.dat"],
+                vec!["2026-12-03_08-00-00Z/preferences2.dat", "2026-12-01_10-00-00Z/preferences2.dat"],
+            ]
+            .map(|v| v.into_iter().map(String::from).collect::<Vec<_>>())
+        );
+        assert_eq!(last_backup_at(&fs, &l, &a()), Some(t("2026-12-05_00-00-00Z")), "names only: the empty folder counts");
+        // Delete… would take the sets and the temporary folder, keep the rest.
+        let plan = crate::delete::backups_to_delete(&fs, &bk).unwrap();
+        let sets = ["2026-10-01_10-00-00Z", "2026-10-02_10-00-00Z", "2026-10-03_10-00-00Z", "2026-12-01_10-00-00Z", "2026-12-01_10-00-00Z", "2026-12-02_09-00-00Z", "2026-12-03_08-00-00Z"];
+        assert_eq!(plan.sets, sets.map(t).to_vec());
+        assert_eq!((plan.kept_files, plan.kept_folders), (2, 4), "{plan:?}");
+        // A snapshot of what the newest set holds makes none.
+        fs.put("/game/preferences2.dat", b"prefs-3");
+        let same = take_snapshot(&fs, "/game".as_ref(), &bk, now(), &Origin::Save).unwrap();
+        assert_eq!(same, [Backed { path: bk.join("2026-12-03_08-00-00Z").join("preferences2.dat"), made: false }]);
+        // The last 5 keep the newest five sets and the newest of each kind: the three
+        // oldest go, their marks with them, nothing else.
+        let all = retention::list(&fs, &l, std::slice::from_ref(&a()));
+        assert_eq!(all.len(), 9);
+        let doomed = retention::plan(&all, Keep::Last(5), &Default::default());
+        assert_eq!(doomed.iter().map(|b| rel(&b.path)).collect::<Vec<_>>(), ["2026-10-03_10-00-00Z/entryswaps.dat", "2026-10-02_10-00-00Z/entryswaps.dat", "2026-10-01_10-00-00Z/entryswaps.dat"]);
+        let mut rep = crate::report::Report::default();
+        retention::delete(&fs, &l, &doomed, &mut rep);
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let mut left: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&format!("{dir}/"))).map(|p| p[dir.len() + 1..].to_string()).collect();
+        left.sort();
+        let mut want: Vec<String> = tree.iter().map(|(n, _)| n.clone()).filter(|n| !n.starts_with("2026-10-")).collect();
+        want.sort();
+        assert_eq!(left, want);
+        for gone in ["2026-10-01_10-00-00Z", "2026-10-02_10-00-00Z", "2026-10-03_10-00-00Z"] {
+            assert!(!fs.is_dir(&bk.join(gone)).unwrap(), "{gone}");
+        }
+        assert!(fs.is_dir(&bk.join("2026-12-05_00-00-00Z")).unwrap());
+    }
 }
