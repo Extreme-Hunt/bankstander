@@ -565,6 +565,10 @@ fn ground_tabs_switch_lists() {
     tap_on(&mut h, "Hidden \u{b7} 96", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label("+ Hide items\u{2026}").is_some(), "back on Hidden");
+    // The search typed on the Highlighted tab is cleared: the whole list, an empty box.
+    assert!(h.query_by_label_contains("96\u{a0}hidden names").is_some() && h.query_by_label_contains(" of 96").is_none(), "unsearched");
+    assert!(h.query_all_by(|n| n.role() == Role::TextInput && n.value().as_deref() == Some("zz")).next().is_none(), "the box is empty");
+    assert!(h.query_by_label("Clear Search hidden items").is_none());
 }
 
 /// "+ Highlight items…" opens the add picker; a tap highlights the name with a ✓ and the
@@ -648,11 +652,12 @@ fn highlighting_a_hidden_name_moves_it() {
     assert!(h.query_by_label("Moved \"gold ring\" from Hidden to Highlighted").is_some(), "the toast says so");
     assert!(h.query_by_role_and_label(Role::Button, "Hidden \u{b7} 95").is_some() && h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 1").is_some());
     super::open_changes(&mut h);
-    assert!(h.query_by_role_and_label(Role::Button, "Ground items: 1 change (Gold ring)").is_some(), "the sheet names the move");
+    assert!(h.query_by_role_and_label(Role::Button, "Ground items: 1 change (gold ring to Highlighted)").is_some(), "the sheet names the move and where it went");
     let cancel = h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect().center();
     tap(&mut h, cancel, PointerButton::Primary);
     h.run_steps(3);
-    // Hidden again from the Hidden tab: back where it was, off the highlighted list.
+    // Hidden again from the Hidden tab: off the highlighted list and back on the hidden
+    // one, at its end (the file keeps its order, so the order is what changed).
     let tab = centre_of(&h, "Hidden \u{b7} 95");
     tap(&mut h, tab, PointerButton::Primary);
     h.run_steps(3);
@@ -660,5 +665,34 @@ fn highlighting_a_hidden_name_moves_it() {
     tap_on(&mut h, "Hide exactly \"Gold ring\"", PointerButton::Primary);
     h.run_steps(2);
     assert!(highlighted(&h).is_empty());
-    assert!(hidden(&h).contains(&"Gold ring".to_owned()));
+    assert_eq!(hidden(&h).last().map(String::as_str), Some("Gold ring"));
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    super::open_changes(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Ground items: 2 changes (order changed)").is_some(), "no name differs: the sheet says what did");
+}
+
+/// Undo after a move puts the name back on its list: both lists and both tab counts as
+/// before, nothing unsaved.
+#[test]
+fn undo_after_a_move_restores_both_lists() {
+    use super::add_tests::dialog_type;
+    let mut h = ground_harness("ground-highlight-undo");
+    let before = hidden(&h);
+    to_highlighted(&mut h);
+    tap_on(&mut h, "+ Highlight items\u{2026}", PointerButton::Primary);
+    h.run_steps(3);
+    dialog_type(&mut h, HIGHLIGHT_TITLE, "Gold ring");
+    tap_on(&mut h, "Highlight exactly \"Gold ring\"", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden \u{b7} 95").is_some() && h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 1").is_some());
+    let undo = h.get_all_by_role_and_label(Role::Button, "Undo").next().unwrap().rect().center();
+    tap(&mut h, undo, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(hidden(&h), before, "the hidden list as it was, in its order");
+    assert!(highlighted(&h).is_empty());
+    assert!(h.query_by_role_and_label(Role::Button, "Hidden \u{b7} 96").is_some() && h.query_by_role_and_label(Role::Button, "Highlighted \u{b7} 0").is_some(), "both counts back");
+    assert!(dirty(&h).is_empty(), "nothing unsaved");
 }

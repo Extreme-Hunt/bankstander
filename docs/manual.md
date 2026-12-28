@@ -112,8 +112,11 @@ How the app works, in detail. What it is and how to install it is in the
   "ranarr" (*ranarr*)`, ✓ on the names already highlighted). A name can be hidden or
   highlighted, not both, as a line under the list says: highlighting a hidden name (in any
   case) takes it off the hidden list, and the reverse; the Undo toast says so ("Moved
-  "Gold ring" from Hidden to Highlighted"), and the change sheet names it once under
-  Ground items. Switching tabs clears the search.
+  "Gold ring" from Hidden to Highlighted"), and the change sheet names it with where it
+  went ("Ground items: 1 change (Gold ring to Highlighted)"). A name moved and moved back
+  is at the end of its list (the file keeps its order), which the sheet calls "order
+  changed". If the game put a name in one list while you added it to the other, **Keep
+  my changes** says so and keeps yours. Switching tabs clears the search.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a

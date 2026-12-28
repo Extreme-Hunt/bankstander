@@ -375,6 +375,32 @@ fn prefs_areas(mine: &Prefs, theirs: &Prefs) -> Vec<Area> {
     }
 }
 
+/// The ground item names `mine` differs in from `theirs`, either list: a name moved from
+/// one list to the other (in any case) once, with where it went ("Gold ring to
+/// Highlighted"; no arrow: the UI fonts have none); "order changed" when only the order
+/// differs. Not sorted.
+fn ground_names_changed(mine: &Prefs, theirs: &Prefs) -> Vec<String> {
+    use crate::ground_state::{hidden_as, List};
+    let mut names = Vec::new();
+    let mut moved = Vec::new();
+    for list in [List::Hidden, List::Highlighted] {
+        for n in list.names(mine) {
+            if hidden_as(list.names(theirs), n).is_none() && hidden_as(list.other().names(theirs), n).is_some() {
+                moved.push(n.to_lowercase());
+                names.push(format!("{n} to {}", list.label()));
+            }
+        }
+    }
+    for list in [List::Hidden, List::Highlighted] {
+        let (a, b): (HashSet<&String>, HashSet<&String>) = (list.names(mine).iter().collect(), list.names(theirs).iter().collect());
+        names.extend(a.symmetric_difference(&b).filter(|n| !moved.contains(&n.to_lowercase())).map(|n| n.to_string()));
+    }
+    if names.is_empty() && (List::Hidden.names(mine) != List::Hidden.names(theirs) || List::Highlighted.names(mine) != List::Highlighted.names(theirs)) {
+        names.push("order changed".into());
+    }
+    names
+}
+
 /// The most names the change sheet gives an area (see `Session::changes_named_by_area`).
 const NAMED: usize = 5;
 
@@ -573,14 +599,7 @@ impl Session {
                 let theirs = as_read.and_then(|b| Prefs::parse_any_version(b).ok());
                 let (Some(mine), Some(theirs)) = (self.prefs.ok(), theirs) else { return Vec::new() };
                 if area == Area::GroundItems {
-                    let lists = [crate::ground_state::List::Hidden, crate::ground_state::List::Highlighted];
-                    lists
-                        .into_iter()
-                        .flat_map(|list| {
-                            let (a, b): (HashSet<&String>, HashSet<&String>) = (list.names(mine).iter().collect(), list.names(&theirs).iter().collect());
-                            a.symmetric_difference(&b).map(|n| n.to_string()).collect::<Vec<_>>()
-                        })
-                        .collect()
+                    ground_names_changed(mine, &theirs)
                 } else {
                     let tags = |p: &Prefs| osrs_formats::read_tags(p).unwrap_or_default();
                     let (mine, theirs) = (tags(mine), tags(&theirs));
@@ -2389,8 +2408,27 @@ mod tests {
         assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 1, vec!["Zz shiny".to_string()])]);
         crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Gold ring").unwrap();
         s.note_edit(Area::GroundItems);
-        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 2, vec!["Gold ring".to_string(), "Zz shiny".to_string()])]);
+        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 2, vec!["Gold ring to Highlighted".to_string(), "Zz shiny".to_string()])]);
         assert_eq!(s.areas_unsaved(), vec![Area::GroundItems]);
+        // Both taken off, Gold ring hidden again: back on the hidden list, at its end. No
+        // name differs, the order does.
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, 0);
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, 0);
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "Gold ring").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 3, vec!["order changed".to_string()])]);
+    }
+
+    /// A highlighted name hidden is named with where it went.
+    #[test]
+    fn a_name_moved_to_hidden_says_so() {
+        let mut p = Prefs::parse(PREFS).unwrap();
+        p.highlighted_ground_items_mut().push("Zz shiny".into());
+        let (fs, l) = seeded(&p.to_bytes().unwrap());
+        let mut s = Session::load(&fs, &l, game());
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Hidden, "zz SHINY").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 1, vec!["zz SHINY to Hidden".to_string()])]);
     }
 
     /// The game hid and highlighted items while one was highlighted here: Keep my changes
