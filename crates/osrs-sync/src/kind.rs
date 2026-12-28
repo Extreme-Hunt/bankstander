@@ -15,6 +15,11 @@ use crate::layout::FileKind;
 pub enum Kind {
     /// One of the three game files.
     File(FileKind),
+    /// The game's `Highlights/` folder: its NPC tags (`groups_hl.json`) and tile markers
+    /// (`<rx>_<ry>_thl.json`), and the files beside them it may write (see
+    /// [`highlight_file`]). Not yet one of [`Kind::ALL`]: nothing carries it until the
+    /// operations mirror a folder.
+    Highlights,
 }
 
 /// Where a kind's files are in an account folder (or a backup set, or a copy folder).
@@ -44,6 +49,7 @@ impl Kind {
     pub fn shape(&self) -> Shape {
         match self {
             Kind::File(k) => Shape::One(k.file_name()),
+            Kind::Highlights => Shape::Folder { dir: HIGHLIGHTS, accepts: highlight_file },
         }
     }
 
@@ -51,6 +57,15 @@ impl Kind {
     pub fn single(&self) -> Option<FileKind> {
         match self {
             Kind::File(k) => Some(*k),
+            Kind::Highlights => None,
+        }
+    }
+
+    /// How a line for people names it: its file's name, or its folder's with a '/'.
+    pub fn shown(&self) -> &'static str {
+        match self {
+            Kind::File(k) => k.file_name(),
+            Kind::Highlights => "Highlights/",
         }
     }
 
@@ -69,6 +84,96 @@ impl Kind {
     pub fn order(&self) -> usize {
         Kind::ALL.iter().position(|k| k == self).unwrap_or(Kind::ALL.len())
     }
+}
+
+/// The Highlights folder's name in an account folder.
+const HIGHLIGHTS: &str = "Highlights";
+
+/// Whether `name`, a file in the Highlights folder, is one the kind carries: the game's
+/// `.json` files and the older or other forms it may keep beside them (`.hl`, `.thl`,
+/// `.lhl`, `.ohl`), by their exact lower-case ending. Anything else there (a `.bak`,
+/// `desktop.ini`, a write's temporary file) is never carried, nor removed.
+pub fn highlight_file(name: &str) -> bool {
+    [".json", ".hl", ".thl", ".lhl", ".ohl"].iter().any(|e| name.ends_with(e))
+}
+
+/// Every kind of many files, whether or not yet one of [`Kind::ALL`].
+pub(crate) const FOLDER_KINDS: &[Kind] = &[Kind::Highlights];
+
+/// The folder kind whose file `rel` is, if any (see [`FOLDER_KINDS`]).
+pub(crate) fn folder_kind_of(rel: &RelName) -> Option<Kind> {
+    FOLDER_KINDS.iter().copied().find(|k| k.shape().owns(rel))
+}
+
+/// Whether `rel` is a Highlights file whose format the app knows: `groups_hl.json` (NPC
+/// tags) or a `*_thl.json` (a region's tile markers), each an object of string arrays the
+/// game writes in any order.
+fn understood(rel: &RelName) -> bool {
+    Kind::Highlights.shape().owns(rel) && rel.0.split_once('/').is_some_and(|(_, n)| n == "groups_hl.json" || n.ends_with("_thl.json"))
+}
+
+/// `data`, the file `rel`, in the one form that ignores what the game changes without
+/// changing what it means, when `rel` is [`understood`] and `data` is an object of string
+/// arrays (each key once): its keys sorted, each array sorted (repeats kept), written
+/// without whitespace. `None` for any other file or content: it is only ever compared as
+/// it is.
+pub(crate) fn canonical(rel: &RelName, data: &[u8]) -> Option<Vec<u8>> {
+    if !understood(rel) {
+        return None;
+    }
+    let StringArrays(mut map) = serde_json::from_slice(data).ok()?;
+    map.sort_by(|a, b| a.0.cmp(&b.0));
+    if map.windows(2).any(|w| w[0].0 == w[1].0) {
+        return None;
+    }
+    let mut out = String::from("{");
+    for (i, (key, mut vals)) in map.into_iter().enumerate() {
+        vals.sort();
+        let vals: Vec<String> = vals.iter().map(|v| json_string(v)).collect();
+        out.push_str(&format!("{}{}:[{}]", if i == 0 { "" } else { "," }, json_string(&key), vals.join(",")));
+    }
+    out.push('}');
+    Some(out.into_bytes())
+}
+
+/// `s` as a JSON string.
+fn json_string(s: &str) -> String {
+    serde_json::to_string(s).expect("a string always serialises")
+}
+
+/// A JSON object of string arrays, its entries as written (a key twice kept twice).
+struct StringArrays(Vec<(String, Vec<String>)>);
+
+impl<'de> serde::Deserialize<'de> for StringArrays {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = StringArrays;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object of string arrays")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<StringArrays, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = m.next_entry::<String, Vec<String>>()? {
+                    out.push(entry);
+                }
+                Ok(StringArrays(out))
+            }
+        }
+        d.deserialize_map(Entries)
+    }
+}
+
+/// Why `data`, the Highlights file `rel`, looks damaged: one whose format the app knows
+/// ([`understood`]) that is empty or not JSON. Any other file never does.
+pub fn highlights_damage(rel: &RelName, data: &[u8]) -> Option<String> {
+    if !understood(rel) {
+        return None;
+    }
+    if data.is_empty() {
+        return Some("it is empty".into());
+    }
+    serde_json::from_slice::<serde::de::IgnoredAny>(data).err().map(|e| format!("it is not valid JSON: {e}"))
 }
 
 impl From<FileKind> for Kind {
@@ -155,7 +260,8 @@ fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelNa
 }
 
 /// The files of a folder-shaped `shape` in its folder `dir`, from that folder's listing
-/// `listed` (see [`folder_names`]).
+/// `listed` (see [`folder_names`]). Two of them named alike but for case are an
+/// `InvalidData` error (one file on Windows), so every caller refuses such a folder.
 fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io::Result<Vec<RelName>> {
     let entries = match listed {
         Ok(e) => e,
@@ -169,6 +275,12 @@ fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io:
         .filter(|r| shape.owns(r))
         .collect();
     names.sort();
+    // Two names equal ignoring case are one file on Windows: neither is carried as it is.
+    let mut folded: Vec<String> = names.iter().map(|n| n.0.to_ascii_lowercase()).collect();
+    folded.sort();
+    if let Some(w) = folded.windows(2).find(|w| w[0] == w[1]) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("two files named {} but for case: they would be one file on Windows", w[0])));
+    }
     Ok(names)
 }
 
@@ -428,6 +540,76 @@ mod tests {
         fs.reset();
         stat_sets(&fs, &[(one, PathBuf::from("/a")), (one, PathBuf::from("/b"))]);
         assert_eq!(fs.calls(), std::collections::BTreeMap::from([("stat_many", 1)]), "no folder, no listing");
+    }
+
+    /// The Highlights kind: a folder of the game's highlight files, carrying only the
+    /// endings it knows; not yet one of the kinds carried.
+    #[test]
+    fn highlights_name_rules() {
+        let k = Kind::Highlights;
+        assert!(matches!(k.shape(), Shape::Folder { dir: "Highlights", .. }));
+        assert_eq!(k.single(), None);
+        assert!(!k.finds_account());
+        assert_eq!(k.shown(), "Highlights/");
+        assert!(!Kind::ALL.contains(&k), "joins Kind::ALL only when the operations mirror it");
+        for f in FileKind::ALL {
+            assert_eq!(Kind::from(f).shown(), f.file_name());
+        }
+        for good in ["groups_hl.json", "50_50_thl.json", "a.hl", "a.thl", "a.lhl", "a.ohl", "notes.json"] {
+            let r = rel(&format!("Highlights/{good}"));
+            assert!(k.shape().owns(&r), "{good}");
+            assert_eq!(folder_kind_of(&r), Some(k), "{good}");
+        }
+        for bad in ["Highlights/groups_hl.json.bak", "Highlights/desktop.ini", "Highlights/a.JSON", "Highlights/a.hlx", "Highlights/x_thl.json.tmp", "Other/groups_hl.json", "groups_hl.json", "Highlights"] {
+            assert!(!k.shape().owns(&rel(bad)), "{bad}");
+            assert_eq!(folder_kind_of(&rel(bad)), None, "{bad}");
+        }
+        for f in FileKind::ALL {
+            assert_eq!(folder_kind_of(&RelName::of(f)), None);
+        }
+        let fs = MemFs::new();
+        for f in ["groups_hl.json", "50_50_thl.json", "a.ohl", "a.bak", "desktop.ini", ".osrs-tmp.123", ".groups_hl.json.osrs-tmp"] {
+            fs.put(&format!("{BASE}/Highlights/{f}"), b"{}");
+        }
+        fs.mkdir(&format!("{BASE}/Highlights/sub.json"));
+        assert_eq!(names_in(&fs, &k.shape(), Path::new(BASE)).unwrap(), rels(&["Highlights/50_50_thl.json", "Highlights/a.ohl", "Highlights/groups_hl.json"]));
+    }
+
+    /// Two files named alike but for case are one file on Windows: the folder is refused
+    /// alike everywhere it is listed (one file each, a listing and a batch of them).
+    #[test]
+    fn names_equal_ignoring_case_are_an_error() {
+        let fs = MemFs::new();
+        fs.put("/a/Tst/Groups.json", b"1");
+        fs.put("/a/Tst/groups.json", b"2");
+        fs.put("/a/Tst/other.json", b"3");
+        fs.put("/b/Tst/x.json", b"4");
+        // A name the shape doesn't carry is no clash.
+        fs.put("/b/Tst/X.JSONX", b"5");
+        let err = names_in(&fs, &TST, Path::new("/a")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(read_set(&fs, &TST, Path::new("/a")).is_err());
+        let got = stat_sets(&fs, &[(TST, PathBuf::from("/a")), (TST, PathBuf::from("/b"))]);
+        assert!(matches!(&got[0], Err(e) if e.kind() == io::ErrorKind::InvalidData), "{got:?}");
+        assert_eq!(got[1].as_ref().map(|v| v.len()).ok(), Some(1), "{got:?}");
+        assert_eq!(names_in(&fs, &TST, Path::new("/b")).unwrap(), rels(&["Tst/x.json"]));
+    }
+
+    /// Only a Highlights file whose format is known looks damaged, when empty or not JSON.
+    #[test]
+    fn highlights_damage_only_for_known_files() {
+        let groups = rel("Highlights/groups_hl.json");
+        let thl = rel("Highlights/50_50_thl.json");
+        for r in [&groups, &thl] {
+            assert_eq!(highlights_damage(r, b"{\"6\":[\"2|Man|Talk\"]}"), None, "{r}");
+            assert_eq!(highlights_damage(r, b"[1, {\"a\": null}]"), None, "valid JSON of another shape: {r}");
+            assert_eq!(highlights_damage(r, b"").as_deref(), Some("it is empty"), "{r}");
+            assert!(highlights_damage(r, b"{\"6\":[\"2|Man").is_some_and(|w| w.starts_with("it is not valid JSON")), "cut short: {r}");
+        }
+        for other in ["Highlights/notes.json", "Highlights/a.hl", "Tst/groups_hl.json", "preferences2.dat"] {
+            assert_eq!(highlights_damage(&rel(other), b""), None, "{other}");
+            assert_eq!(highlights_damage(&rel(other), b"{"), None, "{other}");
+        }
     }
 
     /// A batch read that answers fewer files than asked, or a file it can't read, is an

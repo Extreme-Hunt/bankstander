@@ -481,6 +481,7 @@ pub(crate) fn copy_words(k: Kind) -> &'static str {
         Kind::File(FileKind::EntrySwaps) => "Swaps",
         Kind::File(FileKind::EntrySwapsAlt) => "Shift-click swaps",
         Kind::File(FileKind::Preferences2) => "Bank tags, ground items and client settings",
+        Kind::Highlights => "Highlights",
     }
 }
 
@@ -596,7 +597,7 @@ impl Controller {
     /// The confirm lines for the files a check `found` couldn't check: "<account>: <file>
     /// could not be checked: <why>".
     pub(super) fn unchecked_lines(&self, found: &Checked) -> Vec<String> {
-        let line = |u: &osrs_sync::Unchecked| format!("{}: {} could not be checked: {}", self.accounts.label(&u.account), u.kind.file_name(), u.why);
+        let line = |u: &osrs_sync::Unchecked| format!("{}: {} could not be checked: {}", self.accounts.label(&u.account), u.kind.shown(), u.why);
         found.unchecked.iter().map(line).collect()
     }
 
@@ -612,7 +613,7 @@ impl Controller {
         let mut lines: Vec<String> = found
             .conflicts
             .iter()
-            .map(|c| format!("{}: {} changed in the game since the last copy; copying replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
+            .map(|c| format!("{}: {} changed in the game since the last copy; copying replaces those changes", self.accounts.label(&c.account), c.kind.shown()))
             .collect();
         lines.extend(self.unchecked_lines(found));
         let kinds = d.kinds();

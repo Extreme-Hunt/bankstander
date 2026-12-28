@@ -13,10 +13,16 @@
 //! can't be read is never written over: a run keeps it and says so. A damaged one (read,
 //! but not understood) is moved aside by the next run that records, as
 //! `synced.txt.damaged`, and a fresh record is started (see `ops::record_synced`).
+//!
+//! The Highlights folder's files have their own record, `synced-highlights.txt`, in the
+//! same form ([`SYNCED_HIGHLIGHTS`]), so `synced.txt` keeps only the three game files'
+//! lines and an older version still understands it. A file's hash is its [`sync_hash`]:
+//! of the bytes, but for a Highlights file whose format is known, of its one form
+//! (`kind::canonical`), so a file the game only reordered is unchanged.
 
 use crate::fs::Fs;
-use crate::kind::{Kind, RelName};
-use crate::layout::{AccountId, FileKind, Layout};
+use crate::kind::{canonical, Kind, RelName};
+use crate::layout::{AccountId, Layout};
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -28,6 +34,20 @@ pub const SYNCED_FILE: &str = "synced.txt";
 /// A 64-bit FNV-1a hash of `b`.
 pub fn content_hash(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| (h ^ u64::from(*x)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// The hash of `data`, the file `rel`, as the sync record keeps it: the [`content_hash`]
+/// of its bytes, or for a Highlights file whose format is known, of its one form (see
+/// `kind::canonical`), so a file the game rewrote in another order hashes the same. The
+/// three game files always hash as bytes.
+pub fn sync_hash(rel: &RelName, data: &[u8]) -> u64 {
+    canonical(rel, data).map_or_else(|| content_hash(data), |c| content_hash(&c))
+}
+
+/// Whether `a` and `b`, two contents of the file `rel`, hold the same: the same bytes, or
+/// for a Highlights file whose format is known, the same one form (see [`sync_hash`]).
+pub fn same_content(rel: &RelName, a: &[u8], b: &[u8]) -> bool {
+    a == b || canonical(rel, a).is_some_and(|ca| canonical(rel, b).is_some_and(|cb| ca == cb))
 }
 
 /// Which side of a sync has changed since the last one.
@@ -44,7 +64,7 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub account: AccountId,
-    pub kind: FileKind,
+    pub kind: Kind,
     pub side: Side,
 }
 
@@ -52,7 +72,7 @@ pub struct Conflict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unchecked {
     pub account: AccountId,
-    pub kind: FileKind,
+    pub kind: Kind,
     pub why: String,
 }
 
@@ -82,16 +102,38 @@ pub(crate) struct Synced {
 pub(crate) type Record = HashMap<RelName, Synced>;
 
 /// A record file in `current/<key>/`: its `name`, and the file names its lines may have.
-/// A line of any other name makes the record damaged.
+/// A line of any other name makes the record damaged. `about`: how a failed line names
+/// what it records, before "sync state" (empty, or a word and a space).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecordFile {
     pub name: &'static str,
     pub accepts: fn(&RelName) -> bool,
+    pub about: &'static str,
 }
 
 /// `synced.txt`: the lines of the three game files, and of no other name, so a version
 /// that knows only these always understands it.
-pub(crate) const SYNCED: RecordFile = RecordFile { name: SYNCED_FILE, accepts: |r| Kind::owning(r).is_some_and(|k| k.single().is_some()) };
+pub(crate) const SYNCED: RecordFile = RecordFile { name: SYNCED_FILE, accepts: |r| Kind::owning(r).is_some_and(|k| k.single().is_some()), about: "" };
+
+/// `synced-highlights.txt`: the lines of the Highlights folder's files, and of no other.
+pub(crate) const SYNCED_HIGHLIGHTS: RecordFile = RecordFile { name: "synced-highlights.txt", accepts: |r| Kind::Highlights.shape().owns(r), about: "Highlights " };
+
+/// Every record file, in the order a run writes them.
+pub(crate) const RECORD_FILES: [&RecordFile; 2] = [&SYNCED, &SYNCED_HIGHLIGHTS];
+
+/// The record file holding the line of the file `rel`, if any does.
+pub(crate) fn record_file_for(rel: &RelName) -> Option<&'static RecordFile> {
+    RECORD_FILES.into_iter().find(|rf| (rf.accepts)(rel))
+}
+
+/// The record file holding the lines of `kind`'s files.
+pub(crate) fn record_file_of(kind: Kind) -> &'static RecordFile {
+    if kind.single().is_some() {
+        &SYNCED
+    } else {
+        &SYNCED_HIGHLIGHTS
+    }
+}
 
 /// `a`'s record `rf`: `current/<key>/<name>`.
 pub(crate) fn record_path(rf: &RecordFile, l: &Layout, a: &AccountId) -> PathBuf {
@@ -106,6 +148,18 @@ pub(crate) fn damaged_path(rf: &RecordFile, l: &Layout, a: &AccountId) -> PathBu
 /// `a`'s record `rf`; empty when there is none, it can't be read or it is damaged.
 pub(crate) fn read(fs: &dyn Fs, rf: &RecordFile, l: &Layout, a: &AccountId) -> Record {
     fs.read(&record_path(rf, l, a)).ok().and_then(|b| parse(rf, &b)).unwrap_or_default()
+}
+
+/// `a`'s records as one ([`read`] of each record file; their names never meet):
+/// `synced.txt` always, as it always was read, and each other record file only when one
+/// of `names` has its line there, so a run of the game files alone reads nothing more.
+pub(crate) fn read_merged<'n>(fs: &dyn Fs, l: &Layout, a: &AccountId, names: impl IntoIterator<Item = &'n RelName>) -> Record {
+    let names: Vec<&RelName> = names.into_iter().collect();
+    RECORD_FILES
+        .into_iter()
+        .filter(|rf| rf.name == SYNCED.name || names.iter().any(|n| (rf.accepts)(n)))
+        .flat_map(|rf| read(fs, rf, l, a))
+        .collect()
 }
 
 /// `a`'s record `rf` before a run writes it: empty when there is none, an error when it
@@ -162,6 +216,119 @@ pub(crate) fn format(rf: &RecordFile, r: &Record) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::FileKind;
+
+    fn rel(s: &str) -> RelName {
+        RelName::new(s).unwrap_or_else(|| panic!("{s}"))
+    }
+
+    /// A Highlights file whose format is known hashes by what it holds: the game's order
+    /// of keys and of each list, and its whitespace, change nothing; a list's repeats,
+    /// its strings and its keys do. Pinned: the one form and its hash.
+    #[test]
+    fn canonical_hash_ignores_order_and_whitespace() {
+        let groups = rel("Highlights/groups_hl.json");
+        let a = br#"{"6":["2|Man|Talk-to","1|Guard|Attack"],"5":["x","x"]}"#;
+        let b = b"{ \"5\" : [ \"x\", \"x\" ],\n  \"6\": [\"1|Guard|Attack\", \"2|Man|Talk-to\"] }\n";
+        let one = br#"{"5":["x","x"],"6":["1|Guard|Attack","2|Man|Talk-to"]}"#;
+        assert_eq!(crate::kind::canonical(&groups, a).as_deref(), Some(&one[..]));
+        assert_eq!(sync_hash(&groups, a), content_hash(one));
+        assert_eq!(format!("{:016x}", sync_hash(&groups, a)), "5c5c0ae72ce94f50");
+        assert_eq!(sync_hash(&groups, b), sync_hash(&groups, a));
+        assert!(same_content(&groups, a, b));
+        let thl = rel("Highlights/50_50_thl.json");
+        assert_eq!(sync_hash(&thl, br#"{"6":["0,3200,3200","1,3201,3202"]}"#), sync_hash(&thl, br#"{"6": ["1,3201,3202", "0,3200,3200"]}"#));
+        assert_eq!(format!("{:016x}", sync_hash(&thl, br#"{"6":["1,3201,3202","0,3200,3200"]}"#)), "4cc67e2de3852833");
+        // What it holds changed: a repeat dropped, a string, a key.
+        for other in [&br#"{"5":["x"],"6":["1|Guard|Attack","2|Man|Talk-to"]}"#[..], br#"{"5":["x","x"],"6":["1|Guard|Attack","2|Man|Talk"]}"#, br#"{"4":["x","x"],"6":["1|Guard|Attack","2|Man|Talk-to"]}"#] {
+            assert_ne!(sync_hash(&groups, other), sync_hash(&groups, a), "{}", String::from_utf8_lossy(other));
+            assert!(!same_content(&groups, other, a));
+        }
+        // Escapes are read, and written back one way.
+        assert_eq!(sync_hash(&groups, br#"{"6":["ab"]}"#), sync_hash(&groups, br#"{"6":["ab"]}"#));
+    }
+
+    /// Every other file hashes as its bytes: the three game files (as `synced.txt` has
+    /// always kept them), a Highlights file of no known format, and a known one that is
+    /// no object of string arrays, has a key twice or isn't JSON.
+    #[test]
+    fn unknown_highlight_file_hashed_as_bytes() {
+        let reordered = (&br#"{"6":["b","a"]}"#[..], &br#"{"6":["a","b"]}"#[..]);
+        for name in ["entryswaps.dat", "entryswapsalt.dat", "preferences2.dat", "Highlights/notes.json", "Highlights/a.hl", "Highlights/a.thl", "Tst/groups_hl.json", "Tst/50_50_thl.json"] {
+            let r = rel(name);
+            assert_eq!(sync_hash(&r, reordered.0), content_hash(reordered.0), "{name}");
+            assert!(!same_content(&r, reordered.0, reordered.1), "{name}");
+            assert!(same_content(&r, reordered.0, reordered.0), "{name}");
+        }
+        let groups = rel("Highlights/groups_hl.json");
+        for odd in [
+            &b""[..],
+            b"{",
+            b"[\"a\"]",
+            br#"{"6":"a"}"#,
+            br#"{"6":[1,2]}"#,
+            br#"{"6":[["a"]]}"#,
+            br#"{"6":["a"],"6":["b"]}"#,
+            br#"{"6":["a"]} x"#,
+            b"\xef\xbb\xbf{\"6\":[]}",
+        ] {
+            assert_eq!(sync_hash(&groups, odd), content_hash(odd), "{}", String::from_utf8_lossy(odd));
+        }
+        assert!(!same_content(&groups, br#"{"6":["a"],"6":["b"]}"#, br#"{"6":["b"],"6":["a"]}"#), "a key twice is compared as bytes");
+    }
+
+    /// The two record files share no name: `synced.txt` the three game files, the
+    /// Highlights record the Highlights files; each file's line is in one of them.
+    #[test]
+    fn record_files_split_by_name() {
+        assert_eq!(SYNCED_HIGHLIGHTS.name, "synced-highlights.txt");
+        for k in FileKind::ALL {
+            assert_eq!(record_file_for(&RelName::of(k)).map(|rf| rf.name), Some("synced.txt"));
+            assert_eq!(record_file_of(k.into()).name, "synced.txt");
+        }
+        for h in ["Highlights/groups_hl.json", "Highlights/50_50_thl.json", "Highlights/a.ohl"] {
+            assert_eq!(record_file_for(&rel(h)).map(|rf| rf.name), Some("synced-highlights.txt"), "{h}");
+        }
+        assert_eq!(record_file_of(Kind::Highlights).name, "synced-highlights.txt");
+        for none in ["other.dat", "Highlights/a.bak", "Tst/x.json"] {
+            assert!(record_file_for(&rel(none)).is_none(), "{none}");
+        }
+        assert_eq!(parse(&SYNCED_HIGHLIGHTS, b"entryswaps.dat 0000000000000001 -\n"), None, "no game file in the Highlights record");
+        assert_eq!(parse(&SYNCED, b"Highlights/groups_hl.json 0000000000000001 -\n"), None, "nor a Highlights file in synced.txt");
+    }
+
+    /// Both records read as one, whichever order kind and name put their files in (a
+    /// Highlights name sorts before the game files by name, after them by kind); each
+    /// is written in its own file, in its own order.
+    #[test]
+    fn records_merge_when_kind_and_name_order_disagree() {
+        use crate::fs::MemFs;
+        let fs = MemFs::new();
+        let l = Layout::android_default();
+        let a = AccountId::fixture(crate::layout::Place::U0);
+        let mut r = Record::new();
+        r.insert(rel("Highlights/groups_hl.json"), Synced { game: 3, copy: Some(3) });
+        r.insert(RelName::of(FileKind::EntrySwaps), Synced { game: 1, copy: None });
+        r.insert(rel("Highlights/50_50_thl.json"), Synced { game: 4, copy: Some(5) });
+        r.insert(RelName::of(FileKind::Preferences2), Synced { game: 2, copy: Some(2) });
+        let names: Vec<RelName> = r.keys().cloned().collect();
+        assert!(read_merged(&fs, &l, &a, &names).is_empty(), "no record at all");
+        fs.mkdir(&l.current_copies(&a).to_string_lossy().replace('\\', "/"));
+        for rf in RECORD_FILES {
+            let part: Record = r.iter().filter(|(n, _)| (rf.accepts)(n)).map(|(n, s)| (n.clone(), *s)).collect();
+            write(&fs, rf, &l, &a, &part).unwrap();
+        }
+        assert_eq!(read_merged(&fs, &l, &a, &names), r);
+        // Only synced.txt for the game files alone.
+        let games: Vec<RelName> = FileKind::ALL.into_iter().map(RelName::of).collect();
+        assert_eq!(read_merged(&fs, &l, &a, &games).len(), 2);
+        let text = |rf: &RecordFile| String::from_utf8(fs.read(&record_path(rf, &l, &a)).unwrap()).unwrap();
+        assert_eq!(text(&SYNCED), "entryswaps.dat 0000000000000001 -\npreferences2.dat 0000000000000002 0000000000000002\n");
+        assert_eq!(text(&SYNCED_HIGHLIGHTS), "Highlights/50_50_thl.json 0000000000000004 0000000000000005\nHighlights/groups_hl.json 0000000000000003 0000000000000003\n");
+        // One record damaged: the other still reads.
+        fs.put(&record_path(&SYNCED, &l, &a).to_string_lossy().replace('\\', "/"), b"damaged");
+        assert_eq!(read_merged(&fs, &l, &a, &names).len(), 2);
+    }
 
     #[test]
     fn content_hash_is_fnv1a_64() {
@@ -234,7 +401,7 @@ mod tests {
     }
 
     /// A record file of named files beside the game files, as a later kind's would be.
-    const NAMED: RecordFile = RecordFile { name: "named.txt", accepts: |r| r.as_str().starts_with("Tst/") || (SYNCED.accepts)(r) };
+    const NAMED: RecordFile = RecordFile { name: "named.txt", accepts: |r| r.as_str().starts_with("Tst/") || (SYNCED.accepts)(r), about: "" };
 
     #[test]
     fn a_record_of_named_files_by_kind_then_name() {

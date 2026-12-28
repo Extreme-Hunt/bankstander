@@ -2272,6 +2272,8 @@ dependencies = [
  "chrono",
  "log",
  "osrs-formats",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
