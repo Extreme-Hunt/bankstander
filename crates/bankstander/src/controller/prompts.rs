@@ -61,6 +61,8 @@ pub(crate) struct DraftAsk {
     pub(crate) stored: Box<Stored>,
     pub(crate) ws: Box<Workspace>,
     pub(crate) found: Found,
+    /// What its Highlights edits would do restored.
+    pub(crate) hl: drafts::HlCheck,
 }
 
 /// The open Copy dialog: whose settings, and the other accounts on this device, each with
@@ -983,15 +985,17 @@ impl Controller {
             DraftAnswer::UseTheirs if apply.is_empty() && *highlights == 0 => self.next_draft(ws),
             DraftAnswer::Restore | DraftAnswer::UseTheirs => {
                 let mut new = *ask.ws;
-                let (bad, lost) = drafts::restore(&ask.stored.draft, &mut new.session, &apply);
+                // The Highlights can't be read now: their edits are held for later, not lost.
+                let later = !ask.stored.draft.highlights.is_empty() && new.session.highlights_editable().is_err();
+                let (bad, hl) = drafts::restore(&ask.stored.draft, &mut new.session, &apply);
                 for k in bad {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
-                if lost > 0 {
-                    out.toasts.push(Toast::new(drafts::hl_skip_line(lost), ToastKind::Failed, Vec::new()));
+                if hl.skipped > 0 && !later {
+                    out.toasts.push(Toast::new(drafts::hl_skip_line(hl.skipped, hl.skipped_files), ToastKind::Failed, Vec::new()));
                 }
                 self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
-                self.drafts.hold(&ask.stored.draft, &new.session.source, &read_only);
+                self.drafts.hold(&ask.stored.draft, &new.session.source, &read_only, later);
                 match self.replace(ws, new, out) {
                     Some(note) => self.error = Some(note.shown),
                     // Open now as an Open makes it: the next start opens it.

@@ -354,7 +354,7 @@ impl AccountsScreen {
                 lines.push(if block == Some(DraftBlock::Busy) { DRAFT_BUSY } else { DRAFT_OLDER }.into());
                 (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
-            Found::Ready { changed, skip, merged, highlights, .. } => {
+            Found::Ready { changed, skip, merged, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
                 }
@@ -370,8 +370,11 @@ impl AccountsScreen {
                     }
                 }
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
-                if d.highlights.len() > *highlights {
-                    lines.push(drafts::hl_skip_line(d.highlights.len() - highlights));
+                if ask.hl.skipped > 0 {
+                    lines.push(drafts::hl_skip_line(ask.hl.skipped, ask.hl.skipped_files));
+                }
+                if let Some(why) = &ask.hl.later {
+                    lines.push(drafts::hl_later_line(d.highlights.len(), why, true));
                 }
                 let title = format!("Restore unsaved changes to {shown} from {at}?");
                 if clashing.is_empty() {
@@ -384,8 +387,11 @@ impl AccountsScreen {
             }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
-                if !d.highlights.is_empty() {
-                    lines.push(drafts::hl_skip_line(d.highlights.len()));
+                if ask.hl.skipped > 0 {
+                    lines.push(drafts::hl_skip_line(ask.hl.skipped, ask.hl.skipped_files));
+                }
+                if let Some(why) = &ask.hl.later {
+                    lines.push(drafts::hl_later_line(d.highlights.len(), why, false));
                 }
                 lines.push(DRAFT_NOTHING.into());
                 (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])

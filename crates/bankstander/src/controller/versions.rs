@@ -81,18 +81,34 @@ impl Controller {
     /// open session once their file can be edited (I2): as a draft restore puts them,
     /// merged with the file as read now where the draft holds its opened-from bytes. Until
     /// then (and if they still can't be applied) they stay held, in every draft written.
+    ///
+    /// Held Highlights edits (the folder couldn't be read at the restore) go in once the
+    /// folder reads, as a restore puts them: those of a file that can't be edited then are
+    /// left out, and a toast says so.
     pub(super) fn apply_held(&self, ws: &mut Option<Workspace>, out: &mut Outcome) {
         let Some(w) = ws.as_mut() else { return };
-        let Some(held) = self.drafts.held_of(&w.session.source) else { return };
-        let drafts::Found::Ready { apply, .. } = drafts::check(&held, &w.session) else { return };
-        // A held draft holds files only (see `Keeper::hold`).
-        let (bad, _) = drafts::restore(&held, &mut w.session, &apply);
-        let applied: Vec<FileKind> = apply.into_iter().filter(|k| !bad.contains(k)).collect();
-        if applied.is_empty() {
+        let Some(mut held) = self.drafts.held_of(&w.session.source) else { return };
+        let hl = !held.highlights.is_empty() && w.session.highlights_editable().is_ok();
+        if !hl {
+            held.highlights.clear();
+        }
+        let apply = match drafts::check(&held, &w.session) {
+            drafts::Found::Ready { apply, .. } => apply,
+            _ => Vec::new(),
+        };
+        if apply.is_empty() && !hl {
             return;
         }
+        let (bad, put) = drafts::restore(&held, &mut w.session, &apply);
+        let applied: Vec<FileKind> = apply.into_iter().filter(|k| !bad.contains(k)).collect();
+        if applied.is_empty() && !hl {
+            return;
+        }
+        if put.skipped > 0 {
+            out.toasts.push(Toast::new(drafts::hl_skip_line(put.skipped, put.skipped_files), ToastKind::Failed, Vec::new()));
+        }
         let w = ws.as_ref().expect("open");
-        self.drafts.release(w, self.draft_title(w), &applied);
+        self.drafts.release(w, self.draft_title(w), &applied, hl);
         out.reloaded.extend(applied);
     }
 

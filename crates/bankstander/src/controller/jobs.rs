@@ -264,7 +264,9 @@ pub(crate) enum Job {
     /// The draft found at start-up, and its source read afresh.
     /// `settings`: the sync folder's settings file, read first when it wasn't read yet (the
     /// phone at start), so the draft check knows the "Continue" answers.
-    DraftChecked { stored: Box<Stored>, ws: Box<Workspace>, settings: Option<osrs_sync::settings::Doc> },
+    /// `folder_there`: whether the source folder is there, for an opened folder (see
+    /// `drafts::check_in`).
+    DraftChecked { stored: Box<Stored>, ws: Box<Workspace>, settings: Option<osrs_sync::settings::Doc>, folder_there: bool },
     /// "Copy settings…" of an account with no game folder on this device: its copy's
     /// files as checked (for the Copy dialog: which there are, and when last written).
     CopySource { from: AccountId, files: Vec<(Kind, KindInfo)> },

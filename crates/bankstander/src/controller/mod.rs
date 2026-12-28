@@ -825,8 +825,15 @@ impl Controller {
                 self.start("Checking the unsaved changes…", move |fs| {
                     let settings = settings_dir.and_then(|dir| osrs_sync::settings::read_in(fs, &dir).map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
                     let d = &stored.draft;
-                    let ws = Box::new(Workspace::load(fs, d.layout.clone(), d.restore_target()));
-                    Job::DraftChecked { stored, ws, settings }
+                    let target = d.restore_target();
+                    // An opened folder holding none of the files may still be there (see
+                    // `drafts::check_in`); asked only for a folder.
+                    let folder_there = match &target {
+                        SaveTarget::Folder { dir, .. } => fs.is_dir(dir).unwrap_or(true),
+                        SaveTarget::Game(_) => true,
+                    };
+                    let ws = Box::new(Workspace::load(fs, d.layout.clone(), target));
+                    Job::DraftChecked { stored, ws, settings, folder_there }
                 });
             }
             None => self.after_draft(ws),

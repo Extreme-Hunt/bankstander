@@ -146,13 +146,23 @@ impl Controller {
                 self.copy_source_read(from, files);
                 false
             }
-            Job::DraftChecked { stored, ws: mut read, settings } => {
+            Job::DraftChecked { stored, ws: mut read, settings, folder_there } => {
                 if let Some(doc) = settings {
                     self.settings_read(ws, out, doc);
                 }
                 read.session.set_versions(self.accepted.versions());
-                let found = drafts::check(&stored.draft, &read.session);
-                self.prompts.draft = Some(DraftAsk { stored, ws: read, found });
+                let found = drafts::check_in(&stored.draft, &read.session, folder_there);
+                let hl = drafts::hl_check(&stored.draft, &read.session);
+                // Nothing left to restore, nothing left out: its Highlights edits are all
+                // in the folder already (the game made them, or a save did). It goes,
+                // rather than being asked about at every start.
+                if found == drafts::Found::Nothing(Vec::new()) && hl == drafts::HlCheck::default() && !stored.draft.highlights.is_empty() {
+                    log::info!("draft removed: its Highlights changes are all made already");
+                    self.drafts.remove(&stored);
+                    self.next_draft(ws);
+                } else {
+                    self.prompts.draft = Some(DraftAsk { stored, ws: read, found, hl });
+                }
                 // The accounts are read once the question is answered.
                 false
             }
@@ -695,6 +705,8 @@ impl Controller {
             (Some(_), Check::Return) => {
                 if let Some((w, (read, files))) = ws.as_mut().filter(|w| w.session.source == new.session.source).zip(highlights) {
                     w.session.rebase_highlights(read, files);
+                    // Held Highlights edits go in once the folder reads.
+                    self.apply_held(ws, out);
                 }
             }
             _ => {}
@@ -758,6 +770,8 @@ impl Controller {
         let unedited = w.session.revision() == r.revision;
         let (read, files) = r.highlights;
         w.session.rebase_highlights(read, files);
+        self.apply_held(ws, out);
+        let Some(w) = ws.as_mut() else { return };
         match r.ws {
             _ if !r.files => {}
             Some(new) if unedited => {

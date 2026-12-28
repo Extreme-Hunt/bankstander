@@ -517,7 +517,7 @@ fn highlights_draft_restored_after_a_restart() {
     assert_eq!(d.highlights.len(), 2, "drafted at the close");
     assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
     assert!(h.query_by_label("Unsaved: Ground items, NPC highlights and Tile markers").is_some(), "by area");
-    let skipped = crate::drafts::hl_skip_line(1);
+    let skipped = crate::drafts::hl_skip_line(1, 1);
     assert!(h.query_by_label(&skipped).is_some(), "the tag can't be restored, and is said so");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
@@ -539,6 +539,52 @@ fn highlights_draft_restored_after_a_restart() {
     let d = draft(&h).unwrap();
     assert_eq!(d.highlights.len(), 2);
     assert!(d.highlights.iter().all(|op| op.area() == crate::session::Area::TileMarkers), "{:?}", d.highlights);
+}
+
+/// A draft of Highlights edits alone that the folder holds already (the game made them)
+/// has nothing to restore: it goes at the start, never asked about.
+#[test]
+fn draft_of_highlights_made_already_goes_at_start() {
+    let tag = |w: &mut Workspace| assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    let line = osrs_formats::tag_line("Testwick Clerk", &["Talk-to"]).unwrap();
+    let made = move |fs: &MemFs, l: &Layout| fs.put(&game_highlight(l, "groups_hl.json"), serde_json::json!({ "6": [line] }).to_string().as_bytes());
+    let (h, _fs, _l, d) = restart_with("draft-hl-made", dirty_main_game, tag, made, None, |d| d.files.clear());
+    assert!(h.query_by_label(&question(&d)).is_none(), "not asked");
+    assert!(draft(&h).is_none(), "removed");
+}
+
+/// Highlights edits whose folder can't be read at the restore are kept: the question says
+/// so, every later draft holds them beside the session's own edits, and they go in once
+/// the folder reads (here at the next start).
+#[test]
+fn unreadable_highlights_are_held_until_they_read() {
+    let tag = |w: &mut Workspace| assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    let blocked = |fs: &MemFs, l: &Layout| fs.fail_reads_under(game_highlight(l, "").trim_end_matches('/'));
+    let (mut h, fs, _l, d) = restart_with_draft_of("draft-hl-held", tag, blocked);
+    assert_eq!(d.highlights.len(), 1);
+    assert!(h.query_by_label_contains("1 Highlights change can't be restored now (").is_some(), "said");
+    assert!(h.query_by_label_contains("they stay in the draft for later").is_some());
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert!(app(&h).toasts.texts_for_test().iter().all(|t| !t.contains("not restored")), "nothing lost");
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)]);
+    // An edit since: its draft still holds the tag.
+    crate::test_support::edit_prefs(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Held test".into()));
+    h.run_steps(1);
+    close(&mut h);
+    let held = draft(&h).unwrap();
+    assert_eq!(held.highlights, d.highlights, "held");
+    assert!(hides(&app(&h).ws.as_ref().unwrap().session, "Held test"));
+    // The next start, the folder readable: the tag is restored.
+    fs.clear_failures();
+    restart(&mut h);
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    let crate::session::HighlightsRead::Read(shown) = &*s.highlights() else { panic!("unreadable") };
+    assert_eq!(shown.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Testwick Clerk"]);
+    assert!(s.dirty().contains(&osrs_sync::Kind::Highlights));
 }
 
 /// Removes every file of the main account's game folder.

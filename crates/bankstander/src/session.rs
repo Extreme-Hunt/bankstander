@@ -175,6 +175,16 @@ impl Model {
     }
 }
 
+/// What [`Session::apply_highlight_ops`] did with a draft's Highlights edits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HlApplied {
+    /// The edits that went in: those the folder doesn't hold already.
+    pub applied: usize,
+    /// The edits left out (their file can't be edited now), and from how many files.
+    pub skipped: usize,
+    pub skipped_files: usize,
+}
+
 /// The Highlights edits: lines added to and removed from the folder's files, made over
 /// the files as read (the base). Kept netted, so each line has only its last change:
 /// adding a line a pending remove takes out (or another line of the same entry: the same
@@ -1460,18 +1470,21 @@ impl Session {
     /// folder has now (the game may have written it anew) and is none when it has none; an
     /// add of an entry the folder has already is none. The ops of a file that can't take
     /// them now (it no longer reads, or would grow past 1 MiB; or the whole folder can't
-    /// be read) are left out: returns how many. Not an undo step (as files put back from a
-    /// draft aren't): the Highlights steps go, and each area with edits counts one. A new
-    /// revision when any op went in.
-    pub fn apply_highlight_ops(&mut self, ops: &[HlOp]) -> usize {
+    /// be read) are left out. Returns how many edits went in (those the folder doesn't
+    /// hold already) and how many were left out, and from how many files. Not an undo
+    /// step (as files put back from a draft aren't): the Highlights steps go, and each
+    /// area with edits counts one. A new revision when any edit went in; nothing changes
+    /// otherwise.
+    pub fn apply_highlight_ops(&mut self, ops: &[HlOp]) -> HlApplied {
+        let mut out = HlApplied::default();
         if ops.is_empty() {
-            return 0;
+            return out;
         }
         if !matches!(*self.hl_read, HighlightsRead::Read(_)) {
-            return ops.len();
+            let files: BTreeSet<&str> = ops.iter().map(|o| o.edit().file.as_str()).collect();
+            return HlApplied { applied: 0, skipped: ops.len(), skipped_files: files.len() };
         }
         let mut edits = self.hl_edits.clone();
-        let mut skipped = 0;
         let files: BTreeSet<&str> = ops.iter().map(|o| o.edit().file.as_str()).collect();
         for f in files {
             let mut trial = edits.clone();
@@ -1488,22 +1501,25 @@ impl Session {
                 Ok(_) => edits = trial,
                 Err(e) => {
                     log::warn!("draft: {} Highlights edits not restored: {e}", of.len());
-                    skipped += of.len();
+                    out.skipped += of.len();
+                    out.skipped_files += 1;
                 }
             }
         }
-        if edits == self.hl_edits {
-            return skipped;
-        }
-        self.hl_edits = edits;
+        let was = std::mem::replace(&mut self.hl_edits, edits);
         self.prune_highlight_edits();
+        let e = &self.hl_edits;
+        out.applied = e.add.difference(&was.add).count() + e.remove.difference(&was.remove).count();
+        if self.hl_edits == was {
+            return out;
+        }
         self.undo.retain(|s| s.model.kind() != Kind::Highlights);
         self.redo.retain(|s| s.model.kind() != Kind::Highlights);
         self.snack = None;
         self.hl_view = OnceLock::new();
         self.bump();
         self.count_highlight_areas();
-        skipped
+        out
     }
 
     /// The Highlights folder read anew (`read`, its `files`), its edits dropped with their
@@ -4213,8 +4229,8 @@ mod tests {
         fs.put(&game_highlight(&l, "50_50_thl.json"), hl_file(&["0,9,9", "1,3,5"]).as_bytes());
         let mut now = Session::load(&fs, &l, game());
         let rev = now.revision();
-        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 4 });
-        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], 0));
+        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 3 }, "the game's own tag not counted");
+        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], HlApplied { applied: 3, skipped: 0, skipped_files: 0 }));
         assert_ne!(now.revision(), rev);
         assert_eq!(tag_lines(&now), [ELF, game_tag.as_str(), other.as_str()], "still untagged; the game's tags stay");
         assert_eq!(marked(&now), [(2934, 3282, 0), (3209, 3209, 0)]);
@@ -4240,21 +4256,69 @@ mod tests {
         fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
         let mut now = Session::load(&fs, &l, game());
         assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 1 });
-        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], 2), "the tag and the untag");
+        assert_eq!(crate::drafts::restore(&d, &mut now, &[]), (vec![], HlApplied { applied: 1, skipped: 2, skipped_files: 1 }), "the tag and the untag");
         assert_eq!(marked(&now), [(2934, 3282, 0)]);
         assert!(tag_lines(&now).is_empty(), "nothing read of the file");
         assert_eq!(written_lines(&now, "groups_hl.json"), None, "never written");
         assert_eq!((now.dirty(), now.areas_unsaved()), (vec![Kind::Highlights], vec![Area::TileMarkers]));
-        assert_eq!(crate::drafts::hl_skip_line(2), "2 Highlights changes are not restored: the files they change can't be edited now.");
-        assert_eq!(crate::drafts::hl_skip_line(1), "1 Highlights change is not restored: the file it changes can't be edited now.");
+        assert_eq!(crate::drafts::hl_skip_line(2, 1), "2 Highlights changes are not restored: the file they change can't be edited now.");
+        assert_eq!(crate::drafts::hl_skip_line(2, 2), "2 Highlights changes are not restored: the files they change can't be edited now.");
+        assert_eq!(crate::drafts::hl_skip_line(1, 1), "1 Highlights change is not restored: the file it changes can't be edited now.");
         // The whole folder unreadable: none go back.
         fs.fail_reads_under(game_highlight(&l, "").trim_end_matches('/'));
         let mut now = Session::load(&fs, &l, game());
         assert!(matches!(&*now.highlights(), HighlightsRead::Unreadable(_)));
         assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Nothing(vec![]));
         let rev = now.revision();
-        assert_eq!(now.apply_highlight_ops(&d.highlights), 3);
+        assert_eq!(now.apply_highlight_ops(&d.highlights), HlApplied { applied: 0, skipped: 3, skipped_files: 2 });
         assert_eq!((now.revision(), now.dirty()), (rev, vec![]), "nothing changed");
+    }
+
+    /// A draft of an opened folder holding no game file (only Highlights, or nothing yet)
+    /// is restored, not taken for gone; it is gone when the folder itself is gone.
+    #[test]
+    fn folder_draft_of_highlights_alone_is_not_gone() {
+        let (fs, l) = seeded(PREFS);
+        let folder = SaveTarget::Folder { dir: "/w/out".into(), backup_dir: "/w/osrs_backups/out".into() };
+        fs.put("/w/out/Highlights/groups_hl.json", hl_file(&[ELF]).as_bytes());
+        let mut s = Session::load(&fs, &l, folder.clone());
+        assert!(!s.read_any());
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let mut d = hl_draft(&s, &l);
+        d.source = folder.clone();
+        let now = Session::load(&fs, &l, folder.clone());
+        let ready = crate::drafts::Found::Ready { changed: false, apply: vec![], skip: vec![], merged: vec![], highlights: 1 };
+        assert_eq!(crate::drafts::check_in(&d, &now, true), ready, "only Highlights in it");
+        assert_eq!(crate::drafts::check_in(&d, &now, false), ready, "its Highlights read: there");
+        // An empty folder: there, or gone.
+        fs.remove("/w/out/Highlights/groups_hl.json");
+        let now = Session::load(&fs, &l, folder);
+        assert_eq!(crate::drafts::check_in(&d, &now, true), ready, "empty, still there");
+        assert_eq!(crate::drafts::check_in(&d, &now, false), crate::drafts::Found::Gone);
+        // A game source holding none of its files stays gone.
+        let mut g = d.clone();
+        g.source = game();
+        let none = Session::load(&MemFs::new(), &l, game());
+        assert!(!none.read_any());
+        assert_eq!(crate::drafts::check_in(&g, &none, true), crate::drafts::Found::Gone);
+    }
+
+    /// A draft whose Highlights edits the folder holds already (the game made them) has
+    /// nothing to restore: none counted, nothing left out, and putting it back changes
+    /// nothing.
+    #[test]
+    fn restore_of_edits_made_already_is_nothing() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.untag(ELF), Ok(true));
+        let d = hl_draft(&s, &l);
+        fs.put(&game_highlight(&l, "groups_hl.json"), hl_file(&[CLERK_BARE]).as_bytes());
+        let mut now = Session::load(&fs, &l, game());
+        assert_eq!(crate::drafts::check(&d, &now), crate::drafts::Found::Nothing(vec![]));
+        assert_eq!(crate::drafts::hl_check(&d, &now), crate::drafts::HlCheck::default());
+        let rev = now.revision();
+        assert_eq!(now.apply_highlight_ops(&d.highlights), HlApplied::default());
+        assert_eq!((now.revision(), now.dirty()), (rev, vec![]));
     }
 
     /// An untag kept by an undo step follows the entry too: untagged, then a tile marked
