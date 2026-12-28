@@ -187,3 +187,20 @@ same three ticks; written kinds found by name.
   line per kind, not per file. The copy confirm lists a folder kind as its folder
   (`Highlights/`) and `copy_words` needs its words. `game_files_now` reads a folder kind
   through `read_set` (one root command per file: `Fs::read_many` above).
+- Restore point (Phase 2 final review): `on_save_backup_listed` (controller/poll.rs ~519-533)
+  narrows a set's files but keeps the whole set's `recorded`, and `game_backups` (jobs.rs ~456)
+  picks backups by written file names; rebuild `recorded` from the kept files (a folder kind
+  only if all its files are kept) or carry a written folder kind whole — ideally `BackupSet`
+  derives `recorded` through a constructor instead of a public field.
+- A pull never removes copy files the game no longer has (`pull_one` takes names from the game
+  only); a pull of a folder kind mirrors the game exactly, backing up edited copies first
+  through `CopyEdits` with the whole kind, or stale highlights come back through
+  copy-from-copy and pushes.
+- `record_synced` only adds lines; when a folder kind is synced, replace that kind's lines as a
+  whole, or stale hashes give false or missing conflict prompts.
+- Same-state checks ignore `recorded`: `collapse_same_state`/`same_as_now` (prompts.rs) compare
+  files only and `grouped_in` (backup.rs ~610) drops a set that records an empty kind folder but
+  holds no files; compare `(recorded, files)` and keep such sets — part of the
+  empty-kind-folder decision.
+- `write_target`'s (ops.rs ~258) "gone from the game; log in with it once first" is wrong for a
+  missing `Highlights/`; reword alongside `create_game_dir`.
