@@ -191,13 +191,28 @@ it doesn't, write what you saw under the item.
     - [ ] Download opens the release page
     - [ ] ✕ hides it for good
 
-17. **A highlighted item shows in the game.** Open an account, Ground items ›
-    Highlighted, **+ Highlight items…**, pick an item you can drop (e.g. Bones), Done,
-    then Save. Open the game on that account and drop the item.
-    *Expected:* the tab reads "Highlighted · 1" before Save; in the game the item on the
-    ground is highlighted, and after the game is closed the app still lists it (nothing
-    to save).
-    - [ ] Highlighted in the game: ________
+17. **Highlighted items show in the game.** Three parts, with the game closed while the
+    app saves:
+    - (a) *An account that hides items.* Ground items › Highlighted, **+ Highlight
+      items…**, pick an item you can drop (e.g. Bones), Done, then Save. Open the game on
+      that account and drop the item.
+      *Expected:* the tab reads "Highlighted · 1" before Save; in the game the item on
+      the ground is highlighted, and the items hidden before are still hidden.
+    - (b) *An account that has never hidden an item* (Hidden · 0: the file gets a
+      highlighted list and no hidden one). Highlight one item as in (a), Save, open the
+      game and drop it. Then, in the game, hide another item; close the game and open
+      it again.
+      *Expected:* the item is highlighted; after the restart the game still highlights
+      it and still hides the other one; the app then shows both (Hidden · 1,
+      Highlighted · 1) with nothing to save.
+    - (c) *A wildcard.* Highlight `*seed*` (type "seed", then **Highlight all containing
+      "seed" (\*seed\*)**), Save, open the game and drop a seed (or find one on the
+      ground).
+      *Expected:* the seed on the ground is highlighted. If it isn't, write so: the
+      wildcard rows on the Highlighted tab would then have to go.
+    - [ ] (a) Highlighted, hidden items still hidden: ________
+    - [ ] (b) Highlighted on a never-hidden account, both kept after a restart: ________
+    - [ ] (c) `*seed*` highlights a seed: ________
 
 ## Desktop (Windows)
 

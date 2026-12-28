@@ -2419,6 +2419,23 @@ mod tests {
         assert_eq!(s.changes_named_by_area(), vec![(Area::GroundItems, 3, vec!["order changed".to_string()])]);
     }
 
+    /// The game hid a name while it was highlighted here: Keep my changes is asked about,
+    /// naming it as a tag both changed is; mine is kept, in one list only.
+    #[test]
+    fn keep_mine_asks_about_a_name_the_game_put_in_the_other_list() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), crate::ground_state::List::Highlighted, "Zz shiny").unwrap();
+        s.note_edit(Area::GroundItems);
+        game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("Zz shiny".into()));
+        let m = s.merge_from_disk(&fs, &l, FileKind::Preferences2).expect("merged");
+        assert!(!m.clean(), "asked about");
+        assert_eq!(m.clashes, vec!["ground item \"Zz shiny\" (you highlighted it; the game hid it)".to_string()]);
+        let p = s.prefs().ok().unwrap();
+        assert_eq!(p.highlighted_ground_items(), ["Zz shiny".to_string()]);
+        assert!(!p.hidden_ground_items().iter().any(|n| n == "Zz shiny"));
+    }
+
     /// A highlighted name hidden is named with where it went.
     #[test]
     fn a_name_moved_to_hidden_says_so() {

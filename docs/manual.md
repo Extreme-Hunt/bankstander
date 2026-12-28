@@ -115,8 +115,8 @@ How the app works, in detail. What it is and how to install it is in the
   "Gold ring" from Hidden to Highlighted"), and the change sheet names it with where it
   went ("Ground items: 1 change (Gold ring to Highlighted)"). A name moved and moved back
   is at the end of its list (the file keeps its order), which the sheet calls "order
-  changed". If the game put a name in one list while you added it to the other, **Keep
-  my changes** says so and keeps yours. Switching tabs clears the search.
+  changed". If the game put a name in one list while you added it to the other, Save
+  asks first, naming it, as for a tag both sides changed; **Keep my changes** keeps yours. Switching tabs clears the search.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
