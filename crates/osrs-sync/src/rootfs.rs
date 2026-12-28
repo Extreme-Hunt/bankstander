@@ -3167,7 +3167,7 @@ mod tests {
         for (at, _) in s.match_indices("${") {
             let body = &s[at..at + s[at..].find('}').unwrap()];
             if let Some(p) = body.find(['#', '%']) {
-                let pat = body[p..].as_bytes();
+                let pat = &body.as_bytes()[p..];
                 for (k, &c) in pat.iter().enumerate() {
                     assert!(c != b'|' || pat[k - 1] == b'\\', "bare | in the pattern of {body}}}");
                 }
