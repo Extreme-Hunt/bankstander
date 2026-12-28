@@ -144,3 +144,10 @@ Patterns learned on this project, to avoid repeating its mistakes.
   its DLLs win over MSYS2's: GCC's preprocessor (`cc1`, also run by `windres`) then fails
   without a message. A build step that runs a GCC tool puts that tool's folder first, and
   is tried through a real commit, not only through `check.sh`.
+
+- **Android's sh is mksh, not dash.** mksh reads a bare `|` in a `${v##pattern}` as "or",
+  so `${e##*|}` emptied every phone read's size while sh and dash passed the tests. Escape
+  `|` in such patterns, and try a new root script once in the phone's own `sh` (over adb)
+  before blaming the game for what it prints.
+- **Push only on a green build.** Chain the push to the build with `&&`, never after `;`:
+  a push after a failed strict run put a clippy failure on main.
