@@ -1,4 +1,4 @@
-# NPC Highlights: implementation plan (2026-12-28)
+# Highlights: implementation plan (2026-12-28)
 
 Spec: [`superpowers/specs/2026-12-27-highlights-design.md`](../superpowers/specs/2026-12-27-highlights-design.md),
 approved by the user 2026-12-28. Mockups: the canvas "Bankstander highlights mockups".
@@ -9,7 +9,7 @@ or OS input; no migration code; game files written only while the game is closed
 
 1. Highlighted ground items (this file, detailed below).
 2. A file kind can be many files (no visible change).
-3. The NPC Highlights kind travels (backup, copy, push/pull, restore, sync record, phone mkdir).
+3. The Highlights kind travels (backup, copy, push/pull, restore, sync record, phone mkdir).
 4. Viewing (the screen, map labels, the map).
 5. Editing (remove, Tag all…, Mark a tile, Move; device checks before release).
 

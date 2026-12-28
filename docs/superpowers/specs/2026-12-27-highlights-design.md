@@ -64,7 +64,7 @@ change sheet and the unsaved-changes guard.
    backups and their sets, restore, the sync record, Copy settings, Push/Pull/status, jobs,
    drafts, the editor session, versions, change detection) works on sets.
 3. **Highlights travel** like the other kinds: backed up before every write, pushed and
-   pulled, offered by Copy settings (a tick "NPC Highlights"), restored from Backups, compared in
+   pulled, offered by Copy settings (a tick "Highlights"), restored from Backups, compared in
    the status and the conflict checks.
 4. **Highlights are shown**: per account, tagged NPCs (by name, with their menu options), tile
    markers (a list by place, named by the game's own world-map labels; one marker on a map,
@@ -161,10 +161,11 @@ The user chose **B**.
   plain grid with the markers. The request names only the region and floor, and goes in
   the manual's "What the app sends over the network".
 
-- The screen and its Copy tick are called **NPC Highlights** (the user, 2026-12-28): a
-  sixth screen beside Ground items, with two underline tabs (as Swaps has), "Tagged NPCs" and
+- The screen and its Copy tick are called **Highlights** (the user, 2026-12-28): a sixth
+  screen beside Ground items, with two underline tabs (as Swaps has), "NPC highlights" and
   "Tile markers". Highlighted ground items stay on Ground items (a second list there, beside
-  Hidden), and the screen says so in one muted line.
+  Hidden); under the NPC highlights list one muted line says "Highlighted ground items are
+  on Ground items." (the user dropped a line about the game's colour settings as redundant).
 
 ## The screens (from the UI review, 2026-12-28; all applied by the user's choice)
 

@@ -1,6 +1,6 @@
 # Todo
 
-Active plan: [NPC Highlights (2026-12-28)](plans/2026-12-28-npc-highlights.md), under Open below
+Active plan: [Highlights (2026-12-28)](plans/2026-12-28-npc-highlights.md), under Open below
 (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)). The last
 finished one: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
 The findings are in [`reviews/2026-12-17-full-review-3.md`](reviews/2026-12-17-full-review-3.md);
@@ -53,10 +53,10 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
-- [ ] NPC Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
+- [ ] Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
   - [ ] Phase 1: highlighted ground items on Ground items (done on branch `highlights`; review and merge to come)
   - [ ] Phase 2: a file kind can be many files
-  - [ ] Phase 3: the NPC Highlights kind travels
+  - [ ] Phase 3: the Highlights kind travels
   - [ ] Phase 4: viewing (screen, map labels, map)
   - [ ] Phase 5: editing; device checks
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
