@@ -57,6 +57,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   - [x] Phase 1: highlighted ground items on Ground items (reviewed twice; device checklist step 17 before the next release)
   - [x] Phase 2: a file kind can be many files (no visible change; task and whole-phase reviews; Phase 3 notes in the plan)
   - [ ] Phase 3: the Highlights kind travels
+    - Known limit: on a landscape phone the Backups list is shorter than one row; the last row's Restore needs a small scroll (header too tall).
   - [ ] Phase 4: viewing (screen, map labels, map)
   - [ ] Phase 5: editing; device checks
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:

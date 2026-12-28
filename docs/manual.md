@@ -209,7 +209,8 @@ Whatever is refused because the game runs says so one way, in its toast and in R
 deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 
 - **Copy settings to accounts…**: copies the files you tick (**Swaps**,
-  **Shift-click swaps**, and **Bank tags, ground items and client settings**; all three at
+  **Shift-click swaps**, **Bank tags, ground items and client settings**, and
+  **Highlights** (see [Highlights](#highlights)); all four at
   first) over those of the accounts you tick (none at first; until one is, Next is off and
   "Tick at least one account." says so). Its confirm folds the files under "Files", by
   account: each account's name, then what it gets ("Swaps (entryswaps.dat)"). It refreshes the source's snapshot from its
@@ -220,7 +221,7 @@ deleted"), on the phone with **Force close game…**, and **Retry** for a save.
   (the changes stay open, unsaved); if a ticked account is open with unsaved changes, it asks "Save
   first" or "Discard" before copying over them.
 - **Back up now**: backs up the account's game files as they are, straight from the game,
-  as one set; a toast says "Backed up (N files)". When the newest set already holds the
+  as one set, the Highlights folder with them; a toast says "Backed up (N files)". When the newest set already holds the
   same files with the same bytes it makes none and says "Already backed up (same as
   17 Dec 21:40)", so tapping it while nothing changed never pushes older backups out under Keep
   backups; when Keep backups deletes older ones, the toast adds "; N older backups
@@ -232,22 +233,27 @@ deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 - **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
   Save, Copy settings or Restore writes to the game, every game file the account has
   (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`; one it lacks is left out) is
-  backed up together, unless the newest set already holds exactly those files with the
+  backed up together with the files of its `Highlights/` folder (recorded as none when it
+  has none), unless the newest set already holds exactly those files with the
   same bytes. Older sets may hold fewer files; they show just those, with their sizes.
   Each row says when the set was made and, on its first line, what made it ("17 Dec 12:58
   · Before Save", "· Back up now", "· Before Copy from Test Alt · Work" ("from this
   account" for the account's own copies, backed up when a copy from it starts), "·
   Before restore of 17 Dec 12:58"; a set of an earlier build says only its time); then
-  its files, each that holds exactly what the game has now marked "· same as now" (the
+  its files, a line for each game file and one for the whole Highlights folder
+  ("Highlights (3 files)", "Highlights (none)"), each that holds exactly what the game has
+  now marked "· same as now" (the
   newest 20 sets are compared, and a backup file is read only when its size is the game
   file's, so opening the list stays a few reads on the phone). The list closes with
-  **Close**. A row's **Restore…** shows its files, all ticked: **Restore** puts back only the ticked ones (the current game
+  **Close**. A row's **Restore…** shows the same lines as ticks, all ticked except
+  "Highlights (none)": **Restore** puts back only the ticked ones (the current game
   files are snapshotted first, so a restore can itself be restored), and refuses while the
   game runs. Each set is one folder in `osrs_backups/<place>-<id>/`, named for the second
   it was made in UTC, `YYYY-MM-DD_HH-MM-SSZ` (e.g. `2026-10-25_01-30-00Z/`; a second set in
   the same second gets `_2`, then `_3`), so the hour that comes twice when clocks go back
   keeps them in order. Its files keep the game's own names (`preferences2.dat`,
-  `entryswaps.dat`, `entryswapsalt.dat`). A set is written into a hidden folder
+  `entryswaps.dat`, `entryswapsalt.dat`, and the Highlights files in a `Highlights/`
+  folder). A set is written into a hidden folder
   (`.<name>.osrs-tmp`), marked complete (an empty `.complete` in it, which is no backup
   file) and renamed in one step, so it is there whole or not at all; one left by a crash
   is never listed; a later backup of that account finishes it (renames it to its set's
@@ -271,11 +277,42 @@ deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
   backups, after listing exactly those folders and a tick. In the backups folder only the
   app's own folders go (each set's, and a set's leftover hidden folder); from a set's
-  folder only its game files, `.complete` and `.origin-…` go, so a file you put there (an old
+  folder only its game files (those in its `Highlights/` too), `.complete` and `.origin-…` go, so a file you put there (an old
   single-file backup not renamed yet) stays, with its folder; anything else in it (a
   folder of old single-file backups, say) is kept, and the folder itself goes only
   when nothing else is left. Its line says both ("30 backups, … . 2 other files and
   folders are kept."), and so do the Results.
+
+### Highlights
+
+The game keeps your NPC highlights and tile markers in the `Highlights/` folder of each
+account's folder (the Ground items screen's highlighted items are something else: they are
+in `preferences2.dat`). The app doesn't edit these, but **Copy settings to accounts…**,
+the app's copy in `current/<place>-<id>/`, backups and **Restore…** carry them.
+
+- **Which files.** Those in `Highlights/` ending `.json`, `.hl`, `.thl`, `.lhl` or `.ohl`.
+  Any other file there is left alone: never copied, never removed.
+- **Copies mirror the folder.** A Copy makes each ticked account's Highlights the same as
+  the source's: files the source lacks are removed from the target, after the target's
+  backup. The app's copy in `current/` follows the game the same way. The confirm says
+  "Highlights: <from>'s replace each target's; a target keeps its own if <from> has none."
+- **A source with none is skipped.** When the source has no Highlights files (or its copy
+  was made by an earlier version and has no such folder), the targets keep their own.
+  Copying never empties a folder.
+- **All or nothing.** If a file in the game's folder can't be read or looks damaged, the
+  app's copy of the folder stays as it was and Results says why.
+- **Restore is exact.** Restoring "Highlights (3 files)" leaves the game with exactly
+  those files, removing any made since (the current ones are backed up first). While it is
+  ticked the dialog says "Highlights not in this backup are removed from the game."
+  "Highlights (none)" means the account had none then: restoring it removes them all, so
+  it starts unticked.
+- **Older backups.** A backup made by a version without Highlights has no Highlights line,
+  and restoring it leaves the game's highlights alone.
+- **The game rewrites them.** On closing, the game may write `groups_hl.json` and the
+  `*_thl.json` files again in another order. The app doesn't count that as a change.
+- **Same version on both devices.** When the phone and the PC share a backups folder, run
+  the same Bankstander version on both: an earlier one restores only the three game files
+  and can't remove a backup set's `Highlights/` folder.
 
 ### Copy your phone's settings to the PC
 
@@ -376,7 +413,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   a backup being a set (the files one Save, Copy settings, Restore or Back up now backed
   up together, of whatever kinds): a set is kept or deleted whole, never split. The newest
   backup of each file (preferences2, entryswaps, entryswapsalt) is always kept too, so a
-  run of saves of one file never deletes the last backup of another. Choosing a
+  run of saves of one file never deletes the last backup of another (the same holds for
+  the newest backup with Highlights files). Choosing a
   smaller number lists what it would delete (per account how many backups, from which
   date) and deletes only that after "Delete old backups". After that, Save, Copy
   settings, Restore and Back up now delete the oldest sets beyond that number of the
@@ -466,6 +504,8 @@ distrobox and podman containers share the host's processes, so the check works t
 
 The sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
 and a hidden snapshot `current/<place>-<id>/` (see [`sync-folder.md`](../sync-folder.md)).
+Both hold an account's Highlights in a `Highlights/` folder, and the snapshot records their
+hashes in `synced-highlights.txt`.
 
 **Every setting is in one file, `settings.txt` in the backups folder** (the sync folder:
 `/storage/emulated/0/Documents/bankstander/` on the phone, the folder you chose on the

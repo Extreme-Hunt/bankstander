@@ -214,9 +214,36 @@ it doesn't, write what you saw under the item.
     - [ ] (b) Highlighted on a never-hidden account, both kept after a restart: ________
     - [ ] (c) `*seed*` highlights a seed: ________
 
+18. **Highlights on the phone.** You need an account with NPC highlights or tile markers
+    and one without a `Highlights/` folder. Close the game while the app writes.
+    - (a) *A missing folder is made.* Copy settings from the first to the second, then
+      `adb shell su -c 'ls -lnZ "<users folder>/<id>"'` (the folders are under
+      sync-folder.md > Paths) and the same on its `Highlights/`.
+      *Expected:* `Highlights/` has the uid, gid, mode and SELinux context of the account's
+      folder; the game shows the tags and markers.
+    - (b) *The game can write there.* On that account, tag an NPC and close the game.
+      *Expected:* the file in `Highlights/` is updated.
+    - (c) *Exact Restore.* Mark a tile in a region that had none, close the game, then
+      restore an earlier backup's "Highlights (N files)".
+      *Expected:* that region's file is removed and the game no longer shows the marker.
+    - (d) *Phone to PC.* Copy settings on the phone (which refreshes the source's copy in
+      `current/`), sync the folder, then copy from that copy to a PC account on the desktop.
+      *Expected:* the PC client shows the same tags and markers.
+    - (e) *An older version on the other device.* With Keep backups on "Custom", let an
+      earlier version delete backups that hold Highlights.
+      *Expected:* one failure line per set it can't remove; no Highlights file is lost.
+    - (f) *Refresh time.* With four accounts that have Highlights, refresh Accounts.
+      *Expected:* no noticeably longer than without them (write down the time).
+    - [ ] (a) Owner, mode and context match; the game shows them: ________
+    - [ ] (b) The game updates the file: ________
+    - [ ] (c) Exact Restore, marker gone: ________
+    - [ ] (d) Shown on the PC: ________
+    - [ ] (e) Failure lines only, nothing lost: ________
+    - [ ] (f) Refresh time: ________
+
 ## Desktop (Windows)
 
-18. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
+19. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
     and `Display::ui_scale` in `app.rs`). With Interface size never picked (no
     `pc.ui_scale=` line in the backups folder's `settings.txt`):
     - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
@@ -229,19 +256,19 @@ it doesn't, write what you saw under the item.
     - [ ] Move the window to a second monitor (another scale if you have one): it redraws
       cleanly; the size doesn't change.
 
-19. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
+20. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
     start"). No test compares them: colours, fonts and icons are checked here only.
     *Expected:* nothing clipped, text in the chosen font, icons in place, colours as in
     the app.
     - [ ] Looked at; anything odd: ________
 
-20. **Game folder on Windows** (Settings › Game folder). *Expected:* "Auto:" names
+21. **Game folder on Windows** (Settings › Game folder). *Expected:* "Auto:" names
     `%LOCALAPPDATA%\Jagex\Old School Runescape`; the PC accounts are listed.
     - [ ] Auto names the client's folder; PC accounts listed
     - [ ] Choose game folder… on an empty folder: refused, says why; nothing changes
     - [ ] Choose game folder… on `users\<id>`: the client's folder is used; Use Auto goes back
 
-21. **The update banner and Download on Windows.** Close the app, then in PowerShell
+22. **The update banner and Download on Windows.** Close the app, then in PowerShell
     `New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\bankstander\update"; Set-Content "$env:LOCALAPPDATA\bankstander\update\state.txt" "checked=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())`nlatest=99.0.0"`,
     and start it. Click Download, then ✕.
     *Expected:* "Bankstander 99.0.0 is out." is the last row of the top bar on every
@@ -249,30 +276,41 @@ it doesn't, write what you saw under the item.
     window; ✕ hides the banner for good. Afterwards delete `state.txt`.
     - [ ] Banner on every screen; Download opens the page; ✕ hides it
 
+23. **Highlights on the PC client.** Close the game, then copy settings from your main
+    account to one without a `Highlights/` folder.
+    *Expected:* the game shows the main account's tags and markers there (it reads files it
+    didn't write); after closing the game the app reports no change, and a second Copy says
+    "Unchanged". Restore an older backup that lacks one region's file: that region's marker
+    is gone. With the client running, Copy and Restore are refused.
+    - [ ] Tags and markers shown after the Copy: ________
+    - [ ] No change after closing; second Copy "Unchanged": ________
+    - [ ] Older backup restored, marker gone: ________
+    - [ ] Copy and Restore refused while the client runs: ________
+
 ## Desktop (Linux, macOS)
 
 Not yet run on either (the builds are checked on Windows only). On each:
 
-22. **Build and start.** `cargo run -p bankstander` (building.md › Desktop › Linux / macOS).
+24. **Build and start.** `cargo run -p bankstander` (building.md › Desktop › Linux / macOS).
     *Expected:* the window opens and draws; Choose… opens the desktop's folder picker.
     - [ ] Linux (X11 or Wayland: ________)
     - [ ] macOS
 
-23. **Game folder found.** With the official client installed and logged in once
+25. **Game folder found.** With the official client installed and logged in once
     (Linux: Steam/Proton, Wine, Lutris or Bolt: ________). *Expected:* Settings › Game
     folder "Auto:" names it and the PC accounts are listed; if not, Choose game folder…
     on it works. Write down the real path for manual.md › Where the app finds the game.
     - [ ] Linux: found by Auto / chosen (path: ________)
     - [ ] macOS: found by Auto / chosen (path: ________)
 
-24. **Writes refused while the client runs.** Start the client, then Back up now and
+26. **Writes refused while the client runs.** Start the client, then Back up now and
     Save on a PC account. *Expected:* "Refused: The game is running; close it first".
     Write down the process name (`ps -eo comm,args | grep -i osclient` on Linux,
     `ps -axo comm,args` on macOS) if it is not refused.
     - [ ] Linux refused (process name: ________)
     - [ ] macOS refused (process name: ________)
 
-25. **Download.** Close the app, write `state.txt` in its folder's `update/`
+27. **Download.** Close the app, write `state.txt` in its folder's `update/`
     (`~/.local/share/bankstander/update/` on Linux, `~/Library/Application
     Support/bankstander/update/` on macOS):
     `printf 'checked=%s\nlatest=99.0.0\n' "$(date +%s)" > <that folder>/state.txt`, start
