@@ -366,3 +366,47 @@ skipping a source with none); `docs/device-checklist.md` (the checks below); the
   removes a file and the game drops the marker; pull on the phone then push from the desktop;
   with an older version on the other device, prune Backups (one failure line, no lost files);
   time a status refresh with four accounts that have Highlights.
+
+## Phase 4: viewing
+
+Design from the architect's read of the code at d5469bc; calls are mine (the builder's).
+
+### Decisions
+- **Read path:** `Workspace.highlights: Arc<HighlightsRead>` filled by `read_set(fs, &Kind::Highlights.shape(), dir)` in `Workspace::load`; `Session` and drafts untouched (the draft format bump stays in Phase 5). Re-read on the coming-back disk check, the save check, and always in `OpenAtStart::after` (even with session edits); `wrote_line_to` counts files under `<dir>/Highlights/`.
+- **Place names:** the game cache's world-map labels, stored in `MenuIndex` as `#[serde(default)] labels: Option<Vec<MapLabel>>` (no FORMAT bump: an older app ignores it, an older index reads as "labels not built"). Fallback name: "Around 3232, 3232" (the region's centre in world tiles), never a region number. Source decided by the Task 4.0 spike.
+- **Map pictures:** `osrs_items::fetch_map_tile` (same agent and User-Agent as icons, 1 MiB cap, 404 = no picture), cached at `<cache>/map-tiles/2/<floor>_<rx>_<ry>.png` with a `.none` mark rechecked after a week; pruned to 40 MB by mtime once a run. Never bundled or committed.
+- **Rendering:** one texture per region and floor, 4–48 points per tile, opening at 18; linear filtering; grid lines from 16 pt/tile; decoding on 2 workers; only 256×256 accepted (from the header); at most 24 textures (LRU); a tile no frame wanted for 2 frames dropped unloaded; markers drawn only for regions in view.
+- **Desktop:** at ≥840 pt (not Compact) the Tile markers list (360–420 pt) and the map side by side, as Bank and its inspector; picking a row centres the map. Narrower: the map is its own page with `widgets::back_button`.
+- **Phase 4 wording:** empty states can't mention Phase 5's buttons ("No tiles marked yet."); viewing one marker opens on its floor; "N here" without labels counts the position group.
+
+### Task 4.0: spike (time-boxed, nothing merged)
+Find where world-map labels live and what they cost. Belief to check: label texts are world-map elements (config group 35), objects carry a map-element id at object opcode 82 (`objdef.rs` skips it), positions are decorations in index 18 (unencrypted). Measure the newest cache's index 18 (groups, bytes, naming). Go if ≤ about 60 requests and 8 MB; else Phase 4 ships with the fallback names and Task 4.6 moves out.
+
+### Task 4.1: the parsed model
+`crates/osrs-formats/src/highlights.rs`: `TagAll { key, line, name, options }`, `TileMarker { key, line, plane, x, y }`, `KeptWhy { Unknown, Unparsable(String), TooLarge, OtherLines(usize) }`, `Kept { file, why }`, `Highlights { tags, markers, kept }` with `Highlights::from_files(files)`; `region_of(file)`, `floor_name(plane)` ("Ground", "Floor 1"), `options_line(options)` ("Talk-to · Bank · Collect" / "no menu options"). Tests: `groups_line_keeps_empty_slots`, `two_bankers_are_two_entries`, `other_keys_and_kinds_kept_not_shown`, `tile_world_position` (`50_50_thl.json` `1,3,5` → 3203, 3205, plane 1), `bad_tile_line_counted`, `unparsable_known_file_kept_with_reason`, `unknown_file_listed`, `region_of_rejects_bak_and_garbage`, `oversized_file_too_large` (>1 MiB kept unparsed).
+
+### Task 4.2: the read path
+`session.rs`, `controller/{save,jobs,poll}.rs`: `HighlightsRead { Read(Highlights), Unreadable(String) }` (a missing folder is `Read(empty)`), `read_highlights(fs, l, source)`, `Workspace::new(session, layout, copy_at)` (test sites move to it), `Reread` carries highlights. Tests: `workspace_reads_highlights_beside_files`, `missing_folder_reads_empty`, `unlistable_folder_is_unreadable_never_empty`, `return_check_refreshes_highlights`, `copy_into_edited_open_copy_refreshes_highlights_keeps_edits`, `wrote_line_to_sees_highlights_in_copy`, `drafts_unchanged_by_highlights`.
+
+### Task 4.3: the screen and its lists
+`app.rs`, `ui/highlights.rs`, `highlights_state.rs`: `Screen::Highlights` after Ground items in `ALL` and `NAV` (Ctrl+5; Settings Ctrl+,), in `edits()` (no-account placeholder); no read-only strip; Back and Ctrl+F wired. `HighlightsView`, `Place { name, markers }`, `group_markers(markers, labels)` cached per (highlights, labels present on entry) so labels arriving mid-visit never regroup. Underline tabs "NPC highlights · N" / "Tile markers · N"; rows virtualised (`show_rows`), a `removable` flag false in Phase 4; the bottom panel reserved for Phase 5; the muted line "Highlighted ground items are on Ground items." Kittests: `ctrl5_and_six_cell_nav_open_highlights`, `npc_rows_show_options_line`, `ground_items_line_under_npc_list`, `markers_grouped_by_place_with_counts`, `no_labels_groups_by_position_and_says_build`, `labels_arriving_mid_visit_dont_regroup`, `empty_states_both_tabs`, `search_no_match_keeps_text`, `unreadable_highlights_says_why`, `kept_files_listed_muted`, `no_account_placeholder`, `nav_fits_327_360_412pt`, `desktop_top_bar_six_tabs_one_row`, `five_thousand_markers_within_frame_budget`, the wording sweep.
+
+### Task 4.4: fetching and caching map pictures
+`osrs-items/src/lib.rs` (`map_tile_url`, `fetch_map_tile`), `bankstander/src/map_tiles.rs` (`TileKey`, `Fetch`, `TileState { Ready, Loading, NoPicture, Offline }`, `MapTiles::new/get/busy`), `docs/manual.md` (network section: `raw.githubusercontent.com` `GET /mejrs/layers_osrs/master/mapsquares/-1/2/<floor>_<rx>_<ry>.png`, same User-Agent, no-picture rechecked after a week). Tests use a fake `Fetch`, never the network: `url_names_only_floor_and_region`, `cached_png_loads_without_fetch`, `fetched_png_cached_bad_png_not`, `not_found_marks_none_rechecked_after_week`, `offline_is_offline_not_nopicture`, `texture_cap_evicts_least_recent`, `unwanted_tile_dropped_unloaded`, `non_256_image_refused_from_header`, `prune_keeps_newest_under_cap`, `decoder_panic_fails_one_tile`.
+
+### Task 4.5: the map widget, the map page, side by side
+`ui/map.rs`, `ui/highlights.rs`, `ui/layout.rs`: `MapView { centre, plane, ppt }`, `Tile`, `MapMarks`, `MapOut { hovered, tapped }` (tapped is Phase 5's hook), `map(..)`, `floors(ui, plane, counts)` (radios "Ground, 2 here"), `to_screen`/`to_world`, `Size::map_beside`. North up; wheel or pinch zooms about the pointer, drag pans, ± buttons 44 pt; markers on the floor filled cyan, other floors dashed, selected outlined gold; strips for offline ("Map pictures can't be fetched (offline): your markers on a grid."), no picture, and "Loading map…"; title = place, below "2934, 3282 · Ground". Tests: `world_screen_round_trip_north_up`, `tile_under_pointer`, `zoom_keeps_point_under_cursor`, `zoom_clamped`; kittests `tap_marker_opens_map_on_it`, `back_and_escape_close_map_page`, `desktop_row_centres_map`, `wheel_zooms_drag_pans_hover_shows_position`, `offline_strip_over_grid`, `no_picture_strip`, `loading_while_pending`, `floor_switch_counts`; review PNGs.
+
+### Task 4.6: labels (only if 4.0 says go)
+`osrs-menus` (`objdef.rs` opcode 82, new `areadef.rs`, `geography.rs`), `bankstander/src/{menus,highlights_state}.rs`: `MapLabel { name, x, y, plane }`, `MenuIndex::labels()`, `LabelIndex::new/nearest` (≤48 tiles, region buckets). Tests with synthesised definitions: `area_names_decoded`, `objdef_opcode_82_map_element`, `geography_decorations_place_labels`, `index_without_labels_loads_none`, `unknown_field_ignored_by_parse`, `nearest_within_radius_else_none`, `nearest_tie_breaks_by_name`. If the build downloads more, update the first-start offer's size and the Settings status line.
+
+### Review focus
+1. Never stale or "none" by mistake: an unlistable folder shows "can't be read"; a Copy or pull into an open edited copy refreshes the view.
+2. Phone at 360 dp and 110% (327 pt): six nav cells; the desktop top bar one row with six tabs.
+3. Offline vs no picture vs loading never confused; nothing blocks a frame.
+4. 5,000 markers across 300 files within frame and texture caps; unparsable or oversized files kept and listed.
+5. Labels missing or an older index: markers by position, never regrouped mid-visit, no region numbers anywhere.
+
+### Device checks before release
+- PC: mark tiles in the game, close it, back in the app the list updates; side by side, wheel zoom, drag, Escape; offline strip; Ctrl+5; `<cache>/map-tiles` under 40 MB after a long browse.
+- Phone: six-cell nav at 360 dp and 110%; pinch and pan; the Highlights read is one root command (time 200 region files); memory steady after panning 30 regions; airplane mode strip; an unreadable `Highlights/` shows the error.
