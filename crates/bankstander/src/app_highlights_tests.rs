@@ -6,7 +6,7 @@ use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
-use crate::ui::map::{regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
+use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
 use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
@@ -759,7 +759,7 @@ fn only_shown_floor_and_visible_regions_fetched() {
     assert!(ASKED.lock().unwrap().is_empty(), "nothing before a map shows");
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, LOADING_STRIP, false);
-    let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h)).into_iter().collect();
+    let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[])).into_iter().collect();
     let asked: std::collections::BTreeSet<(u8, u8, u8)> = ASKED.lock().unwrap().iter().map(|k| (k.floor, k.rx, k.ry)).collect();
     let expected: std::collections::BTreeSet<(u8, u8, u8)> = in_view.iter().map(|&(x, y)| (0, x, y)).collect();
     assert_eq!(asked, expected, "the ground floor's regions in view, each once");
@@ -790,6 +790,26 @@ fn new_read_closes_map_page() {
     set_read(&mut h, read_of(&[]));
     h.run_steps(2);
     assert!(!map_shown(&h) && shows(&h, NO_MARKERS));
+}
+
+/// A marker outside the map squares' box (x 7000, y 7000) opens with the map centred on
+/// it; panning far past it stays half a region past the marker.
+#[test]
+fn far_marker_centres_and_pan_stays_clamped() {
+    let read = read_of(&files(&[], &[("50_50_thl.json", &["0,3,5"]), ("109_109_thl.json", &["0,24,24"])]));
+    let mut h = on_map("hl-map-far", PHONE, read, crate::map_tiles::no_network);
+    press_label(&mut h, "7000, 7000");
+    h.run_steps(2);
+    assert_eq!(view(&h).centre, egui::pos2(7000.5, 7000.5), "centred exactly on it");
+    let r = map_rect(&h);
+    assert!(marker_rects(&h).iter().any(|m| m.contains(r.center())), "drawn in the middle");
+    for _ in 0..6 {
+        press_button(&mut h, "Zoom out");
+    }
+    for _ in 0..4 {
+        super::bank_tests::drag(&mut h, r.center() + vec2(150.0, 0.0), r.center() - vec2(150.0, 0.0));
+    }
+    assert_eq!(view(&h).centre.x, 7001.0 + 32.0, "east: stops half a region past the marker");
 }
 
 // ---- Screenshots -----------------------------------------------------------------

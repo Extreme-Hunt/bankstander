@@ -24,8 +24,8 @@ const REGION: f32 = 64.0;
 /// The surface lies within about x 1100 to 4000 and y 2400 to 4200 (regions 17 to 62 and
 /// 37 to 65); the underground and instanced areas are stacked north of it, up to about
 /// y 12 600 (region 196). The box (from the review of Task 4.5) leaves a region or more to
-/// spare each side and room for the southern islands; a marker outside it is centred as
-/// near as the box allows.
+/// spare each side and room for the southern islands. The account's markers widen it (see
+/// [`centre_bounds`]), so a marker outside it (an instance, say) is still centred exactly.
 const RX: std::ops::RangeInclusive<u8> = 15..=70;
 const RY: std::ops::RangeInclusive<u8> = 19..=196;
 /// The closest zoom, in points per tile.
@@ -90,7 +90,6 @@ impl MapView {
     pub fn centre_on(&mut self, marker: &TileMarker) {
         self.centre = pos2(marker.x as f32 + 0.5, marker.y as f32 + 0.5);
         self.plane = marker.plane.min(FLOORS as u8 - 1);
-        keep_in_world(self);
     }
 }
 
@@ -172,26 +171,37 @@ pub fn least_ppt(size: Vec2) -> f32 {
 
 /// Zooms `view` (drawn in `rect`) by `factor` about `about`: the world position there
 /// stays there. The zoom is kept between [`least_ppt`] and [`MAX_PPT`].
-pub fn zoom(view: &mut MapView, rect: Rect, about: Pos2, factor: f32) {
+/// The centre is kept in `bounds` (see [`centre_bounds`]).
+pub fn zoom(view: &mut MapView, rect: Rect, about: Pos2, factor: f32, bounds: Rect) {
     let w = to_world(view, rect, about);
     view.ppt = (view.ppt * factor).clamp(least_ppt(rect.size()), MAX_PPT);
     let c = rect.center();
     view.centre = pos2(w.x - (about.x - c.x) / view.ppt, w.y + (about.y - c.y) / view.ppt);
-    keep_in_world(view);
+    view.centre = bounds.clamp(view.centre);
 }
 
 /// Moves the map's content by `delta` points (a drag).
-pub fn pan(view: &mut MapView, delta: Vec2) {
+/// The centre is kept in `bounds` (see [`centre_bounds`]).
+pub fn pan(view: &mut MapView, delta: Vec2, bounds: Rect) {
     view.centre.x -= delta.x / view.ppt;
     view.centre.y += delta.y / view.ppt;
-    keep_in_world(view);
+    view.centre = bounds.clamp(view.centre);
 }
 
-/// Keeps the map's centre over the regions it shows ([`RX`], [`RY`]).
-fn keep_in_world(view: &mut MapView) {
+/// Where the map's centre may go, in world tiles: the box of [`RX`] × [`RY`] and the box
+/// of `markers` (every floor), each grown by half a region, and the box around both. So
+/// every marker can be centred, and panning stops half a region past the map squares and
+/// the markers.
+pub fn centre_bounds(markers: &[TileMarker]) -> Rect {
+    let half = REGION / 2.0;
     let edge = |r: &std::ops::RangeInclusive<u8>| (f32::from(*r.start()) * REGION, (f32::from(*r.end()) + 1.0) * REGION);
     let ((x0, x1), (y0, y1)) = (edge(&RX), edge(&RY));
-    view.centre = pos2(view.centre.x.clamp(x0, x1), view.centre.y.clamp(y0, y1));
+    let mut b = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)).expand(half);
+    for m in markers {
+        let tile = Rect::from_min_size(pos2(m.x as f32, m.y as f32), vec2(1.0, 1.0));
+        b = b.union(tile.expand(half));
+    }
+    b
 }
 
 /// The world rect in view: west, south, east, north edges.
@@ -199,17 +209,18 @@ fn world_in_view(view: &MapView, rect: Rect) -> Rect {
     Rect::from_two_pos(to_world(view, rect, rect.left_bottom()), to_world(view, rect, rect.right_top()))
 }
 
-/// The regions in view, west to east, south to north.
-pub(crate) fn regions_in_view(view: &MapView, rect: Rect) -> Vec<(u8, u8)> {
+/// The regions in view, west to east, south to north: only those within `bounds` (see
+/// [`centre_bounds`]), never the sea past them.
+pub(crate) fn regions_in_view(view: &MapView, rect: Rect, bounds: Rect) -> Vec<(u8, u8)> {
     let w = world_in_view(view, rect);
-    let span = |a: f32, b: f32, shown: &std::ops::RangeInclusive<u8>| {
-        let first = ((a / REGION).floor() as i32).max(i32::from(*shown.start()));
-        let last = ((b / REGION).ceil() as i32 - 1).min(i32::from(*shown.end()));
+    let span = |a: f32, b: f32, lo: f32, hi: f32| {
+        let first = ((a.max(lo) / REGION).floor() as i32).max(0);
+        let last = ((b.min(hi) / REGION).ceil() as i32 - 1).min(255);
         first..=last
     };
     let mut out = Vec::new();
-    for ry in span(w.min.y, w.max.y, &RY) {
-        for rx in span(w.min.x, w.max.x, &RX) {
+    for ry in span(w.min.y, w.max.y, bounds.min.y, bounds.max.y) {
+        for rx in span(w.min.x, w.max.x, bounds.min.x, bounds.max.x) {
             out.push((rx as u8, ry as u8));
         }
     }
@@ -234,14 +245,15 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMar
     resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Map"));
     // A resize may leave room for more regions than the zoom allows.
     view.ppt = view.ppt.clamp(least_ppt(rect.size()), MAX_PPT);
+    let bounds = centre_bounds(marks.markers);
     let mut out = MapOut::default();
-    input(ui, view, rect, &resp, &mut out);
+    input(ui, view, rect, &resp, &mut out, bounds);
     widgets::focus_ring(ui, &resp, rect.shrink(2.0));
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, PLAIN);
     let mut waiting = Waiting::default();
-    for (rx, ry) in regions_in_view(view, rect) {
+    for (rx, ry) in regions_in_view(view, rect, bounds) {
         let at = tile_rect(view, rect, f32::from(rx) * REGION, f32::from(ry) * REGION, REGION);
         let state = tiles.get(ui.ctx(), TileKey { floor: view.plane, rx, ry });
         let picture = match state {
@@ -271,19 +283,19 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMar
         // come back when the network does.
         ui.ctx().request_repaint_after(RETRY_AFTER + std::time::Duration::from_millis(500));
     }
-    overlays(ui, view, rect, id, marks, &waiting, &mut out);
+    overlays(ui, view, rect, id, marks, &waiting, &mut out, bounds);
     out
 }
 
 /// The map's input: a pinch zooms and pans; otherwise a drag pans, the wheel (or a
 /// trackpad's pinch) zooms about the pointer; with the focus, + and - zoom, the arrows pan.
-fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out: &mut MapOut) {
+fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out: &mut MapOut, bounds: Rect) {
     let touch = ui.input(|i| i.multi_touch()).filter(|t| rect.contains(t.center_pos));
     if let Some(t) = touch {
-        pan(view, t.translation_delta);
-        zoom(view, rect, t.center_pos, t.zoom_delta);
+        pan(view, t.translation_delta, bounds);
+        zoom(view, rect, t.center_pos, t.zoom_delta, bounds);
     } else if resp.dragged() {
-        pan(view, resp.drag_delta());
+        pan(view, resp.drag_delta(), bounds);
     }
     if resp.drag_started() || resp.clicked() {
         resp.request_focus();
@@ -293,7 +305,7 @@ fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let factor = pinch * (scroll / 200.0).exp();
             if factor != 1.0 {
-                zoom(view, rect, p, factor);
+                zoom(view, rect, p, factor, bounds);
                 ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
             }
         }
@@ -312,15 +324,15 @@ fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out
         });
         let c = rect.center();
         if keys[0] {
-            zoom(view, rect, c, ZOOM_STEP);
+            zoom(view, rect, c, ZOOM_STEP, bounds);
         }
         if keys[1] {
-            zoom(view, rect, c, 1.0 / ZOOM_STEP);
+            zoom(view, rect, c, 1.0 / ZOOM_STEP, bounds);
         }
         let moves = [vec2(PAN_STEP, 0.0), vec2(-PAN_STEP, 0.0), vec2(0.0, PAN_STEP), vec2(0.0, -PAN_STEP)];
         for (pressed, d) in keys[2..].iter().zip(moves) {
             if *pressed {
-                pan(view, d);
+                pan(view, d, bounds);
             }
         }
     }
@@ -385,7 +397,8 @@ fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMa
 
 /// Over the map: the strips and the legend at the top, the hovered tile's position at
 /// the bottom left, the ± buttons at the bottom right.
-fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, waiting: &Waiting, out: &mut MapOut) {
+#[allow(clippy::too_many_arguments)]
+fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, waiting: &Waiting, out: &mut MapOut, bounds: Rect) {
     let inner = rect.shrink(theme::SPACE_S);
     // The ± buttons, over the map's own sense (registered after it, so they win).
     let size = vec2(ZOOM_BUTTON, ZOOM_BUTTON);
@@ -404,7 +417,7 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
         }
         widgets::focus_ring(ui, &b, r);
         if b.clicked() {
-            zoom(view, rect, rect.center(), factor);
+            zoom(view, rect, rect.center(), factor, bounds);
         }
     }
     // The pointer's tile is for a mouse: a finger hides what it would point at.
@@ -513,6 +526,11 @@ pub fn floors(ui: &mut Ui, plane: &mut u8, counts: [usize; FLOORS]) -> bool {
 mod tests {
     use super::*;
 
+    /// The centre's bounds with no markers: the map squares' box, half a region grown.
+    fn box_only() -> Rect {
+        centre_bounds(&[])
+    }
+
     fn rect() -> Rect {
         Rect::from_min_size(pos2(100.0, 50.0), vec2(360.0, 600.0))
     }
@@ -576,14 +594,14 @@ mod tests {
         let mut view = MapView { centre: pos2(3203.5, 3205.5), plane: 0, ppt: 18.0 };
         let at = r.center() + vec2(70.0, -130.0);
         let before = to_world(&view, r, at);
-        zoom(&mut view, r, at, 1.7);
+        zoom(&mut view, r, at, 1.7, box_only());
         assert!((view.ppt - 18.0 * 1.7).abs() < 1e-3);
         assert!(close(to_world(&view, r, at), before), "in");
-        zoom(&mut view, r, at, 0.4);
+        zoom(&mut view, r, at, 0.4, box_only());
         assert!(close(to_world(&view, r, at), before), "out");
         // A pan moves the content with the pointer.
         let s = to_screen(&view, r, before);
-        pan(&mut view, vec2(15.0, -8.0));
+        pan(&mut view, vec2(15.0, -8.0), box_only());
         assert!(close(to_screen(&view, r, before), s + vec2(15.0, -8.0)));
     }
 
@@ -591,9 +609,9 @@ mod tests {
     fn zoom_clamped() {
         let r = rect();
         let mut view = MapView::default();
-        zoom(&mut view, r, r.center(), 100.0);
+        zoom(&mut view, r, r.center(), 100.0, box_only());
         assert_eq!(view.ppt, MAX_PPT, "never closer than 48 pt a tile");
-        zoom(&mut view, r, r.center(), 0.001);
+        zoom(&mut view, r, r.center(), 0.001, box_only());
         assert_eq!(view.ppt, LEAST_PPT, "a phone's map may go out to 4 pt a tile");
         // A large map: no more than 20 regions in view anywhere, however far out.
         for size in [vec2(860.0, 700.0), vec2(1500.0, 1000.0), vec2(2560.0, 1400.0), vec2(5000.0, 3000.0)] {
@@ -601,12 +619,12 @@ mod tests {
             let least = least_ppt(size);
             assert!((LEAST_PPT..=MAX_PPT).contains(&least), "{size:?}: {least}");
             let mut v = MapView::default();
-            zoom(&mut v, big, big.center(), 0.001);
+            zoom(&mut v, big, big.center(), 0.001, box_only());
             assert!((v.ppt - least).abs() < 1e-3, "{size:?}: clamped to {least}, not {}", v.ppt);
             for dx in 0..8 {
                 for dy in 0..8 {
                     v.centre = pos2(3200.0 + dx as f32 * 7.3, 3200.0 + dy as f32 * 9.1);
-                    let n = regions_in_view(&v, big).len();
+                    let n = regions_in_view(&v, big, box_only()).len();
                     assert!(n <= MAX_REGIONS, "{size:?} at {:?}: {n} regions", v.centre);
                 }
             }
@@ -618,12 +636,31 @@ mod tests {
         // The map's edge: the centre stays over the regions shown, and none past them is
         // asked for (the sea beyond has no pictures).
         let mut edge = MapView { centre: pos2(1000.0, 1300.0), plane: 0, ppt: LEAST_PPT };
-        pan(&mut edge, vec2(50_000.0, 50_000.0));
-        assert_eq!(edge.centre, pos2(15.0 * 64.0, 197.0 * 64.0), "west and north");
-        let shown = regions_in_view(&edge, r);
-        assert!(!shown.is_empty() && shown.iter().all(|&(x, y)| x >= 15 && y <= 196), "{shown:?}");
-        pan(&mut edge, vec2(-50_000.0, -50_000.0));
-        assert_eq!(edge.centre, pos2(71.0 * 64.0, 19.0 * 64.0), "east and south");
-        assert!(regions_in_view(&edge, r).iter().all(|&(x, y)| x <= 70 && y >= 19));
+        pan(&mut edge, vec2(50_000.0, 50_000.0), box_only());
+        assert_eq!(edge.centre, pos2(15.0 * 64.0 - 32.0, 197.0 * 64.0 + 32.0), "west and north, half a region past");
+        let shown = regions_in_view(&edge, r, box_only());
+        assert!(!shown.is_empty() && shown.iter().all(|&(x, y)| x >= 14 && y <= 197), "{shown:?}");
+        pan(&mut edge, vec2(-50_000.0, -50_000.0), box_only());
+        assert_eq!(edge.centre, pos2(71.0 * 64.0 + 32.0, 19.0 * 64.0 - 32.0), "east and south");
+        assert!(regions_in_view(&edge, r, box_only()).iter().all(|&(x, y)| x <= 71 && y >= 18));
+    }
+
+    /// A marker outside the map squares' box (an instance, say) is centred exactly, and
+    /// the pan stops half a region past the box around both.
+    #[test]
+    fn out_of_box_marker_centres_and_clamps() {
+        let r = rect();
+        let far = TileMarker { key: "109_109_thl.json|0,24,24".into(), line: "0,24,24".into(), plane: 0, x: 7000, y: 7000 };
+        let bounds = centre_bounds(std::slice::from_ref(&far));
+        let mut view = MapView::default();
+        view.centre_on(&far);
+        assert_eq!(view.centre, pos2(7000.5, 7000.5), "centred on it");
+        zoom(&mut view, r, r.center(), 0.5, bounds);
+        assert!(close(view.centre, pos2(7000.5, 7000.5)), "and stays there when zoomed");
+        assert!(regions_in_view(&view, r, bounds).contains(&(109, 109)), "its region is drawn");
+        pan(&mut view, vec2(-1e6, -1e6), bounds);
+        assert_eq!(view.centre, pos2(7001.0 + 32.0, 19.0 * 64.0 - 32.0), "east: half a region past the marker; south: the box's");
+        pan(&mut view, vec2(1e6, 1e6), bounds);
+        assert_eq!(view.centre, pos2(15.0 * 64.0 - 32.0, 197.0 * 64.0 + 32.0));
     }
 }
