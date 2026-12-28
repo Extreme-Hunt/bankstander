@@ -154,6 +154,32 @@ fn save_highlights_cost() {
     assert_eq!(both.cmds, SAVE_BOTH_CMDS, "{both}");
 }
 
+/// Save of one edited Highlights file (a tag) on an account with 30 region files of tile
+/// markers besides: the disk check reads them in its one batch, and the snapshot backs
+/// each up (a write each, as any file of the set); nothing else grows with them.
+#[test]
+fn save_highlights_many_regions_cost() {
+    let (fs, l) = perf_fs();
+    let main = AccountId::fixture(Place::U0);
+    let dir = format!("{}/Highlights", main.base(&l).unwrap().to_string_lossy().replace('\\', "/"));
+    fs.inner.put(&format!("{dir}/groups_hl.json"), br#"{"6":["2|Zz Game||||||||||"]}"#);
+    for i in 0..30 {
+        fs.inner.put(&format!("{dir}/{}_50_thl.json", 20 + i), br#"{"6":["0,1,1","1,2,2"]}"#);
+    }
+    let mut h = phone_counted("perf-save-hl-regions", fs.clone(), l);
+    open_game(&mut h, "Test Main · Personal");
+    let got = cost(&mut h, &fs, |h| {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        show(h, Screen::Swaps);
+        press_button(h, "Save");
+    });
+    eprintln!("PERF save, 1 Highlights file of 31: {got}");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+    assert_eq!(got.jobs, SAVE_JOBS, "{got}");
+    assert_eq!(got.cmds, SAVE_HL_REGIONS_CMDS, "{got}");
+}
+
 /// Opening an account, and the quiet disk check on coming back: each reads its
 /// Highlights with its three files, and costs the same with Highlights files as with none
 /// (the folder listed, then its files read in the batch with the three).
@@ -412,6 +438,11 @@ const SAVE_CMDS: usize = 27;
 // that file's game write, copy write and `synced.txt` write besides.
 const SAVE_HL_CMDS: usize = 29;
 const SAVE_BOTH_CMDS: usize = 32;
+// The same save with 30 region files besides: the snapshot's 30 more writes, and one
+// more read batch: the read-back reads the other Highlights files again in one command
+// (the game check before the write emptied the job's memory; with one file there was
+// nothing else to read).
+const SAVE_HL_REGIONS_CMDS: usize = 60;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 70;
 // A Copy that writes the source's open, edited copy reads that copy's Highlights again

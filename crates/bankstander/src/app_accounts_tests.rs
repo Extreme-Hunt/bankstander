@@ -3364,6 +3364,7 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     let mut h = phone_on("acct-hl-unparsable", fs.clone(), l.clone());
     open_game(&mut h, "Test Main · Personal");
     tag_clerk(&mut h);
+    assert_eq!(open_session(&mut h).mark_tile(2934, 3282, 0), Ok(true));
     edit_open(&mut h);
     fs.put(&groups, b"{");
     let title = "The game changed groups_hl.json since you opened it";
@@ -3371,7 +3372,11 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     assert!(shown(&h, title), "asked");
     assert!(h.query_by_role_and_label(Role::Button, "Keep my changes").is_none(), "never written over");
     assert!(h.query_by_role_and_label(Role::Button, "Use the game's").is_some() && h.query_by_role_and_label(Role::Button, "Cancel").is_some());
-    assert!(h.query_by_label_contains("NPC highlights: 1").is_some(), "the unsaved changes named");
+    assert!(shown(&h, "Your unsaved changes in it:"));
+    assert!(shown(&h, "  NPC highlights: 1"), "the kept file's area named");
+    assert!(!shown(&h, "  Tile markers: 1"), "not the area of a file that can take the edits");
+    assert!(shown(&h, "The game's version can't take your changes, so yours is not saved over it."));
+    assert!(shown(&h, "Use the game's: your changes to this file are dropped."));
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
     assert_eq!(fs.get(&groups).unwrap(), b"{", "not written");
@@ -3384,6 +3389,7 @@ fn save_offers_only_use_game_for_unparsable_highlights() {
     assert_eq!(fs.get(&groups).unwrap(), b"{", "the game's stays");
     assert!(!backup_files(&fs, &l, &main).iter().any(|p| p.contains("Highlights") && fs.get(p).as_deref() == Some(serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes())), "the old base is never written or kept as current");
     assert_ne!(main_game(&fs, &l), game, "the other edit saved");
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "45_51_thl.json")), Some(vec!["0,54,18".to_string()]), "and the tile");
     assert!(session_clean(&h), "nothing left");
 }
 
@@ -3456,5 +3462,41 @@ fn pull_into_edited_copy_keeps_edits() {
     let copy = format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&main)));
     assert_eq!(hl_lines_at(&fs, &copy), Some(vec![HL_GAME.to_string(), HL_CLERK.to_string()]), "both in the copy");
     assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "groups_hl.json")), Some(vec![HL_GAME.to_string()]), "the game folder not written");
+    assert!(session_clean(&h));
+}
+
+/// While a save of a tile marker runs, the game adds a tag, a check on coming back reads
+/// it into the open session, and the user untags it: when the save finishes, the open
+/// session is not put back to the older read the save started from, so the tag stays
+/// untagged (an unsaved remove), and the next save takes it off.
+#[test]
+fn save_keeps_a_newer_read_made_while_it_ran() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-newer-read", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    assert_eq!(open_session(&mut h).mark_tile(2934, 3282, 0), Ok(true));
+    let a = h.state_mut().as_mut().unwrap();
+    let gate = a.ctl.save_gated_for_test(&a.ws);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    // The check on coming back, as it takes in its read.
+    let source = open_session(&mut h).source.clone();
+    let (read, files) = crate::session::read_highlights(fs.as_ref(), &l, &source);
+    open_session(&mut h).rebase_highlights(read, files);
+    assert_eq!(open_highlights(&h), Some((vec!["Zz Game".to_string()], 1)));
+    let key = match &*open_session(&mut h).highlights() {
+        crate::session::HighlightsRead::Read(x) => x.tags[0].key.clone(),
+        crate::session::HighlightsRead::Unreadable(why) => panic!("{why}"),
+    };
+    assert_eq!(open_session(&mut h).untag(&key), Ok(true));
+    drop(gate);
+    wait_idle(&mut h);
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "45_51_thl.json")), Some(vec!["0,54,18".to_string()]), "the tile saved");
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_GAME.to_string()]), "the save didn't touch the tags");
+    assert_eq!(open_highlights(&h), Some((Vec::new(), 1)), "still untagged");
+    assert_eq!(open_session(&mut h).areas_unsaved(), [crate::session::Area::NpcHighlights]);
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &groups), Some(Vec::new()), "taken off");
     assert!(session_clean(&h));
 }

@@ -373,12 +373,16 @@ impl Controller {
         // The Highlights the save's edits were made over (its check may have rebased
         // them on the game's changes): the open session's are rebased on them too, so
         // what it shows over the files written is what the save started from.
-        if let (Some(w), Some((read, files))) = (ws.as_mut().filter(|w| w.session.source == source), hl_base) {
-            w.session.rebase_highlights(read, files);
+        if let (Some(w), Some((from, read, files))) = (ws.as_mut().filter(|w| w.session.source == source), hl_base) {
+            // Only from the base the snapshot started from: a newer read (a check on
+            // coming back while it saved) is never put back to an older one.
+            if *w.session.highlights_base_files() == from {
+                w.session.rebase_highlights(read, files);
+            }
         }
         // The Highlights files it wrote, by name: what a session edited meanwhile, or one
         // left with edits, is made over (see `Session::adopt_saved`).
-        let hl_written: Vec<RelName> = written.iter().map(|(n, _)| n.clone()).filter(|n| Kind::owning(n) == Some(Kind::Highlights)).collect();
+        let hl_written: Vec<(RelName, Vec<u8>)> = written.iter().filter(|(n, _)| Kind::owning(n) == Some(Kind::Highlights)).cloned().collect();
         // A save that failed on some files: those it wrote are what is on disk now,
         // so the next check doesn't take them for the game's changes, and no Highlights
         // edit it wrote is written again or lost.
@@ -394,6 +398,13 @@ impl Controller {
             w.session.note_written_highlights(&highlights);
         }
         if let Some(mut new) = reloaded {
+            // What it wrote stays the base as written (see `Session::adopt_saved`); said,
+            // so a later check reading them again is no surprise.
+            if let (false, HighlightsRead::Unreadable(why)) = (hl_written.is_empty(), &*new.session.highlights()) {
+                if let Ok(rep) = &mut run.result {
+                    rep.ok(format!("{}: its Highlights couldn't be read back after the save ({why}); they are read again on the next check", self.describe(&source, &new.layout, true)));
+                }
+            }
             self.saved_at.retain(|(s, _)| *s != source);
             self.saved_at.push((source.clone(), revision));
             match ws.as_mut() {

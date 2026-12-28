@@ -1717,10 +1717,16 @@ fn save_files(
                 Shape::One(_) => dir.clone(),
             };
             let writes_hl = writes.iter().any(|(_, dst, _)| dst.parent() == Some(hl_dir.as_path()));
+            // A folder with none of them yet is backed up as having none, so a restore of
+            // the set takes out the files this save makes.
+            let mut none: Vec<Kind> = Vec::new();
             if writes_hl {
                 match read_set(fs, &hl_shape, dir) {
                     Ok(set) => {
                         over.retain(|(n, _)| folder_kind_of(n) != Some(Kind::Highlights));
+                        if set.is_empty() {
+                            none.push(Kind::Highlights);
+                        }
                         over.extend(set);
                     }
                     Err(e) => {
@@ -1730,7 +1736,7 @@ fn save_files(
                 }
             }
             let set: Vec<(RelName, &[u8])> = over.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
-            match crate::backup::back_up(fs, backup_dir, &set, now, &Origin::Save) {
+            match crate::backup::back_up_with_none(fs, backup_dir, &set, &none, now, &Origin::Save) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
                 Err(e) => {
                     rep.fail(format!("Could not back up the files into {}, so none was written: {}", shown(backup_dir), why(&e)));
@@ -4165,7 +4171,19 @@ pub(crate) mod tests {
         let rep = save_profile(&counted, &l, &out, &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get("/out/Highlights/groups_hl.json").unwrap(), HL_GROUPS_NEW);
-        assert_eq!((counted.of("create_dir_all"), counted.of("create_game_dir")), (1, 0));
+        let log = counted.log();
+        assert!(log.iter().any(|x| logged(x, "create_dir_all").as_deref() == Some("/out/Highlights")), "{log:#?}");
+        assert_eq!(counted.of("create_game_dir"), 0);
+        // Backed up as having none: a restore of the set takes out what the save made.
+        let sets = crate::backup::grouped(Path::new("/bk"), fs.list_set_tree(Path::new("/bk"), &crate::backup::subfolders(&crate::backup::catalog())).unwrap());
+        let set = sets.first().expect("a set");
+        assert!(set.recorded.contains(&Kind::Highlights) && set.files.is_empty(), "{set:#?}");
+        // Saving again with it there: its file backed up as usual.
+        counted.reset();
+        let rep = save_profile(&counted, &l, &out, &[], &[(hl("groups_hl.json"), HL_GROUPS.to_vec())], later + chrono::Duration::minutes(1), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let sets = crate::backup::grouped(Path::new("/bk"), fs.list_set_tree(Path::new("/bk"), &crate::backup::subfolders(&crate::backup::catalog())).unwrap());
+        assert_eq!(sets[0].files.iter().map(|f| f.name.to_string()).collect::<Vec<_>>(), ["Highlights/groups_hl.json"]);
         // A PC client account folder opened as a folder: made as the game would.
         let pc = SaveTarget::Folder { dir: pc_a().base(&l).unwrap(), backup_dir: l.backup_dir_for(&pc_a()) };
         counted.reset();

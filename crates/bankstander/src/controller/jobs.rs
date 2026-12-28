@@ -206,10 +206,17 @@ pub(crate) struct Saved {
     /// `save_run`).
     pub(crate) written: Vec<(RelName, Vec<u8>)>,
     /// The Highlights the saved session's edits were made over (as its disk check read
-    /// them): the open session is rebased on them before the save is taken in, so what
-    /// it shows of the game's changes is what the save wrote over. `None`: nothing saved.
-    pub(crate) hl_base: Option<(HighlightsRead, FileSet)>,
+    /// them, what they read as and the files), and the files its snapshot had before
+    /// that check: the open session is rebased on them before the save is taken in, so
+    /// what it shows of the game's changes is what the save wrote over, but only while
+    /// its own base is still the one the snapshot started from (a newer read, say a
+    /// check on coming back while it saved, is kept). `None`: nothing saved.
+    pub(crate) hl_base: Option<SavedBase>,
 }
+
+/// See [`Saved::hl_base`]: the files the snapshot started from, then the Highlights as
+/// the save's check read them.
+pub(crate) type SavedBase = (FileSet, HighlightsRead, FileSet);
 
 /// A kind's files in a folder and what they are, by name (none: it has no file there), or
 /// why they couldn't be checked (`osrs_sync::stat_sets`).

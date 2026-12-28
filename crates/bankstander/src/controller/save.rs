@@ -64,6 +64,7 @@ impl Controller {
             // below cost nothing more), and its Highlights edits rebased on them. Files
             // of it the edits no longer apply to are asked about before a save.
             let highlights = w.read_highlights(fs);
+            let from = w.session.highlights_base_files().clone();
             w.session.rebase_highlights(highlights.0.clone(), highlights.1.clone());
             let kept = w.session.highlights_kept();
             let dirty = w.session.dirty();
@@ -96,7 +97,7 @@ impl Controller {
                 let saves = w.session.changes() > 0 && (then.is_some() || w.session.save_error().is_none());
                 if unchanged && saves && !matches!(then, Some(Then::Copy(_))) {
                     let then = then.clone();
-                    return save_job(fs, &w, title, &drafts, clock.now(), then);
+                    return save_job(fs, &w, from, title, &drafts, clock.now(), then);
                 }
             }
             Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check, highlights: Some(highlights) }
@@ -216,8 +217,9 @@ impl Controller {
         let (drafts, clock, ok) = (self.drafts.clone(), self.clock.clone(), self.accepted.versions().clone());
         self.start("Saving, then copying…", move |fs| {
             let (revision, source, at) = (w.session.revision(), w.session.source.clone(), clock.now());
-            let SaveRun { mut run, reloaded, written, hl_base } = save_run(fs, &w, title, &drafts, at);
-            let hl_base = Some(hl_base);
+            let from = w.session.highlights_base_files().clone();
+            let SaveRun { mut run, reloaded, written, hl_base: (read, files) } = save_run(fs, &w, title, &drafts, at);
+            let hl_base = Some((from, read, files));
             if reloaded.is_none() {
                 run.title.push_str("; nothing copied");
                 return Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written, hl_base }));
@@ -240,7 +242,10 @@ impl Controller {
         let Some(w) = snapshot(ws) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
-        self.start("Saving…", move |fs| save_job(fs, &w, title, &drafts, clock.now(), then));
+        self.start("Saving…", move |fs| {
+            let from = w.session.highlights_base_files().clone();
+            save_job(fs, &w, from, title, &drafts, clock.now(), then)
+        });
     }
 
     /// The change sheet's Discard (the sheet was its confirmation): drops the open
@@ -279,10 +284,12 @@ fn refused_save(fs: &dyn Fs, w: &Workspace, title: String, at: chrono::DateTime<
 
 /// Saves `w` at `at` (see `save_run`), with what an account read finds about its account
 /// now (see `with_status`); `then` follows a save that went through.
-fn save_job(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>, then: Option<Then>) -> Job {
-    let SaveRun { run, reloaded, written, hl_base } = save_run(fs, w, title, drafts, at);
+/// `from`: the Highlights files `w`'s snapshot had before its disk check (see
+/// `Saved::hl_base`).
+fn save_job(fs: &dyn Fs, w: &Workspace, from: FileSet, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>, then: Option<Then>) -> Job {
+    let SaveRun { run, reloaded, written, hl_base: (read, files) } = save_run(fs, w, title, drafts, at);
     let source = w.session.source.clone();
-    let job = Job::Saved(Box::new(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written, hl_base: Some(hl_base) }));
+    let job = Job::Saved(Box::new(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written, hl_base: Some((from, read, files)) }));
     with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 
@@ -295,5 +302,24 @@ fn saved_accounts(w: &Workspace) -> Vec<AccountId> {
             let key = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             AccountId::from_key(&key).filter(|a| t.is_current_of(&w.layout, a)).into_iter().collect()
         }
+    }
+}
+
+#[cfg(test)]
+impl Controller {
+    /// Starts saving `ws` as [`Self::start_save`] does, its job held before it saves until
+    /// the returned sender sends or is dropped, so a test can change the files and the
+    /// session meanwhile.
+    pub(crate) fn save_gated_for_test(&mut self, ws: &Option<Workspace>) -> std::sync::mpsc::Sender<()> {
+        let (gate, wait) = std::sync::mpsc::channel::<()>();
+        let Some(w) = snapshot(ws) else { return gate };
+        let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+        let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
+        self.start("Saving…", move |fs| {
+            let _ = wait.recv();
+            let from = w.session.highlights_base_files().clone();
+            save_job(fs, &w, from, title, &drafts, clock.now(), None)
+        });
+        gate
     }
 }

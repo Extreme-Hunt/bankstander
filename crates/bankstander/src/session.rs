@@ -806,7 +806,7 @@ impl Session {
     /// the names the carrying code gives them) or that is edited reads as it does here
     /// (see [`Self::carried_highlights`]): an edit made since the snapshot stays unsaved,
     /// one taking back what the save wrote included.
-    pub fn adopt_saved(&mut self, saved: &Session, hl_written: &[RelName]) {
+    pub fn adopt_saved(&mut self, saved: &Session, hl_written: &[(RelName, Vec<u8>)]) {
         for k in FileKind::ALL {
             let (Some(Ok(_)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
             self.baseline.insert(k, theirs.clone());
@@ -1384,6 +1384,11 @@ impl Session {
         ((*self.hl_read).clone(), self.hl_base.clone())
     }
 
+    /// The Highlights files as read, the base of the edits (see [`Self::highlights_base`]).
+    pub fn highlights_base_files(&self) -> &FileSet {
+        &self.hl_base
+    }
+
     /// The Highlights folder as read again (`read`, its `files`; see [`read_highlights`])
     /// takes the place of the base, and the edits are applied over it: the game's changes
     /// show, and the user's stay unsaved. An edit the game made too (a tag it added, a
@@ -1522,14 +1527,21 @@ impl Session {
     /// it: its base, what it reads as, the edits and the files kept (see `hl_kept`). Each
     /// file written or edited ends up reading as `old` showed it (see [`hl_retarget`]),
     /// so an edit made after the save's snapshot (even one taking back what the save
-    /// wrote) stays unsaved. A read-back that can't be read keeps `old`'s base and edits,
-    /// the edited files kept (they are saved only once read again).
-    fn carried_highlights(old: &Session, new: &Session, written: &[RelName]) -> (FileSet, Arc<HighlightsRead>, HlEdits, BTreeSet<String>) {
-        let files: BTreeSet<String> = written.iter().map(|n| bare(n).to_string()).collect();
+    /// wrote) stays unsaved. A read-back whose Highlights can't be read (the save went
+    /// through: the game didn't change them) keeps `old`'s base with the bytes written
+    /// over it, and the edits made over that: nothing is kept on its account, and the next
+    /// disk check reads them again.
+    fn carried_highlights(old: &Session, new: &Session, written: &[(RelName, Vec<u8>)]) -> (FileSet, Arc<HighlightsRead>, HlEdits, BTreeSet<String>) {
+        let files: BTreeSet<String> = written.iter().map(|(n, _)| bare(n).to_string()).collect();
         match &*new.hl_read {
-            HighlightsRead::Unreadable(_) if !old.hl_edits.is_empty() => {
-                let kept = old.hl_edits.files().into_iter().map(str::to_string).collect();
-                (old.hl_base.clone(), old.hl_read.clone(), old.hl_edits.clone(), kept)
+            HighlightsRead::Unreadable(why) if !old.hl_edits.is_empty() && matches!(*old.hl_read, HighlightsRead::Read(_)) => {
+                log::warn!("the Highlights couldn't be read back after the save, so the edits stay over them as written: {why}");
+                let mut base = old.hl_base.clone();
+                base.extend(written.iter().cloned());
+                let edits = hl_retarget(&old.hl_base, &old.hl_edits, &base, &files);
+                let kept = old.hl_kept.iter().filter(|f| !files.contains(*f)).cloned().collect();
+                let read = Arc::new(read_of(&base));
+                (base, read, edits, kept)
             }
             _ => (new.hl_base.clone(), new.hl_read.clone(), hl_retarget(&old.hl_base, &old.hl_edits, &new.hl_base, &files), new.hl_kept.clone()),
         }
@@ -1538,7 +1550,7 @@ impl Session {
     /// `old`'s Highlights edits carried onto this session, `old`'s source read back after
     /// a save that wrote `written` (see [`Self::carried_highlights`]): none when the save
     /// wrote them all. Those left are unsaved, one change per area.
-    pub fn carry_highlight_edits(&mut self, old: &Session, written: &[RelName]) {
+    pub fn carry_highlight_edits(&mut self, old: &Session, written: &[(RelName, Vec<u8>)]) {
         if old.hl_edits.is_empty() || old.source != self.source {
             return;
         }
@@ -4151,11 +4163,12 @@ mod tests {
         let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
         assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
         let snap = s.snapshot();
+        let written = snap.highlight_files();
         assert_eq!(s.untag(CLERK), Ok(true));
         assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
         assert_eq!(snap.save(&fs, &l, now()).unwrap().op_failures(), 0);
         let saved = Session::load(&fs, &l, game());
-        s.adopt_saved(&saved, &[hl_rel(HL_TAGS).unwrap()]);
+        s.adopt_saved(&saved, &written);
         assert_eq!(tag_lines(&s), [ELF], "shown as before");
         assert_eq!(marked(&s), [(2934, 3282, 0)]);
         assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF], "the untag is unsaved");
@@ -4168,8 +4181,36 @@ mod tests {
         let snap = s.snapshot();
         snap.save(&fs, &l, now()).unwrap();
         assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
-        s.adopt_saved(&Session::load(&fs, &l, game()), &[hl_rel(HL_TAGS).unwrap()]);
+        s.adopt_saved(&Session::load(&fs, &l, game()), &snap.highlight_files());
         assert_eq!(s.areas_unsaved(), [Area::TileMarkers], "the tag saved");
+    }
+
+    /// A save went through but its Highlights couldn't be read back: the files it wrote
+    /// are the base as written, nothing is kept ("the game changed" it isn't), and only
+    /// what wasn't written stays unsaved; the next check reads them again.
+    #[test]
+    fn unreadable_read_back_keeps_nothing_written() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let snap = s.snapshot();
+        let written = snap.highlight_files();
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(snap.save(&fs, &l, now()).unwrap().op_failures(), 0);
+        let mut back = Session::load(&fs, &l, game());
+        back.reload_highlights(HighlightsRead::Unreadable("su refused".into()), FileSet::new());
+        // Edited meanwhile (the tile) ...
+        s.adopt_saved(&back, &written);
+        assert!(s.highlights_kept().is_empty(), "nothing kept");
+        assert_eq!(tag_lines(&s), [ELF, CLERK]);
+        assert_eq!(s.areas_unsaved(), [Area::TileMarkers], "the tag written, the tile not");
+        // ... or not: nothing left.
+        let mut fresh = back.clone();
+        fresh.carry_highlight_edits(&snap, &written);
+        assert!(fresh.highlights_kept().is_empty() && fresh.dirty().is_empty(), "{:?}", fresh.dirty());
+        assert_eq!(tag_lines(&fresh), [ELF, CLERK]);
+        // The next check reads them again: no change.
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert_eq!(s.areas_unsaved(), [Area::TileMarkers]);
     }
 
     /// A file whose edits a rebase couldn't apply (the game made it unparsable) keeps its
@@ -4207,7 +4248,7 @@ mod tests {
         let groups = s.highlight_files().into_iter().find(|(n, _)| bare(n) == HL_TAGS).unwrap();
         fs.put(&game_highlight(&l, HL_TAGS), &groups.1);
         let mut back = Session::load(&fs, &l, game());
-        back.carry_highlight_edits(&s, std::slice::from_ref(&groups.0));
+        back.carry_highlight_edits(&s, std::slice::from_ref(&groups));
         assert_eq!(tag_lines(&back), [ELF, CLERK]);
         assert_eq!(marked(&back), [(2934, 3282, 0)]);
         assert_eq!(back.areas_unsaved(), [Area::TileMarkers]);

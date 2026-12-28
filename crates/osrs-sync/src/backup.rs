@@ -277,12 +277,29 @@ fn listing(fs: &dyn Fs, cat: &Catalog, dir: &Path) -> io::Result<Vec<(Entry, Vec
 /// In the order of `files`. Fails, with nothing made, if `dir` can't be read, a name is
 /// no kind's file or given twice, or the set can't be written.
 pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(RelName, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
-    back_up_in(fs, &catalog(), dir, files, now, origin)
+    back_up_in(fs, &catalog(), dir, files, &[], now, origin)
 }
 
-/// [`back_up`], of `cat`'s kinds.
-fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
-    if files.is_empty() {
+/// [`back_up`], with each folder-shaped kind of `none` backed up as having no files (its
+/// folder in the set, empty: a restore of the set leaves none of its files), as
+/// `take_snapshot` records one: about to get its first files. The set is made for it
+/// unless the newest set recording the kind holds none of its files already.
+pub(crate) fn back_up_with_none(fs: &dyn Fs, dir: &Path, files: &[(RelName, &[u8])], none: &[Kind], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
+    back_up_in(fs, &catalog(), dir, files, none, now, origin)
+}
+
+/// [`back_up_with_none`], of `cat`'s kinds.
+fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])], none: &[Kind], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
+    let empty: Vec<&str> = cat
+        .iter()
+        .filter(|(k, _)| none.contains(k))
+        .filter_map(|(_, s)| match s {
+            Shape::Folder { dir, .. } => Some(*dir),
+            Shape::One(_) => None,
+        })
+        .filter(|d| files.iter().all(|(n, _)| n.as_str().split_once('/').is_none_or(|(sub, _)| sub != *d)))
+        .collect();
+    if files.is_empty() && empty.is_empty() {
         return Ok(Vec::new());
     }
     for (i, (name, _)) in files.iter().enumerate() {
@@ -316,7 +333,12 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
         }
     }
     let new: Vec<(RelName, &[u8])> = files.iter().zip(&out).filter(|(_, b)| b.is_none()).map(|((n, d), _)| (n.clone(), *d)).collect();
-    let made = if new.is_empty() { None } else { Some(write_set(fs, cat, dir, &listed, &new, &[], now, origin)?) };
+    // A kind backed up as none needs a set unless the newest recording it has none.
+    let none_held = |sub: &str| {
+        let Some((kind, _)) = cat.iter().find(|(_, s)| matches!(s, Shape::Folder { dir, .. } if *dir == sub)) else { return true };
+        sets.iter().find(|s| s.recorded.contains(kind)).is_some_and(|s| s.files.iter().all(|f| f.kind != *kind))
+    };
+    let made = if new.is_empty() && empty.iter().all(|d| none_held(d)) { None } else { Some(write_set(fs, cat, dir, &listed, &new, &empty, now, origin)?) };
     Ok(out
         .into_iter()
         .zip(files)
@@ -1657,7 +1679,7 @@ mod tests {
         // all of a folder-shaped kind's files, or none).
         fs.write(&game.join("Tst").join("b.json"), b"two").unwrap();
         let files: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"one Tst/a.json"), (rel("Tst/b.json"), b"two")];
-        let backed = back_up_in(fs, &cat, &bk, &files, now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
+        let backed = back_up_in(fs, &cat, &bk, &files, &[], now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
         let next = bk.join("2026-12-02_21-54-32Z");
         assert_eq!(backed, [Backed { path: rel("Tst/a.json").path_in(&next), made: true }, Backed { path: rel("Tst/b.json").path_in(&next), made: true }]);
         let newest = &tst_sets(fs, &cat, &bk)[0];
@@ -1689,20 +1711,20 @@ mod tests {
         let at = |h: i64| now() + chrono::Duration::hours(h);
         let folder = |h: i64| bk.join(folder_name(at(h), 1));
         let first: Vec<(RelName, &[u8])> = vec![(rel("entryswaps.dat"), b"e1"), (rel("Tst/a.json"), b"a"), (rel("Tst/b.json"), b"b")];
-        back_up_in(&fs, &cat, bk, &first, at(0), &Origin::Save).unwrap();
+        back_up_in(&fs, &cat, bk, &first, &[], at(0), &Origin::Save).unwrap();
         // Unchanged kind, changed one-file kind: only entryswaps.dat is made.
         let second: Vec<(RelName, &[u8])> = vec![(rel("entryswaps.dat"), b"e2"), (rel("Tst/a.json"), b"a"), (rel("Tst/b.json"), b"b")];
-        let got = back_up_in(&fs, &cat, bk, &second, at(1), &Origin::Save).unwrap();
+        let got = back_up_in(&fs, &cat, bk, &second, &[], at(1), &Origin::Save).unwrap();
         let named = |h: i64, n: &str, made: bool| Backed { path: rel(n).path_in(&folder(h)), made };
         assert_eq!(got, [named(1, "entryswaps.dat", true), named(0, "Tst/a.json", false), named(0, "Tst/b.json", false)]);
         // A file removed (b.json gone): the kind is backed up whole, as it now is.
         let third: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"a")];
-        assert_eq!(back_up_in(&fs, &cat, bk, &third, at(2), &Origin::Save).unwrap(), [named(2, "Tst/a.json", true)]);
+        assert_eq!(back_up_in(&fs, &cat, bk, &third, &[], at(2), &Origin::Save).unwrap(), [named(2, "Tst/a.json", true)]);
         // A file added: whole again.
         let fourth: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"a"), (rel("Tst/c.json"), b"c")];
-        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, at(3), &Origin::Save).unwrap(), [named(3, "Tst/a.json", true), named(3, "Tst/c.json", true)]);
+        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, &[], at(3), &Origin::Save).unwrap(), [named(3, "Tst/a.json", true), named(3, "Tst/c.json", true)]);
         // And the same again: skipped whole, named in the newest set holding the kind.
-        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, at(4), &Origin::Save).unwrap(), [named(3, "Tst/a.json", false), named(3, "Tst/c.json", false)]);
+        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, &[], at(4), &Origin::Save).unwrap(), [named(3, "Tst/a.json", false), named(3, "Tst/c.json", false)]);
         let sets = tst_sets(&fs, &cat, bk);
         assert_eq!(sets.len(), 4);
         assert_eq!(sets[1].files.iter().map(|f| f.name.to_string()).collect::<Vec<_>>(), ["Tst/a.json"], "the set after the removal holds the kind as it was");
@@ -1725,7 +1747,7 @@ mod tests {
         assert_eq!(got, [("2026-12-03_10-00-00Z".to_string(), vec![cat[0].0], 1), ("2026-12-01_10-00-00Z".to_string(), vec![cat[0].0, cat[1].0], 1)]);
         let before = under_bk(&fs);
         for files in [vec![(rel("other.dat"), &b"x"[..])], vec![(rel("Tst/x.txt"), &b"x"[..])], vec![(rel("Tst/a.json"), &b"1"[..]), (rel("Tst/a.json"), &b"2"[..])]] {
-            let e = back_up_in(&fs, &cat, Path::new("/bk"), &files, now(), &Origin::Save).unwrap_err();
+            let e = back_up_in(&fs, &cat, Path::new("/bk"), &files, &[], now(), &Origin::Save).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{files:?}");
         }
         assert_eq!(under_bk(&fs), before);
@@ -1899,7 +1921,7 @@ mod tests {
         assert!(again.iter().all(|b| !b.made), "{again:?}");
         let files: Vec<(RelName, Vec<u8>)> = crate::kind::read_set(&fs, &Kind::Highlights.shape(), "/game".as_ref()).unwrap().into_iter().collect();
         let given: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
-        let backed = back_up_in(&fs, &cat, "/bk".as_ref(), &given, now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
+        let backed = back_up_in(&fs, &cat, "/bk".as_ref(), &given, &[], now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
         assert!(backed.iter().all(|b| !b.made), "{backed:?}");
         assert_eq!(tst_sets(&fs, &cat, "/bk".as_ref()).len(), 1);
         // A tag really changed: a new set.

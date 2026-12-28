@@ -656,11 +656,15 @@ impl Controller {
         // Highlights edits the game's version can't take are never saved over it: only
         // the game's.
         let Kind::File(kind) = *kind else {
-            let (it, these) = if kept.len() == 1 { ("it", "this file") } else { ("them", "these files") };
-            let mut lines = vec!["Your unsaved changes in it:".to_string()];
-            lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.kind() == Kind::Highlights).map(|(a, n)| format!("  {}: {n}", a.label())));
-            lines.push(format!("The game's version can't be read to put your changes on {it}, and yours is not saved over {it}."));
-            lines.push(format!("Use the game's: your changes to {these} are dropped."));
+            let (one, it) = (kept.len() == 1, if kept.len() == 1 { "it" } else { "them" });
+            // Only the areas of the files asked about: the tags file is NPC highlights, a
+            // region file Tile markers.
+            let area_of = |f: &String| if osrs_formats::region_of(f).is_some() { Area::TileMarkers } else { Area::NpcHighlights };
+            let areas: Vec<Area> = kept.iter().map(area_of).collect();
+            let mut lines = vec![format!("Your unsaved changes in {it}:")];
+            lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| areas.contains(a)).map(|(a, n)| format!("  {}: {n}", a.label())));
+            lines.push(format!("The game's version can't take your changes, so yours {} not saved over {it}.", if one { "is" } else { "are" }));
+            lines.push(format!("Use the game's: your changes to {} are dropped.", if one { "this file" } else { "these files" }));
             self.prompts.confirm = Some(Confirm {
                 title: format!("The game changed {} since you opened it", kept.join(", ")),
                 lines,
