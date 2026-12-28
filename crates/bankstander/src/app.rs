@@ -317,7 +317,6 @@ pub struct App {
     items: ItemsState,
     icons: Icons,
     /// The Highlights map's pictures: nothing runs or is fetched until the map asks for one.
-    #[allow(dead_code)] // the map (Task 4.5) draws from it
     map_tiles: MapTiles,
     /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
     safe_area: [f32; 4],
@@ -1471,7 +1470,7 @@ impl App {
                 // No margin, as Ground items: Phase 5's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &self.ws {
-                        self.highlights.ui(ui, &self.room, &w.highlights, self.menus.index.is_some());
+                        self.highlights.ui(ui, &self.room, &w.highlights, self.menus.index.is_some(), &mut self.map_tiles);
                     }
                 });
             }

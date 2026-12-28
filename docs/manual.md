@@ -126,9 +126,26 @@ How the app works, in detail. What it is and how to install it is in the
   name with other options is a row of its own. A line under the list says the highlighted
   ground items are on **Ground items**. **Tile markers · 4** lists the marked tiles grouped
   by place, each place with its count ("3 tiles") and each tile as its position and floor
-  ("2934, 3282", "Ground", "Floor 1"); a tap selects one. A place is named after the middle
+  ("2934, 3282", "Ground", "Floor 1"). A place is named after the middle
   of its map square ("Around 2912, 3296"); while the game menus aren't built a line says so
   and where to build them (Settings). The search on this tab looks in the places' names.
+- **The map.** A tapped tile marker is shown on a map of the game world, north up, on its
+  floor: on a phone the map opens as a page (Back or Escape returns to the list as you left
+  it, the marker still selected), on a window 840 pt or wider it sits beside the list and a
+  tapped row centres it (with none tapped it shows the first place; with no markers it says
+  "Pick a marker to see it on the map."). Above the map are the place, the marker's position
+  and floor ("2934, 3282 · Ground") and the four floors, each with how many of the place's
+  markers are on it ("2 here", "none here"); a floor switch keeps the map where it is.
+  Markers on the floor shown are filled cyan, those on other floors dashed, the one tapped
+  outlined in gold. The wheel or a pinch zooms about the pointer, a drag pans, **+** and
+  **−** zoom (as do + and - and the arrow keys once the map has the keyboard); with a mouse
+  the position of the tile under the pointer shows at the bottom left. Lines between the
+  tiles show from close zoom. The pictures are fetched while the map shows (see
+  [What the app sends over the network](#what-the-app-sends-over-the-network)): while one
+  is coming a strip says "Loading map…"; offline the strip says "Map pictures can't be
+  fetched (offline): your markers on a grid." and they are asked again every half minute;
+  a region with no picture says "No map picture for part of this area: your markers on a
+  grid.". The markers are always drawn. Tapping the map changes nothing.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
   shape ("2 lines not shown"); all of it is carried as it is. A folder that can't be read

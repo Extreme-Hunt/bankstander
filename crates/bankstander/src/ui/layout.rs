@@ -17,6 +17,9 @@ pub const SWAPS_PANE_MIN: f32 = 840.0;
 /// 720). Narrower, on Medium too, it stays below the grid (beside it, cells were 19 pt at
 /// 600, 24 at 640).
 pub const BANK_SIDE_MIN: f32 = 720.0;
+/// From this width (and not Compact) the Highlights map sits beside the tile markers'
+/// list (else it is a page of its own).
+pub const MAP_BESIDE_MIN: f32 = 840.0;
 /// The widest single column of text and controls.
 pub const READABLE_W: f32 = 720.0;
 /// The widest editor column (the Swaps option rows, and the Expanded editor pane with
@@ -75,6 +78,12 @@ impl Size {
     /// The bank's side panel goes beside the grid (else below it); see [`BANK_SIDE_MIN`].
     pub fn bank_side_beside(self) -> bool {
         !self.compact() && self.width >= BANK_SIDE_MIN
+    }
+
+    /// The Highlights map goes beside the tile markers' list (else it is a page); see
+    /// [`MAP_BESIDE_MIN`].
+    pub fn map_beside(self) -> bool {
+        !self.compact() && self.width >= MAP_BESIDE_MIN
     }
 
     /// The screen's action goes into the top bar, keeping the height for the content.
@@ -359,6 +368,14 @@ mod tests {
         // Never on Compact, whatever the width says.
         let narrow = Size { class: SizeClass::Compact, short: false, width: 900.0 };
         assert!(!narrow.swaps_pane());
+    }
+
+    #[test]
+    fn map_beside_from_840() {
+        assert!(!Size::of(vec2(839.0, 800.0)).map_beside());
+        assert!(Size::of(vec2(840.0, 800.0)).map_beside());
+        let narrow = Size { class: SizeClass::Compact, short: false, width: 900.0 };
+        assert!(!narrow.map_beside());
     }
 
     #[test]

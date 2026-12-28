@@ -1,0 +1,591 @@
+//! The Highlights map: the world as mejrs/layers_osrs's map pictures (one per region and
+//! floor, see `map_tiles`), north up, with the tile markers drawn over it.
+//!
+//! A [`MapView`] is where the map looks (its centre in world tiles, its floor, its zoom in
+//! points per tile). [`map`] draws it in the room left in the `Ui` and handles its input:
+//! the wheel or a pinch zooms about the pointer, a drag pans, the ± buttons (and +, - and
+//! the arrow keys while the map has the keyboard focus) zoom and pan. Only the regions in
+//! view are asked for, every frame they are drawn; a region whose picture can't be fetched
+//! (offline) or that has none is a plain grid, said by a strip over the map, and so is a
+//! picture still loading. The markers are always drawn: those on the floor shown filled,
+//! those on other floors dashed, the selected one outlined in gold.
+
+use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo};
+use osrs_formats::{floor_name, TileMarker};
+
+use crate::icons::RETRY_AFTER;
+use crate::map_tiles::{MapTiles, TileKey, TileState};
+use crate::ui::{theme, widgets};
+
+/// A region's side, in tiles.
+const REGION: f32 = 64.0;
+/// The regions per side of the world (a region's coordinates are a byte).
+const REGIONS: f32 = 256.0;
+/// The closest zoom, in points per tile.
+pub(crate) const MAX_PPT: f32 = 48.0;
+/// The farthest zoom, unless the map is so large that more than [`MAX_REGIONS`] regions
+/// would be in view (see [`least_ppt`]).
+pub(crate) const LEAST_PPT: f32 = 4.0;
+/// The zoom a map opens at: a tile is about a fingertip's third.
+pub(crate) const OPEN_PPT: f32 = 18.0;
+/// From this zoom, a line between every two tiles.
+pub(crate) const GRID_FROM: f32 = 16.0;
+/// The most regions in view at once (each a picture to fetch, decode and keep).
+pub(crate) const MAX_REGIONS: usize = 20;
+/// The floors there are (0 to 3).
+pub(crate) const FLOORS: usize = 4;
+/// What a zoom button or key does to the zoom.
+const ZOOM_STEP: f32 = 1.5;
+/// How far an arrow key pans, in points.
+const PAN_STEP: f32 = 64.0;
+/// The ± buttons' side.
+const ZOOM_BUTTON: f32 = 44.0;
+
+/// Over the map while a region in view can't be fetched.
+pub(crate) const OFFLINE_STRIP: &str = "Map pictures can't be fetched (offline): your markers on a grid.";
+/// Over the map while a region in view has no picture.
+pub(crate) const NO_PICTURE_STRIP: &str = "No map picture for part of this area: your markers on a grid.";
+/// Over the map while a picture in view is read, fetched or decoded.
+pub(crate) const LOADING_STRIP: &str = "Loading map\u{2026}";
+
+/// The markers' colour (the game's default tile marker colour).
+const MARKER: Color32 = Color32::from_rgb(0x00, 0xff, 0xff);
+/// The selected marker's outline.
+const SELECTED: Color32 = theme::HEADING;
+/// The map where there is no picture.
+const PLAIN: Color32 = theme::PANEL;
+/// The overlays' (strips, legend, buttons) fill.
+const OVERLAY: Color32 = Color32::from_rgba_premultiplied(11, 9, 5, 224);
+
+/// Where the map looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapView {
+    /// The world position at the map's centre, in tiles (x east, y north; a tile's
+    /// middle is its position + 0.5).
+    pub centre: Pos2,
+    /// The floor shown (0 to 3).
+    pub plane: u8,
+    /// Points per tile.
+    pub ppt: f32,
+}
+
+impl Default for MapView {
+    /// Lumbridge, on the ground floor, at the opening zoom.
+    fn default() -> MapView {
+        MapView { centre: pos2(3222.5, 3218.5), plane: 0, ppt: OPEN_PPT }
+    }
+}
+
+impl MapView {
+    /// The map looks at `marker`'s tile, on its floor (the zoom kept).
+    pub fn centre_on(&mut self, marker: &TileMarker) {
+        self.centre = pos2(marker.x as f32 + 0.5, marker.y as f32 + 0.5);
+        self.plane = marker.plane.min(FLOORS as u8 - 1);
+    }
+}
+
+/// A tile, by its world position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tile {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// What the map draws over the pictures.
+pub struct MapMarks<'a> {
+    pub markers: &'a [TileMarker],
+    /// The marker selected (an index into `markers`), outlined.
+    pub selected: Option<usize>,
+}
+
+/// What happened on the map this frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MapOut {
+    /// The tile under the pointer.
+    pub hovered: Option<Tile>,
+    /// The tile tapped (marking and moving use it, from Phase 5; nothing does yet).
+    pub tapped: Option<Tile>,
+}
+
+/// Where the world position `world` is on a map of `view` drawn in `rect` (north up).
+pub fn to_screen(view: &MapView, rect: Rect, world: Pos2) -> Pos2 {
+    let c = rect.center();
+    pos2(c.x + (world.x - view.centre.x) * view.ppt, c.y - (world.y - view.centre.y) * view.ppt)
+}
+
+/// The world position at `screen` on a map of `view` drawn in `rect`.
+pub fn to_world(view: &MapView, rect: Rect, screen: Pos2) -> Pos2 {
+    let c = rect.center();
+    pos2(view.centre.x + (screen.x - c.x) / view.ppt, view.centre.y - (screen.y - c.y) / view.ppt)
+}
+
+/// The tile at `screen`.
+pub fn tile_at(view: &MapView, rect: Rect, screen: Pos2) -> Tile {
+    let w = to_world(view, rect, screen);
+    Tile { x: w.x.floor() as i32, y: w.y.floor() as i32 }
+}
+
+/// Where `tile` is drawn.
+fn tile_rect(view: &MapView, rect: Rect, x: f32, y: f32, side: f32) -> Rect {
+    Rect::from_two_pos(to_screen(view, rect, pos2(x, y + side)), to_screen(view, rect, pos2(x + side, y)))
+}
+
+/// How many regions a span of `pts` points can cross at `ppt` (unaligned, at most).
+fn regions_across(pts: f32, ppt: f32) -> usize {
+    (pts / (REGION * ppt)).ceil() as usize + 1
+}
+
+fn fits(size: Vec2, ppt: f32) -> bool {
+    regions_across(size.x, ppt) * regions_across(size.y, ppt) <= MAX_REGIONS
+}
+
+/// The farthest zoom for a map of `size`: [`LEAST_PPT`], or closer while more than
+/// [`MAX_REGIONS`] regions could be in view; never closer than [`MAX_PPT`].
+pub fn least_ppt(size: Vec2) -> f32 {
+    if fits(size, LEAST_PPT) {
+        return LEAST_PPT;
+    }
+    if !fits(size, MAX_PPT) {
+        return MAX_PPT;
+    }
+    let (mut lo, mut hi) = (LEAST_PPT, MAX_PPT);
+    for _ in 0..32 {
+        let mid = (lo + hi) / 2.0;
+        if fits(size, mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// Zooms `view` (drawn in `rect`) by `factor` about `about`: the world position there
+/// stays there. The zoom is kept between [`least_ppt`] and [`MAX_PPT`].
+pub fn zoom(view: &mut MapView, rect: Rect, about: Pos2, factor: f32) {
+    let w = to_world(view, rect, about);
+    view.ppt = (view.ppt * factor).clamp(least_ppt(rect.size()), MAX_PPT);
+    let c = rect.center();
+    view.centre = pos2(w.x - (about.x - c.x) / view.ppt, w.y + (about.y - c.y) / view.ppt);
+    keep_in_world(view);
+}
+
+/// Moves the map's content by `delta` points (a drag).
+pub fn pan(view: &mut MapView, delta: Vec2) {
+    view.centre.x -= delta.x / view.ppt;
+    view.centre.y += delta.y / view.ppt;
+    keep_in_world(view);
+}
+
+fn keep_in_world(view: &mut MapView) {
+    let side = REGION * REGIONS;
+    view.centre = pos2(view.centre.x.clamp(0.0, side), view.centre.y.clamp(0.0, side));
+}
+
+/// The world rect in view: west, south, east, north edges.
+fn world_in_view(view: &MapView, rect: Rect) -> Rect {
+    Rect::from_two_pos(to_world(view, rect, rect.left_bottom()), to_world(view, rect, rect.right_top()))
+}
+
+/// The regions in view, west to east, south to north.
+fn regions_in_view(view: &MapView, rect: Rect) -> Vec<(u8, u8)> {
+    let w = world_in_view(view, rect);
+    let span = |a: f32, b: f32| {
+        let first = (a / REGION).floor().max(0.0) as i32;
+        let last = ((b / REGION).ceil() as i32 - 1).min(REGIONS as i32 - 1);
+        first..=last
+    };
+    let mut out = Vec::new();
+    for ry in span(w.min.y, w.max.y) {
+        for rx in span(w.min.x, w.max.x) {
+            out.push((rx as u8, ry as u8));
+        }
+    }
+    out
+}
+
+/// What the regions in view are waiting on (for the strips and the repaints).
+#[derive(Default)]
+struct Waiting {
+    offline: bool,
+    no_picture: bool,
+    loading: bool,
+}
+
+/// The map of `view` in all the room left in `ui`, with `marks` over it; handles its
+/// input (see the module's doc).
+pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMarks) -> MapOut {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let id = ui.make_persistent_id("hl-map");
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Map"));
+    // A resize may leave room for more regions than the zoom allows.
+    view.ppt = view.ppt.clamp(least_ppt(rect.size()), MAX_PPT);
+    let mut out = MapOut::default();
+    input(ui, view, rect, &resp, &mut out);
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, PLAIN);
+    let mut waiting = Waiting::default();
+    for (rx, ry) in regions_in_view(view, rect) {
+        let at = tile_rect(view, rect, f32::from(rx) * REGION, f32::from(ry) * REGION, REGION);
+        let state = tiles.get(ui.ctx(), TileKey { floor: view.plane, rx, ry });
+        let picture = match state {
+            TileState::Ready(tex) => {
+                painter.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                true
+            }
+            TileState::Loading => {
+                waiting.loading = true;
+                false
+            }
+            TileState::NoPicture => {
+                waiting.no_picture = true;
+                false
+            }
+            TileState::Offline => {
+                waiting.offline = true;
+                false
+            }
+        };
+        grid(&painter, view, rect, at, picture);
+    }
+    draw_marks(&painter, view, rect, marks);
+    if tiles.busy() || waiting.loading {
+        ui.ctx().request_repaint();
+    }
+    if waiting.offline {
+        // Asked again once the offline wait is over, without other input: the pictures
+        // come back when the network does.
+        ui.ctx().request_repaint_after(RETRY_AFTER + std::time::Duration::from_millis(500));
+    }
+    overlays(ui, view, rect, id, marks, &waiting, &mut out);
+    out
+}
+
+/// The map's input: a pinch zooms and pans; otherwise a drag pans, the wheel (or a
+/// trackpad's pinch) zooms about the pointer; with the focus, + and - zoom, the arrows pan.
+fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out: &mut MapOut) {
+    let touch = ui.input(|i| i.multi_touch()).filter(|t| rect.contains(t.center_pos));
+    if let Some(t) = touch {
+        pan(view, t.translation_delta);
+        zoom(view, rect, t.center_pos, t.zoom_delta);
+    } else if resp.dragged() {
+        pan(view, resp.drag_delta());
+    }
+    if resp.drag_started() || resp.clicked() {
+        resp.request_focus();
+    }
+    if let Some(p) = resp.hover_pos() {
+        if touch.is_none() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * (scroll / 200.0).exp();
+            if factor != 1.0 {
+                zoom(view, rect, p, factor);
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+        }
+        out.hovered = Some(tile_at(view, rect, p));
+    }
+    if resp.clicked() {
+        out.tapped = resp.interact_pointer_pos().map(|p| tile_at(view, rect, p));
+    }
+    if resp.has_focus() {
+        use egui::{Key, Modifiers};
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+        let keys = ui.input_mut(|i| {
+            let mut k = |key| i.consume_key(Modifiers::NONE, key);
+            let zoom_in = k(Key::Plus) | k(Key::Equals);
+            [zoom_in, k(Key::Minus), k(Key::ArrowLeft), k(Key::ArrowRight), k(Key::ArrowUp), k(Key::ArrowDown)]
+        });
+        let c = rect.center();
+        if keys[0] {
+            zoom(view, rect, c, ZOOM_STEP);
+        }
+        if keys[1] {
+            zoom(view, rect, c, 1.0 / ZOOM_STEP);
+        }
+        let moves = [vec2(PAN_STEP, 0.0), vec2(-PAN_STEP, 0.0), vec2(0.0, PAN_STEP), vec2(0.0, -PAN_STEP)];
+        for (pressed, d) in keys[2..].iter().zip(moves) {
+            if *pressed {
+                pan(view, d);
+            }
+        }
+    }
+}
+
+/// The grid over the region drawn at `at`: a line between tiles from [`GRID_FROM`]; on
+/// a region without a picture, every 8 tiles below that (it is the map there).
+fn grid(painter: &egui::Painter, view: &MapView, rect: Rect, at: Rect, picture: bool) {
+    let every = if view.ppt >= GRID_FROM {
+        1.0
+    } else if !picture {
+        8.0
+    } else {
+        return;
+    };
+    let ink = if picture { Color32::from_black_alpha(46) } else { theme::BORDER };
+    let stroke = Stroke::new(1.0, ink);
+    let shown = at.intersect(rect);
+    if !shown.is_positive() {
+        return;
+    }
+    let step = every * view.ppt;
+    let first = |from: f32, edge: f32| from + ((edge - from) / step).ceil().max(0.0) * step;
+    let mut x = first(at.left(), shown.left());
+    while x <= shown.right() {
+        painter.vline(x, shown.y_range(), stroke);
+        x += step;
+    }
+    let mut y = first(at.top(), shown.top());
+    while y <= shown.bottom() {
+        painter.hline(shown.x_range(), y, stroke);
+        y += step;
+    }
+}
+
+/// The markers in view: on other floors dashed, then on the floor shown filled, then the
+/// selected one outlined.
+fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMarks) {
+    let w = world_in_view(view, rect).expand(1.0);
+    let in_view = |m: &TileMarker| w.contains(pos2(m.x as f32, m.y as f32));
+    let ppt = view.ppt;
+    let line = (ppt * 0.08).max(1.0);
+    for m in marks.markers.iter().filter(|m| m.plane != view.plane && in_view(m)) {
+        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).shrink(ppt * 0.08);
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        let dash = (ppt * 0.25).max(2.0);
+        let gap = (ppt * 0.15).max(1.5);
+        painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(line, MARKER), dash, gap));
+    }
+    let fill = Color32::from_rgba_unmultiplied(0x00, 0xff, 0xff, 115);
+    for m in marks.markers.iter().filter(|m| m.plane == view.plane && in_view(m)) {
+        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0);
+        painter.rect(r, 0.0, fill, Stroke::new(line, MARKER), StrokeKind::Inside);
+    }
+    if let Some(m) = marks.selected.and_then(|i| marks.markers.get(i)).filter(|m| in_view(m)) {
+        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).expand(ppt * 0.15);
+        painter.rect_stroke(r, 0.0, Stroke::new((ppt * 0.14).max(2.0), SELECTED), StrokeKind::Middle);
+    }
+}
+
+/// Over the map: the strips and the legend at the top, the hovered tile's position at
+/// the bottom left, the ± buttons at the bottom right.
+fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, waiting: &Waiting, out: &mut MapOut) {
+    let inner = rect.shrink(theme::SPACE_S);
+    // The ± buttons, over the map's own sense (registered after it, so they win).
+    let size = vec2(ZOOM_BUTTON, ZOOM_BUTTON);
+    let out_rect = Rect::from_min_size(inner.right_bottom() - size, size);
+    let in_rect = out_rect.translate(vec2(0.0, -(ZOOM_BUTTON + theme::SPACE_XS)));
+    for (r, name, plus, factor) in [(in_rect, "Zoom in", true, ZOOM_STEP), (out_rect, "Zoom out", false, 1.0 / ZOOM_STEP)] {
+        let b = ui.interact(r, id.with(name), Sense::click());
+        b.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        let edge = if b.hovered() { theme::HOVER_EDGE } else { theme::EDGE_CONTROL };
+        ui.painter().rect(r, theme::RADIUS, OVERLAY, Stroke::new(1.0, edge), StrokeKind::Inside);
+        // Painted: the fonts have no minus sign.
+        let (c, arm, stroke) = (r.center(), 7.0, Stroke::new(2.0, theme::TEXT));
+        ui.painter().line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
+        if plus {
+            ui.painter().line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
+        }
+        widgets::focus_ring(ui, &b, r);
+        if b.clicked() {
+            zoom(view, rect, rect.center(), factor);
+        }
+    }
+    if let Some(t) = out.hovered {
+        let text = format!("{}, {}", t.x, t.y);
+        let g = ui.painter().layout_no_wrap(text, TextStyle::Small.resolve(ui.style()), theme::TEXT);
+        let pad = vec2(theme::SPACE_S, theme::SPACE_XS);
+        let r = Rect::from_min_size(pos2(inner.left(), inner.bottom() - g.size().y - 2.0 * pad.y), g.size() + 2.0 * pad);
+        ui.painter().rect_filled(r, theme::RADIUS, OVERLAY);
+        ui.painter().galley(r.min + pad, g, theme::TEXT);
+    }
+    let strips: Vec<&str> = [(waiting.offline, OFFLINE_STRIP), (waiting.no_picture, NO_PICTURE_STRIP), (waiting.loading, LOADING_STRIP)]
+        .into_iter()
+        .filter_map(|(on, s)| on.then_some(s))
+        .collect();
+    let top = Rect::from_min_max(inner.min, pos2(in_rect.left().max(inner.left() + 1.0) + ZOOM_BUTTON, in_rect.top() - theme::SPACE_XS));
+    ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
+        ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+        for s in strips {
+            egui::Frame::new().fill(OVERLAY).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_XS as i8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(s).text_style(TextStyle::Small).color(theme::TEXT));
+            });
+        }
+        legend(ui, view, marks);
+    });
+}
+
+/// What the marks mean: this marker (when one is selected), the markers on this floor,
+/// those on another.
+fn legend(ui: &mut Ui, view: &MapView, marks: &MapMarks) {
+    let mut rows: Vec<(u8, String)> = Vec::new();
+    if marks.selected.is_some() {
+        rows.push((0, "this marker".into()));
+    }
+    rows.push((1, format!("your markers, {}", floor_name(view.plane))));
+    rows.push((2, "on another floor".into()));
+    egui::Frame::new().fill(OVERLAY).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_XS as i8)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::SPACE_XS, 2.0);
+        for (kind, text) in rows {
+            ui.horizontal(|ui| {
+                let side = ui.text_style_height(&TextStyle::Small) * 0.7;
+                let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                let p = ui.painter();
+                match kind {
+                    0 => {
+                        p.rect_stroke(r, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Inside);
+                    }
+                    1 => {
+                        p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x00, 0xff, 0xff, 115), Stroke::new(1.0, MARKER), StrokeKind::Inside);
+                    }
+                    _ => {
+                        let c = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                        p.extend(egui::Shape::dashed_line(&c, Stroke::new(1.0, MARKER), 2.5, 1.5));
+                    }
+                }
+                ui.label(RichText::new(text).text_style(TextStyle::Small).color(theme::TEXT));
+            });
+        }
+    });
+}
+
+/// The floor switch: the four floors side by side, each with how many markers `counts`
+/// has on it ("2 here", "none here"); tapping one shows it. Returns whether it changed.
+pub fn floors(ui: &mut Ui, plane: &mut u8, counts: [usize; FLOORS]) -> bool {
+    let small = TextStyle::Small.resolve(ui.style());
+    let h = (2.0 * ui.text_style_height(&TextStyle::Small) + 2.0 * theme::SPACE_XS).max(widgets::min_touch()).max(theme::TOUCH);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    ui.painter().rect(rect, theme::RADIUS, theme::INSET, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+    let w = rect.width() / FLOORS as f32;
+    let mut changed = false;
+    for (f, &n) in counts.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(rect.left() + w * f as f32, rect.top()), vec2(w, h));
+        let name = floor_name(f as u8);
+        let sub = if n == 0 { "none here".to_string() } else { format!("{n} here") };
+        let on = usize::from(*plane) == f;
+        let resp = ui.interact(cell, ui.make_persistent_id(("hl-floor", f)), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, format!("{name}, {sub}")));
+        if resp.clicked() && !on {
+            *plane = f as u8;
+            changed = true;
+        }
+        let p = ui.painter().with_clip_rect(cell);
+        if on {
+            p.rect_filled(cell.shrink(1.0), 0.0, theme::SELECTED_FILL);
+            p.hline(cell.shrink(1.0).x_range(), cell.bottom() - 2.0, Stroke::new(2.0, theme::GOLD));
+        } else if resp.hovered() {
+            p.rect_filled(cell.shrink(1.0), 0.0, theme::HOVER_FILL);
+        }
+        let ink = if on { theme::HEADING } else { theme::TEXT };
+        let top = p.layout_no_wrap(name.clone(), small.clone(), ink);
+        let below = p.layout_no_wrap(sub, small.clone(), if n == 0 { theme::MUTED } else { theme::GOLD_INK });
+        let y = cell.center().y - (top.size().y + below.size().y) / 2.0;
+        let top_h = top.size().y;
+        p.galley(pos2(cell.center().x - top.size().x / 2.0, y), top, ink);
+        p.galley(pos2(cell.center().x - below.size().x / 2.0, y + top_h), below, theme::MUTED);
+        widgets::focus_ring(ui, &resp, cell.shrink(1.0));
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::from_min_size(pos2(100.0, 50.0), vec2(360.0, 600.0))
+    }
+
+    /// Within a fiftieth of a point (world positions in the thousands lose a little in f32).
+    fn close(a: Pos2, b: Pos2) -> bool {
+        (a - b).length() < 0.02
+    }
+
+    #[test]
+    fn world_screen_round_trip_north_up() {
+        let view = MapView { centre: pos2(3203.5, 3205.5), plane: 0, ppt: 18.0 };
+        let r = rect();
+        assert!(close(to_screen(&view, r, view.centre), r.center()), "the centre is in the middle");
+        // North is up: a tile further north is higher on the screen; east is right.
+        let north = to_screen(&view, r, pos2(3203.5, 3206.5));
+        let east = to_screen(&view, r, pos2(3204.5, 3205.5));
+        assert!(close(north, r.center() - vec2(0.0, 18.0)), "{north:?}");
+        assert!(close(east, r.center() + vec2(18.0, 0.0)), "{east:?}");
+        for p in [pos2(0.0, 0.0), pos2(123.4, 567.8), pos2(359.0, 599.0)] {
+            let s = r.min + p.to_vec2();
+            assert!(close(to_screen(&view, r, to_world(&view, r, s)), s), "{s:?} round trips");
+        }
+    }
+
+    #[test]
+    fn tile_under_pointer() {
+        let view = MapView { centre: pos2(3203.5, 3205.5), plane: 0, ppt: 20.0 };
+        let r = rect();
+        let c = r.center();
+        assert_eq!(tile_at(&view, r, c), Tile { x: 3203, y: 3205 });
+        // The tile spans half a tile (10 pt) each way from the middle.
+        assert_eq!(tile_at(&view, r, c + vec2(9.0, -9.0)), Tile { x: 3203, y: 3205 });
+        assert_eq!(tile_at(&view, r, c + vec2(11.0, 0.0)), Tile { x: 3204, y: 3205 });
+        assert_eq!(tile_at(&view, r, c + vec2(0.0, -11.0)), Tile { x: 3203, y: 3206 }, "up is north");
+        assert_eq!(tile_at(&view, r, c + vec2(-31.0, 31.0)), Tile { x: 3201, y: 3203 });
+        // The tile's drawn rect holds the point that names it.
+        let t = tile_rect(&view, r, 3201.0, 3203.0, 1.0);
+        assert!(t.contains(c + vec2(-35.0, 35.0)) && (t.width() - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zoom_keeps_point_under_cursor() {
+        let r = rect();
+        let mut view = MapView { centre: pos2(3203.5, 3205.5), plane: 0, ppt: 18.0 };
+        let at = r.center() + vec2(70.0, -130.0);
+        let before = to_world(&view, r, at);
+        zoom(&mut view, r, at, 1.7);
+        assert!((view.ppt - 18.0 * 1.7).abs() < 1e-3);
+        assert!(close(to_world(&view, r, at), before), "in");
+        zoom(&mut view, r, at, 0.4);
+        assert!(close(to_world(&view, r, at), before), "out");
+        // A pan moves the content with the pointer.
+        let s = to_screen(&view, r, before);
+        pan(&mut view, vec2(15.0, -8.0));
+        assert!(close(to_screen(&view, r, before), s + vec2(15.0, -8.0)));
+    }
+
+    #[test]
+    fn zoom_clamped() {
+        let r = rect();
+        let mut view = MapView::default();
+        zoom(&mut view, r, r.center(), 100.0);
+        assert_eq!(view.ppt, MAX_PPT, "never closer than 48 pt a tile");
+        zoom(&mut view, r, r.center(), 0.001);
+        assert_eq!(view.ppt, LEAST_PPT, "a phone's map may go out to 4 pt a tile");
+        // A large map: no more than 20 regions in view anywhere, however far out.
+        for size in [vec2(860.0, 700.0), vec2(1500.0, 1000.0), vec2(2560.0, 1400.0), vec2(5000.0, 3000.0)] {
+            let big = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let least = least_ppt(size);
+            assert!((LEAST_PPT..=MAX_PPT).contains(&least), "{size:?}: {least}");
+            let mut v = MapView::default();
+            zoom(&mut v, big, big.center(), 0.001);
+            assert!((v.ppt - least).abs() < 1e-3, "{size:?}: clamped to {least}, not {}", v.ppt);
+            for dx in 0..8 {
+                for dy in 0..8 {
+                    v.centre = pos2(3200.0 + dx as f32 * 7.3, 3200.0 + dy as f32 * 9.1);
+                    let n = regions_in_view(&v, big).len();
+                    assert!(n <= MAX_REGIONS, "{size:?} at {:?}: {n} regions", v.centre);
+                }
+            }
+            // And not needlessly close: a little farther would let more in somewhere.
+            if least > LEAST_PPT && least < MAX_PPT {
+                assert!(!fits(size, least * 0.98), "{size:?}: {least} is the farthest that fits");
+            }
+        }
+        // The world's edge: regions are never asked for outside it.
+        let mut edge = MapView { centre: pos2(1.0, 1.0), plane: 0, ppt: LEAST_PPT };
+        pan(&mut edge, vec2(5000.0, -5000.0));
+        assert_eq!(edge.centre, pos2(0.0, 0.0));
+        assert!(regions_in_view(&edge, r).iter().all(|&(x, y)| x < 3 && y < 3));
+    }
+}

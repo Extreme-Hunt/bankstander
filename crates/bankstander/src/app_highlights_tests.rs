@@ -4,10 +4,13 @@
 
 use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
+use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
-use crate::ui::highlights::{BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
+use crate::ui::map::{tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
+use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
+use osrs_items::IconError;
 
 const DESKTOP: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
 const PHONE: egui::Vec2 = egui::Vec2::new(360.0, 800.0);
@@ -384,7 +387,7 @@ fn toggled(h: &AppHarness, label: &str) -> bool {
 
 #[test]
 fn tapping_a_marker_selects_it_and_back_lets_go() {
-    let mut h = on_highlights("hl-select", PHONE, sample());
+    let mut h = on_highlights("hl-select", DESKTOP, sample());
     to_markers(&mut h);
     assert!(!toggled(&h, "3210, 3200"));
     press_label(&mut h, "3210, 3200");
@@ -433,6 +436,294 @@ fn ctrl_f_focuses_highlights_search() {
     assert!(focused(&h), "Ctrl+F focuses the search");
 }
 
+// ---- The map -------------------------------------------------------------------
+
+/// A made-up map picture (never a real one): 256×256, a colour per floor, in a checker
+/// of 8-tile squares shifted per region.
+fn picture(k: TileKey) -> Result<Vec<u8>, IconError> {
+    let base: [u8; 3] = [[74, 107, 48], [96, 92, 70], [70, 84, 104], [100, 70, 90]][usize::from(k.floor) % 4];
+    let img = image::RgbaImage::from_fn(256, 256, |x, y| {
+        let odd = (x / 32 + y / 32 + u32::from(k.rx) + u32::from(k.ry)) % 2 == 1;
+        let s = if odd { 14 } else { 0 };
+        image::Rgba([base[0] + s, base[1] + s, base[2] + s, 255])
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    Ok(png)
+}
+
+/// No region has a picture (a 404).
+fn no_picture(_: TileKey) -> Result<Vec<u8>, IconError> {
+    Err(IconError::NotFound)
+}
+
+/// The map's pictures from `fetch`, cached in a folder of this test's own.
+fn use_tiles(h: &mut AppHarness, tag: &str, fetch: Fetch) {
+    let dir = std::env::temp_dir().join(format!("bankstander-hl-map-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().as_mut().unwrap().map_tiles = MapTiles::new(&dir, fetch);
+}
+
+/// The app at `size` on Tile markers, its map pictures from `fetch`.
+fn on_map(tag: &str, size: egui::Vec2, read: Arc<HighlightsRead>, fetch: Fetch) -> AppHarness {
+    let mut h = on_highlights(tag, size, read);
+    use_tiles(&mut h, tag, fetch);
+    to_markers(&mut h);
+    h
+}
+
+fn view(h: &AppHarness) -> MapView {
+    app(h).highlights.map_for_test()
+}
+
+fn map_rect(h: &AppHarness) -> Rect {
+    h.get_by_label("Map").rect()
+}
+
+fn map_shown(h: &AppHarness) -> bool {
+    h.query_by_label("Map").is_some()
+}
+
+/// Steps until `text` is painted (or isn't, with `shown` false).
+fn step_until_painted(h: &mut AppHarness, text: &str, shown: bool) {
+    crate::test_support::wait_until(&format!("{text:?} painted: {shown}"), || {
+        h.run_steps(1);
+        shows(h, text) == shown
+    });
+}
+
+/// The last frame's rects outlined in the markers' cyan.
+fn marker_rects(h: &AppHarness) -> Vec<Rect> {
+    fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Rect(r) if r.stroke.color == egui::Color32::from_rgb(0, 255, 255) => out.push(r.rect),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, &mut out);
+    }
+    out
+}
+
+/// The last frame's lines of `colour` inside `within`, and its meshes with a texture
+/// other than the fonts'.
+fn lines_and_pictures(h: &AppHarness, colour: egui::Color32, within: Rect) -> (usize, usize) {
+    fn walk(s: &egui::Shape, colour: egui::Color32, within: Rect, out: &mut (usize, usize)) {
+        match s {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == colour && within.expand(1.0).contains(points[0]) => out.0 += 1,
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => out.1 += 1,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, colour, within, out)),
+            _ => {}
+        }
+    }
+    let mut out = (0, 0);
+    for cs in &h.output().shapes {
+        walk(&cs.shape, colour, within, &mut out);
+    }
+    out
+}
+
+#[test]
+fn tap_marker_opens_map_on_it() {
+    let mut h = on_map("hl-map-open", PHONE, sample(), picture);
+    assert!(!map_shown(&h), "a phone's list has no map beside it");
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    assert!(map_shown(&h), "the tap opened the map page");
+    assert!(h.query_by_role_and_label(Role::Button, "Back to tile markers").is_some());
+    assert!(h.query_by_label("3203, 3205").is_none(), "the list is not drawn under the page");
+    let v = view(&h);
+    assert_eq!((v.centre, v.plane, v.ppt), (egui::pos2(3210.5, 3200.5), 1, OPEN_PPT), "centred on the marker, on its floor");
+    assert!(shows(&h, "Around 3232, 3232"), "the title is its place");
+    assert!(shows(&h, "3210, 3200 \u{b7} Floor 1"), "with its position and floor below");
+    // The marker is drawn in the map's middle, outlined (selected) and filled (its floor).
+    let r = map_rect(&h);
+    assert!(marker_rects(&h).iter().any(|m| m.contains(r.center()) && (m.width() - OPEN_PPT).abs() < 1.0), "{:?}", marker_rects(&h));
+}
+
+#[test]
+fn back_and_escape_close_map_page() {
+    let lines: Vec<String> = (0..40).map(|i| format!("0,{i},1")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let mut h = on_map("hl-map-back", PHONE, read_of(&files(&[], &[("50_50_thl.json", &lines)])), crate::map_tiles::no_network);
+    super::bring_into_view(&mut h, "3230, 3201");
+    h.run_steps(2);
+    let before = h.get_by_label("3230, 3201").rect();
+    assert!(h.query_by_label("3200, 3201").is_none(), "scrolled down the list");
+    press_label(&mut h, "3230, 3201");
+    h.run_steps(2);
+    assert!(map_shown(&h));
+    press_button(&mut h, "Back to tile markers");
+    h.run_steps(2);
+    assert!(!map_shown(&h), "Back closed the map page");
+    assert_eq!(app(&h).screen, Screen::Highlights);
+    assert_eq!(h.get_by_label("3230, 3201").rect(), before, "the list kept its scroll");
+    assert!(toggled(&h, "3230, 3201"), "and its selection");
+    press_label(&mut h, "3230, 3201");
+    h.run_steps(2);
+    assert!(map_shown(&h));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!map_shown(&h), "Escape closed it");
+    assert_eq!(h.get_by_label("3230, 3201").rect(), before);
+    assert!(toggled(&h, "3230, 3201"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!toggled(&h, "3230, 3201"), "the next Escape lets the marker go");
+    assert_eq!(app(&h).screen, Screen::Highlights);
+}
+
+#[test]
+fn desktop_row_centres_map() {
+    let mut h = on_map("hl-map-desktop", DESKTOP, sample(), picture);
+    assert!(map_shown(&h), "the map beside the list");
+    let r = map_rect(&h);
+    assert!((360.0..=421.0).contains(&r.left()), "the list is 360 to 420 pt wide: {r:?}");
+    assert!(h.get_by_label("3203, 3205").rect().right() <= r.left(), "the list at the map's left");
+    assert!(h.query_by_role_and_label(Role::Button, "Back to tile markers").is_none());
+    // Nothing picked: the first place's first marker.
+    assert_eq!(view(&h).centre, egui::pos2(2934.5, 3282.5));
+    assert!(shows(&h, "Around 2912, 3296"));
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    let v = view(&h);
+    assert_eq!((v.centre, v.plane), (egui::pos2(3210.5, 3200.5), 1), "a picked row centres the map, on its floor");
+    assert!(map_shown(&h) && toggled(&h, "3210, 3200"), "the list stays, the row selected");
+    assert!(shows(&h, "Around 3232, 3232") && shows(&h, "3210, 3200 \u{b7} Floor 1"));
+    // NPC highlights: no map.
+    let tags = tab_label(&h, "NPC highlights");
+    press_label(&mut h, &tags);
+    h.run_steps(2);
+    assert!(!map_shown(&h));
+    // No markers: the hint where the map would be.
+    set_read(&mut h, read_of(&files(&[BANKER], &[])));
+    to_markers(&mut h);
+    assert!(!map_shown(&h));
+    assert!(shows(&h, MAP_HINT));
+    assert!(shows(&h, NO_MARKERS));
+}
+
+#[test]
+fn wheel_zooms_drag_pans_hover_shows_position() {
+    let mut h = on_map("hl-map-input", DESKTOP, sample(), picture);
+    let r = map_rect(&h);
+    let at = r.center() + vec2(60.0, -40.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    let v0 = view(&h);
+    let t = tile_at(&v0, r, at);
+    assert!(shows(&h, &format!("{}, {}", t.x, t.y)), "the hovered tile's position shows");
+    let w0 = to_world(&v0, r, at);
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 120.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
+    h.run_steps(12);
+    let v1 = view(&h);
+    assert!(v1.ppt > v0.ppt * 1.2, "the wheel zoomed in: {} -> {}", v0.ppt, v1.ppt);
+    assert!((to_world(&v1, r, at) - w0).length() < 0.05, "about the pointer");
+    super::bank_tests::drag(&mut h, at, at + vec2(-100.0, 50.0));
+    let v2 = view(&h);
+    let moved = to_screen(&v2, r, w0);
+    assert!((moved - (at + vec2(-100.0, 50.0))).length() < 1.5, "the drag panned with the pointer: {moved:?}");
+    // The drag gave the map the keyboard: - zooms out, an arrow pans.
+    h.key_press(egui::Key::Minus);
+    h.run_steps(2);
+    assert!(view(&h).ppt < v2.ppt, "- zooms out");
+    let before = view(&h).centre;
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(view(&h).centre.x > before.x, "→ looks east");
+    // The ± buttons.
+    let ppt = view(&h).ppt;
+    press_button(&mut h, "Zoom in");
+    h.run_steps(2);
+    assert!(view(&h).ppt > ppt);
+    assert!(h.get_by_role_and_label(Role::Button, "Zoom in").rect().width() >= 44.0);
+}
+
+#[test]
+fn offline_strip_over_grid() {
+    let mut h = on_map("hl-map-offline", PHONE, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    let r = map_rect(&h);
+    let strip = painted(&h, OFFLINE_STRIP)[0].0;
+    assert!(r.contains_rect(strip), "the strip is over the map: {strip:?} in {r:?}");
+    assert!(!shows(&h, NO_PICTURE_STRIP), "offline is not no picture");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    let (lines, pictures) = lines_and_pictures(&h, theme::BORDER, r);
+    assert!(lines > 10, "a grid on the plain background: {lines} lines");
+    assert_eq!(pictures, 0);
+    assert!(marker_rects(&h).iter().any(|m| m.contains(r.center())), "the markers are drawn anyway");
+}
+
+/// Offline, the map keeps asking: a repaint about 30 s on, when the pictures are asked for
+/// again (and come back with the network), with no input meanwhile.
+#[test]
+fn offline_map_asks_again_after_30s() {
+    let mut h = on_map("hl-map-retry", PHONE, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    h.run_steps(1);
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    // At most: other tests' native text requests (a global) may ask for sooner.
+    assert!(delay <= std::time::Duration::from_secs(31), "asked again within about 30 s: {delay:?}");
+}
+
+#[test]
+fn no_picture_strip() {
+    let mut h = on_map("hl-map-none", PHONE, sample(), no_picture);
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, NO_PICTURE_STRIP, true);
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    assert!(!shows(&h, OFFLINE_STRIP), "no picture is not offline");
+    let r = map_rect(&h);
+    assert!(lines_and_pictures(&h, theme::BORDER, r).0 > 10, "a grid where the pictures would be");
+    assert!(!marker_rects(&h).is_empty());
+}
+
+#[test]
+fn loading_while_pending() {
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    fn slow(k: TileKey) -> Result<Vec<u8>, IconError> {
+        GATE.pass();
+        picture(k)
+    }
+    let mut h = on_map("hl-map-loading", PHONE, sample(), slow);
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(3);
+    assert!(shows(&h, LOADING_STRIP), "Loading map… while the pictures are fetched");
+    assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP), "loading is neither offline nor no picture");
+    assert!(!marker_rects(&h).is_empty(), "the markers are drawn meanwhile");
+    GATE.open();
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    h.run_steps(2);
+    let r = map_rect(&h);
+    assert!(lines_and_pictures(&h, theme::BORDER, r).1 > 0, "the pictures are drawn");
+    assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP));
+}
+
+#[test]
+fn floor_switch_counts() {
+    // Around 3232, 3232: two on the ground, one on floor 1; another place has one on floor 2.
+    let read = read_of(&files(&[], &[("50_50_thl.json", &["0,3,5", "0,4,5", "1,10,0"]), ("45_51_thl.json", &["2,54,18"])]));
+    let mut h = on_map("hl-map-floors", PHONE, read, picture);
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(2);
+    for (label, on) in [("Ground, 2 here", true), ("Floor 1, 1 here", false), ("Floor 2, none here", false), ("Floor 3, none here", false)] {
+        let n = h.get_by_role_and_label(Role::RadioButton, label);
+        assert_eq!(n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), on, "{label}");
+    }
+    let centre = view(&h).centre;
+    press_label(&mut h, "Floor 1, 1 here");
+    h.run_steps(2);
+    let v = view(&h);
+    assert_eq!((v.plane, v.centre), (1, centre), "the floor changes, the centre stays");
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Floor 1, 1 here").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+}
+
 // ---- Screenshots -----------------------------------------------------------------
 
 /// A fuller folder for the review PNGs: six tags, markers in three regions, a kept file.
@@ -467,4 +758,35 @@ fn highlights_screenshots() {
         h.run_steps(2);
         save(&mut h, &format!("hl-4.3-empty-{suffix}.png"));
     }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn map_screenshots() {
+    for (tag, size, ppp, suffix) in [("hl-map-shot-phone", PHONE, 2.0, "phone"), ("hl-map-shot-desktop", DESKTOP, 1.0, "desktop")] {
+        let mut h = shot_harness(tag, size, ppp);
+        set_read(&mut h, shot_read());
+        use_tiles(&mut h, tag, picture);
+        h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+        h.run_steps(2);
+        to_markers(&mut h);
+        press_label(&mut h, "2934, 3282");
+        step_until_painted(&mut h, LOADING_STRIP, false);
+        let at = map_rect(&h).center() + vec2(40.0, 30.0);
+        h.hover_at(at);
+        h.run_steps(3);
+        save(&mut h, &format!("hl-4.5-map-{suffix}.png"));
+    }
+    let mut h = shot_harness("hl-map-shot-offline", PHONE, 2.0);
+    set_read(&mut h, shot_read());
+    use_tiles(&mut h, "hl-map-shot-offline", crate::map_tiles::no_network);
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(2);
+    to_markers(&mut h);
+    press_label(&mut h, "2934, 3282");
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "hl-4.5-offline-phone.png");
 }

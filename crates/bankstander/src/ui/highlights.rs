@@ -6,6 +6,10 @@
 //! that isn't shown (files the app doesn't read, files it can't, lines of another shape)
 //! is listed muted under the lists, with why; a folder that can't be read says so.
 //!
+//! A tapped tile marker is shown on the map (`ui::map`): on a phone the map is a page of
+//! its own (Back returns to the list as it was), on a wide window it sits beside the
+//! list and a picked row centres it (with none picked it shows the first place).
+//!
 //! Only shown: nothing here edits. The rows are drawn only where they are in view, so a
 //! folder of thousands of markers costs a frame what a few do.
 
@@ -15,10 +19,12 @@ use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Te
 use osrs_formats::{floor_name, options_line, region_of, Highlights, KeptWhy};
 
 use crate::app::count_label;
-use crate::highlights_state::PlaceCache;
+use crate::highlights_state::{Place, PlaceCache};
+use crate::map_tiles::MapTiles;
 use crate::session::HighlightsRead;
 use crate::text_input;
 use crate::ui::layout::{self, Room, READABLE_W};
+use crate::ui::map::{self, MapMarks, MapView, FLOORS};
 use crate::ui::{session_bar, theme, widgets};
 
 /// The tabs' names (each shown with its count).
@@ -39,6 +45,15 @@ pub(crate) const KEPT_HEAD: &str = "Not shown, kept as they are";
 pub(crate) const TAGS_UNREADABLE: &str = "The NPC highlights file can't be read.";
 /// A region's tile markers file is there but can't be read.
 pub(crate) const MARKERS_UNREADABLE: &str = "Some tile marker files can't be read.";
+
+/// Where the map would be beside the list, with no tile marked.
+pub(crate) const MAP_HINT: &str = "Pick a marker to see it on the map.";
+/// The map page's way back.
+const BACK_TO_LIST: &str = "Back to tile markers";
+/// The tile markers' list beside the map: this share of the width, within these.
+const LIST_SHARE: f32 = 0.35;
+const LIST_MIN_W: f32 = 360.0;
+const LIST_MAX_W: f32 = 420.0;
 
 /// Whether rows have a remove ✕: not while the screen only shows.
 const REMOVABLE: bool = false;
@@ -65,6 +80,13 @@ pub struct HighlightsView {
     selected: Option<usize>,
     /// The frame this screen was last drawn in: a gap means a new visit.
     drawn: Option<u64>,
+    /// Where the map looks.
+    map: MapView,
+    /// Narrow: the map page is open (over the list, which keeps its scroll).
+    map_open: bool,
+    /// The map has been put somewhere this visit (else, with no marker picked, it goes to
+    /// the first place).
+    map_placed: bool,
 }
 
 /// One row of a list: all are one height, so only those in view are laid out.
@@ -84,9 +106,19 @@ enum Row {
 }
 
 impl HighlightsView {
-    /// Back (or Escape): a tapped marker is let go first; else nothing of its own to close.
+    /// Back (or Escape): the map page closes first, then a tapped marker is let go; else
+    /// nothing of its own to close.
     pub fn back(&mut self) -> bool {
+        if std::mem::take(&mut self.map_open) {
+            return true;
+        }
         self.selected.take().is_some()
+    }
+
+    /// Where the map looks (tests).
+    #[cfg(test)]
+    pub(crate) fn map_for_test(&self) -> MapView {
+        self.map
     }
 
     /// The marker tapped, if one is (tests).
@@ -102,13 +134,17 @@ impl HighlightsView {
     }
 
     /// `read`: the open account's Highlights. `menus_built`: whether the game menus are
-    /// (without them no map labels can be).
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool) {
+    /// (without them no map labels can be). `tiles`: the map's pictures.
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool, tiles: &mut MapTiles) {
         // No action bar (nothing to add yet): the job strip on its own.
         session_bar::job_strip(ui, room);
         let frame = ui.ctx().cumulative_frame_nr();
-        let mut entering = self.drawn.is_none_or(|f| f + 1 < frame);
+        let entering = self.drawn.is_none_or(|f| f + 1 < frame);
         self.drawn = Some(frame);
+        if entering {
+            self.map_open = false;
+            self.map_placed = false;
+        }
         let h = match &**read {
             HighlightsRead::Read(h) => h,
             HighlightsRead::Unreadable(why) => {
@@ -116,6 +152,52 @@ impl HighlightsView {
                 return widgets::note(ui, RichText::new(text).color(theme::DANGER));
             }
         };
+        if self.places.stale_for(read) {
+            // Another read: its markers may differ.
+            self.selected = None;
+            self.map_open = false;
+            self.map_placed = false;
+        }
+        let beside = room.size.map_beside() && self.tab == Tab::Markers;
+        if self.map_open && !beside && self.selected.is_some() {
+            let places = self.places.places(read, None, entering);
+            if map_pane(ui, &mut self.map, tiles, h, places, self.selected, true) {
+                self.map_open = false;
+            }
+            return;
+        }
+        self.map_open = false;
+        let tapped = if beside {
+            let w = (ui.available_width() * LIST_SHARE).clamp(LIST_MIN_W, LIST_MAX_W);
+            let tapped = egui::Panel::left("hl-list")
+                .exact_size(w)
+                .resizable(false)
+                .frame(Frame::new().fill(theme::BG))
+                .show(ui, |ui| self.list(ui, read, h, menus_built, entering))
+                .inner;
+            egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+                let places = self.places.places(read, None, false);
+                let subject = self.selected.or_else(|| places.first().and_then(|p| p.markers.first().copied()));
+                if let Some(m) = subject.filter(|_| !self.map_placed) {
+                    self.map.centre_on(&h.markers[m]);
+                    self.map_placed = true;
+                }
+                map_pane(ui, &mut self.map, tiles, h, places, self.selected, false);
+            });
+            tapped
+        } else {
+            self.list(ui, read, h, menus_built, entering)
+        };
+        if let Some(m) = tapped {
+            self.selected = Some(m);
+            self.map.centre_on(&h.markers[m]);
+            self.map_placed = true;
+            self.map_open = !beside;
+        }
+    }
+
+    /// The tabs, the search and the list; returns the tile marker tapped.
+    fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, mut entering: bool) -> Option<usize> {
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         let sides = Margin { top: 0, ..margin };
         let counts = [format!("{TAGS_TAB} \u{b7} {}", h.tags.len()), format!("{MARKERS_TAB} \u{b7} {}", h.markers.len())];
@@ -144,9 +226,6 @@ impl HighlightsView {
                 ui.add_space(theme::SPACE_XS);
             })
         });
-        if self.places.stale_for(read) {
-            self.selected = None;
-        }
         // The map labels arrive with Task 4.6: until then places are named by position.
         let places = self.places.places(read, None, entering);
         let needle = self.filter.trim().to_lowercase();
@@ -208,11 +287,51 @@ impl HighlightsView {
                 })
             });
         });
-        if let Some(m) = tapped {
-            self.selected = Some(m);
-        }
+        tapped
     }
+}
 
+/// The map, with its title (the place; the marker's position and floor below), the floor
+/// switch and, as a page (`page`), a way back: of the `selected` marker, else of the
+/// first place, else the hint to pick one. Returns whether Back was tapped.
+fn map_pane(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, h: &Highlights, places: &[Place], selected: Option<usize>, page: bool) -> bool {
+    let subject = selected.or_else(|| places.first().and_then(|p| p.markers.first().copied()));
+    let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: theme::SPACE_S as i8 };
+    let Some(m) = subject else {
+        Frame::new().inner_margin(margin).show(ui, |ui| widgets::muted(ui, MAP_HINT));
+        return false;
+    };
+    let place = places.iter().find(|p| p.markers.contains(&m));
+    let mut back = false;
+    Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if page && widgets::back_button(ui, BACK_TO_LIST).clicked() {
+                back = true;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let title = place.map_or("", |p| p.name.as_str());
+                ui.add(egui::Label::new(RichText::new(title).text_style(TextStyle::Body).color(theme::HEADING)).truncate());
+                let sub = match selected {
+                    Some(s) => {
+                        let mk = &h.markers[s];
+                        format!("{}, {} \u{b7} {}", mk.x, mk.y, floor_name(mk.plane))
+                    }
+                    None => place.map_or_else(String::new, |p| count_label(p.markers.len(), "tile")),
+                };
+                ui.label(RichText::new(sub).text_style(TextStyle::Small).color(theme::MUTED));
+            });
+        });
+        ui.add_space(theme::SPACE_S);
+        let mut counts = [0; FLOORS];
+        for &i in place.map_or(&[][..], |p| p.markers.as_slice()) {
+            counts[usize::from(h.markers[i].plane).min(FLOORS - 1)] += 1;
+        }
+        map::floors(ui, &mut view.plane, counts);
+    });
+    // Tapping the map marks nothing yet (Phase 5 uses `tapped`).
+    let _out = map::map(ui, view, tiles, &MapMarks { markers: &h.markers, selected });
+    back
 }
 
 /// The files of `tab`'s own list that are there but can't be read (not JSON, too large),

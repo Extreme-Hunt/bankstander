@@ -8,6 +8,7 @@ pub mod bank;
 pub mod picker;
 pub mod ground;
 pub mod highlights;
+pub mod map;
 pub mod session_bar;
 pub mod settings;
 pub mod update_banner;
