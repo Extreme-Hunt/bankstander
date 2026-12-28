@@ -168,3 +168,13 @@ same three ticks; written kinds found by name.
   set when any of its files is edited, or an exact restore from that set removes the others.
   Also correct the `list_set_tree` doc (fs.rs): a set with nothing else readable isn't listed,
   and a prune still removes the set's other files (only the unreadable folder stays).
+- Operations on a folder kind (from Task 2.4): the per-file paths are in place (`names_of`
+  lists a folder kind's files in the game or copy folder, a listing that fails is a failed
+  line or stops the target), but damage and version checks skip a file of no game file kind
+  (`Kind::single` is None), and `Conflict`/`Unchecked` still name a `FileKind`, so
+  `target_conflicts` skips such files (the record holds none of them yet either): give them a
+  name before Highlights is pushed. `copy_conflicts` takes a folder kind's names from the
+  source's copy, not its game folder (which the pull before the push refreshes the copy from):
+  compare by the game folder's names. A push writes the copy's files but never removes a game
+  file the copy lacks (see `remove_game_file` above). A pull's line for a file in a folder
+  names the folder (`current/<key>/Highlights/`).
