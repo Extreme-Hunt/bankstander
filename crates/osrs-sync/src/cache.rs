@@ -331,6 +331,112 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    /// Always asked (it may give the folder its owner and label, or find one in the way);
+    /// a folder made or found is a folder after, added (empty) to a listing of its folder
+    /// this job made; one that fails is forgotten.
+    fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+        let r = self.inner.create_game_dir(p);
+        let mut m = self.memo();
+        match &r {
+            Ok(()) if m.made_in_listed(p) => {}
+            Ok(()) => {
+                m.forget(p);
+                m.is_dir.insert(p.to_path_buf(), true);
+            }
+            Err(_) => m.forget(p),
+        }
+        r
+    }
+
+    /// Kept in line as `remove_files` is.
+    fn remove_game_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
+        let rs = self.inner.remove_game_files(paths);
+        let mut m = self.memo();
+        for (p, r) in paths.iter().zip(&rs) {
+            match r {
+                Ok(()) => m.removed(p),
+                Err(_) => m.forget(p),
+            }
+        }
+        rs
+    }
+
+    /// Only what this job hasn't read yet (or knows is missing) is asked, in one batch,
+    /// and remembered as `read` remembers it.
+    fn read_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+        let mut known: Vec<Option<io::Result<Vec<u8>>>> = Vec::with_capacity(paths.len());
+        let mut ask = Vec::new();
+        {
+            let m = self.memo();
+            for p in paths {
+                let k = match m.read.get(p) {
+                    Some(Some(d)) => Some(Ok(d.clone())),
+                    Some(None) => Some(Err(Self::not_found(p))),
+                    None if matches!(m.info.get(p), Some(None)) || m.listed_missing(p) => Some(Err(Self::not_found(p))),
+                    None => None,
+                };
+                if k.is_none() {
+                    ask.push(p.clone());
+                }
+                known.push(k);
+            }
+        }
+        let mut asked = if ask.is_empty() { Vec::new() } else { self.inner.read_many(&ask) }.into_iter();
+        let mut m = self.memo();
+        paths
+            .iter()
+            .zip(known)
+            .map(|(p, k)| match k {
+                Some(r) => r,
+                None => {
+                    let r = asked.next().unwrap_or_else(|| Err(io::Error::other("no answer")));
+                    match &r {
+                        Ok(d) => {
+                            m.read.insert(p.clone(), Some(d.clone()));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            m.read.insert(p.clone(), None);
+                        }
+                        Err(_) => {}
+                    }
+                    r
+                }
+            })
+            .collect()
+    }
+
+    /// Only the folders this job hasn't listed yet are asked, in one batch, and
+    /// remembered as `list_entries` remembers them.
+    fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
+        let mut known: Vec<Option<Vec<Entry>>> = Vec::with_capacity(dirs.len());
+        let mut ask = Vec::new();
+        {
+            let m = self.memo();
+            for d in dirs {
+                let k = m.entries.get(d).cloned();
+                if k.is_none() {
+                    ask.push(d.clone());
+                }
+                known.push(k);
+            }
+        }
+        let mut asked = if ask.is_empty() { Vec::new() } else { self.inner.list_entries_many(&ask) }.into_iter();
+        let mut m = self.memo();
+        dirs.iter()
+            .zip(known)
+            .map(|(d, k)| match k {
+                Some(e) => Ok(e),
+                None => {
+                    let r = asked.next().unwrap_or_else(|| Err(io::Error::other("no answer")));
+                    if let Ok(e) = &r {
+                        m.entries.insert(d.clone(), e.clone());
+                    }
+                    r
+                }
+            })
+            .collect()
+    }
+
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         if self.memo().known_dir(p) == Some(true) {
             return Ok(());
@@ -698,6 +804,75 @@ mod tests {
         fs.recheck_root();
         c.inner.put("/d/a.dat", b"again");
         assert_eq!(fs.read(Path::new("/d/a.dat")).unwrap(), b"again");
+    }
+
+    /// Many reads or listings ask only what this job doesn't know yet, in one call, and
+    /// answer for the single ones after; a game folder made or game files removed are
+    /// kept in line, and one that fails is forgotten.
+    #[test]
+    fn many_reads_and_game_changes_are_kept_in_line() {
+        let (c, fs) = setup();
+        let (a, gone, b) = (PathBuf::from("/d/a.dat"), PathBuf::from("/d/gone.dat"), PathBuf::from("/d/sub/b.dat"));
+        assert_eq!(fs.read(&a).unwrap(), b"one");
+        c.reset();
+        let got = fs.read_many(&[a.clone(), gone.clone(), b.clone()]);
+        assert_eq!(got[0].as_ref().unwrap(), b"one");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(got[2].as_ref().unwrap(), b"two");
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("read_many", 1)]), "only what wasn't read yet");
+        c.reset();
+        assert_eq!(fs.read(&b).unwrap(), b"two");
+        assert_eq!(fs.read(&gone).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(fs.read_many(&[a.clone(), b.clone()]).iter().all(Result::is_ok));
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        // An error is not remembered.
+        c.inner.put("/x/f.dat", b"f");
+        c.inner.fail_reads_under("/x");
+        assert!(fs.read_many(&[PathBuf::from("/x/f.dat")])[0].is_err());
+        c.inner.clear_failures();
+        assert_eq!(fs.read_many(&[PathBuf::from("/x/f.dat")])[0].as_ref().unwrap(), b"f");
+        c.reset();
+        let (d, sub, nope) = (PathBuf::from("/d"), PathBuf::from("/d/sub"), PathBuf::from("/nope"));
+        assert_eq!(fs.list_entries(&sub).unwrap().len(), 1);
+        let got = fs.list_entries_many(&[d.clone(), sub.clone(), nope.clone()]);
+        assert_eq!(got[0].as_ref().unwrap().len(), 2, "{got:?}");
+        assert_eq!(got[1].as_ref().unwrap().len(), 1);
+        assert_eq!(got[2].as_ref().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_entries", 1), ("list_entries_many", 1)]));
+        c.reset();
+        assert_eq!(fs.list_entries(&d).unwrap().len(), 2);
+        assert!(fs.list_entries_many(&[d.clone(), sub.clone()]).iter().all(Result::is_ok));
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        // A game folder made in a listed folder is in the listing, and empty; one already
+        // there changes nothing.
+        fs.create_game_dir(Path::new("/d/Highlights")).unwrap();
+        fs.create_game_dir(&sub).unwrap();
+        assert_eq!(c.of("create_game_dir"), 2, "always asked");
+        c.reset();
+        assert!(fs.is_dir(Path::new("/d/Highlights")).unwrap());
+        assert!(fs.list_entries(Path::new("/d/Highlights")).unwrap().is_empty());
+        assert_eq!(fs.list_entries(&d).unwrap().len(), 3);
+        assert_eq!(fs.list_entries(&sub).unwrap().len(), 1);
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        // One that fails is asked afresh.
+        c.inner.fail_writes_under("/d/H2");
+        assert!(fs.create_game_dir(Path::new("/d/H2")).is_err());
+        c.inner.clear_failures();
+        c.reset();
+        assert!(!fs.is_dir(Path::new("/d/H2")).unwrap());
+        assert_eq!(fs.list_entries(&d).unwrap().len(), 3);
+        assert_eq!(c.of("list_entries"), 1, "{:?}", c.calls());
+        // Game files removed are gone; one refused is asked afresh.
+        fs.write(Path::new("/d/Highlights/x.json"), b"x").unwrap();
+        let got = fs.remove_game_files(&[PathBuf::from("/d/Highlights/x.json"), sub.clone()]);
+        assert!(got[0].is_ok() && got[1].is_err(), "{got:?}");
+        c.reset();
+        assert!(fs.info(Path::new("/d/Highlights/x.json")).unwrap().is_none());
+        assert!(fs.list_entries(Path::new("/d/Highlights")).unwrap().is_empty());
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        assert!(fs.is_dir(&sub).unwrap());
+        assert_eq!(fs.list_entries(&sub).unwrap().len(), 1);
+        assert_eq!(c.of("list_entries"), 1, "the refused folder asked again: {:?}", c.calls());
     }
 
     /// A write that fails leaves nothing remembered about the file or its folder.

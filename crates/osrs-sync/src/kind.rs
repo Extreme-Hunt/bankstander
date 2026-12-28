@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::fs::{EntryKind, FileInfo, Fs};
+use crate::fs::{Entry, EntryKind, FileInfo, Fs};
 use crate::layout::FileKind;
 
 /// A kind of game data the app carries for an account.
@@ -151,7 +151,13 @@ pub(crate) fn one_name(name: &str) -> io::Result<RelName> {
 /// none of its files. A missing folder (a sure `NotFound`) has none.
 fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelName>> {
     let Shape::Folder { dir, .. } = shape else { return Ok(Vec::new()) };
-    let entries = match fs.list_entries(&base.join(dir)) {
+    names_listed(shape, dir, fs.list_entries(&base.join(dir)))
+}
+
+/// The files of a folder-shaped `shape` in its folder `dir`, from that folder's listing
+/// `listed` (see [`folder_names`]).
+fn names_listed(shape: &Shape, dir: &str, listed: io::Result<Vec<Entry>>) -> io::Result<Vec<RelName>> {
+    let entries = match listed {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -166,23 +172,48 @@ fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelNa
     Ok(names)
 }
 
-/// `shape`'s files in folder `base` and their bytes ([`names_in`], then each read). A
-/// file listed that can't be read (gone meanwhile included) is an error.
+/// `shape`'s files in folder `base` and their bytes ([`names_in`], then all read in one
+/// batch, [`Fs::read_many`]: on the phone one root command). A file listed that can't be
+/// read (gone meanwhile included), or a batch that answers for fewer, is an error.
 pub fn read_set(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
-    names_in(fs, shape, base)?.into_iter().map(|n| fs.read(&n.path_in(base)).map(|d| (n, d))).collect()
+    let names = names_in(fs, shape, base)?;
+    if names.is_empty() {
+        return Ok(FileSet::new());
+    }
+    let paths: Vec<PathBuf> = names.iter().map(|n| n.path_in(base)).collect();
+    let read = fs.read_many(&paths);
+    if read.len() != names.len() {
+        return Err(io::Error::other(format!("{} files read of {}", read.len(), names.len())));
+    }
+    names.into_iter().zip(read).map(|(n, r)| r.map(|d| (n, d))).collect()
 }
 
 /// For each `(shape, base)`, its files in `base` and what they are, sorted by name (empty
-/// when it has none), in order. Every file is checked in one batch ([`Fs::stat_many`], on
-/// the phone one root command); each folder is listed first. Strict as [`names_in`]: a
-/// set whose folder can't be listed or a file can't be checked is an error.
+/// when it has none), in order. Every folder is listed first, all in one batch
+/// ([`Fs::list_entries_many`]), then every file is checked in one ([`Fs::stat_many`]): on
+/// the phone one root command each (none without a folder or a file). Strict as
+/// [`names_in`]: a set whose folder can't be listed or a file can't be checked is an
+/// error.
 pub fn stat_sets(fs: &dyn Fs, sets: &[(Shape, PathBuf)]) -> Vec<io::Result<Vec<(RelName, FileInfo)>>> {
-    // Each set's names to check (a folder's listed first), or why it can't be.
+    let folders: Vec<PathBuf> = sets
+        .iter()
+        .filter_map(|(shape, base)| match shape {
+            Shape::Folder { dir, .. } => Some(base.join(dir)),
+            Shape::One(_) => None,
+        })
+        .collect();
+    let listed = if folders.is_empty() { Vec::new() } else { fs.list_entries_many(&folders) };
+    let whole = listed.len() == folders.len();
+    let mut listed = listed.into_iter();
+    // Each set's names to check (a folder's from its listing), or why it can't be.
     let named: Vec<io::Result<Vec<RelName>>> = sets
         .iter()
-        .map(|(shape, base)| match shape {
+        .map(|(shape, _)| match shape {
             Shape::One(name) => one_name(name).map(|r| vec![r]),
-            Shape::Folder { .. } => folder_names(fs, shape, base),
+            Shape::Folder { dir, .. } => match listed.next().filter(|_| whole) {
+                Some(l) => names_listed(shape, dir, l),
+                None => Err(io::Error::other(format!("{dir}/ not listed"))),
+            },
         })
         .collect();
     let paths: Vec<PathBuf> =
@@ -360,5 +391,98 @@ mod tests {
         fs.reset();
         assert!(stat_sets(&fs, &[]).is_empty());
         assert_eq!(fs.total(), 0);
+    }
+
+    /// A folder's files are read in one batch ([`Fs::read_many`]), and every folder of
+    /// many sets is listed in one ([`Fs::list_entries_many`]): on the phone one root
+    /// command each, however many files or sets. Sets of one file list nothing.
+    #[test]
+    fn read_set_and_stat_sets_batch() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        for f in ["a.json", "b.json", "c.json", "skip.txt"] {
+            mem.put(&format!("/a/Tst/{f}"), f.as_bytes());
+        }
+        mem.put("/a/entryswaps.dat", b"12345");
+        mem.put("/b/Tst/z.json", b"zzz");
+        mem.mkdir("/c");
+        mem.put("/d/Tst/x.json", b"x");
+        mem.fail_reads_under("/d/Tst");
+        let fs = Counting::new(mem);
+        let base = Path::new("/a");
+        let set = read_set(&fs, &TST, base).unwrap();
+        assert_eq!(set.keys().cloned().collect::<Vec<_>>(), rels(&["Tst/a.json", "Tst/b.json", "Tst/c.json"]));
+        assert_eq!(set[&rel("Tst/b.json")], b"b.json");
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_entries", 1), ("read_many", 1)]));
+        fs.reset();
+        assert_eq!(read_set(&fs, &TST, Path::new("/c")).unwrap(), FileSet::new());
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_entries", 1)]), "nothing to read, no batch");
+        fs.reset();
+        let one = Shape::One("entryswaps.dat");
+        let sets = [(TST, "/a"), (one, "/a"), (TST, "/b"), (TST, "/c"), (TST, "/d")].map(|(s, b)| (s, PathBuf::from(b)));
+        let got = stat_sets(&fs, &sets);
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_entries_many", 1), ("stat_many", 1)]));
+        let shown: Vec<Result<Vec<String>, ()>> = got.into_iter().map(|r| r.map(|v| v.into_iter().map(|(n, _)| n.to_string()).collect()).map_err(|_| ())).collect();
+        let ok = |v: &[&str]| Ok(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(shown, vec![ok(&["Tst/a.json", "Tst/b.json", "Tst/c.json"]), ok(&["entryswaps.dat"]), ok(&["Tst/z.json"]), ok(&[]), Err(())]);
+        fs.reset();
+        stat_sets(&fs, &[(one, PathBuf::from("/a")), (one, PathBuf::from("/b"))]);
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("stat_many", 1)]), "no folder, no listing");
+    }
+
+    /// A batch read that answers fewer files than asked, or a file it can't read, is an
+    /// error, never a smaller set.
+    #[test]
+    fn read_set_never_shrinks() {
+        struct Short(MemFs);
+        impl Fs for Short {
+            fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+                self.0.read(p)
+            }
+            fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+                self.0.write(p, d)
+            }
+            fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
+                self.0.info(p)
+            }
+            fn is_dir(&self, p: &Path) -> io::Result<bool> {
+                self.0.is_dir(p)
+            }
+            fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+                self.0.create_dir_all(p)
+            }
+            fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
+                self.0.fix_app_perms(p)
+            }
+            fn game_running(&self) -> io::Result<bool> {
+                self.0.game_running()
+            }
+            fn stop_game(&self) -> io::Result<()> {
+                self.0.stop_game()
+            }
+            fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+                self.0.list_dir(p)
+            }
+            fn list_entries(&self, p: &Path) -> io::Result<Vec<crate::fs::Entry>> {
+                self.0.list_entries(p)
+            }
+            fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+                self.0.remove_dir_all(p)
+            }
+            fn read_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+                paths.iter().skip(1).map(|p| self.0.read(p)).collect()
+            }
+            fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<io::Result<Vec<crate::fs::Entry>>> {
+                dirs.iter().skip(1).map(|d| self.0.list_entries(d)).collect()
+            }
+        }
+        let mem = MemFs::new();
+        mem.put("/a/Tst/a.json", b"1");
+        mem.put("/a/Tst/b.json", b"2");
+        mem.put("/b/Tst/c.json", b"3");
+        let fs = Short(mem);
+        assert!(read_set(&fs, &TST, Path::new("/a")).is_err());
+        let got = stat_sets(&fs, &[(TST, PathBuf::from("/a")), (TST, PathBuf::from("/b"))]);
+        assert!(got.iter().all(Result::is_err), "{got:?}");
     }
 }

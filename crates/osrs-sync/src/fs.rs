@@ -50,6 +50,36 @@ pub trait Fs {
     fn create_dir(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't make {}", p.display())))
     }
+    /// Makes the game's folder `p` (a kind's folder in an account's `users/<id>`, such as
+    /// `Highlights/`) for the game to write in. Its folder must be a real folder (not a
+    /// link; missing is `NotFound`): no folder above `p` is ever made. A real folder at `p`
+    /// is fine (nothing done); a file or a link there is an error. On the phone one root
+    /// command, which gives the new folder its folder's owner and mode and the SELinux
+    /// context `restorecon` gives it (else its folder's, through `chcon`), and removes it
+    /// again if any of that fails, so the game never finds a folder it can't write in. An
+    /// `Fs` that can't refuses (the default).
+    fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't make {}", p.display())))
+    }
+    /// Removes each of `paths`, a game file (a plain file; a folder or a link is refused,
+    /// never followed), in order: on the phone one root command per chunk, each path
+    /// checked for links as a write's is. For removing the game files a folder kind's
+    /// set lacks, once they are backed up; [`Fs::remove_file`] and [`Fs::remove_files`]
+    /// stay the backups' own. An `Fs` that can't refuses (the default).
+    fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        paths.iter().map(|p| Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))).collect()
+    }
+    /// [`Fs::read`] of each of `paths`, in order: on the phone one root command (per chunk
+    /// of many). `NotFound` only when a file is surely missing; a read that fails, or a
+    /// file that changed while it was read, is an error of another kind.
+    fn read_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+        paths.iter().map(|p| self.read(p)).collect()
+    }
+    /// [`Fs::list_entries`] of each of `dirs`, in order, each as strict: on the phone one
+    /// root command (per chunk of many).
+    fn list_entries_many(&self, dirs: &[std::path::PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
+        dirs.iter().map(|d| self.list_entries(d)).collect()
+    }
     /// `Some(warning)` carries a non-fatal warning.
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>>;
     fn game_running(&self) -> io::Result<bool>;
@@ -103,11 +133,10 @@ pub trait Fs {
     /// folder-shaped kinds), each as an entry `<sub>/<name>` beside that subfolder's own:
     /// a third level only there (a link, a file, or a folder of another name is never
     /// looked into; nor is a folder in a named one). Without names, the deep listing. On
-    /// the phone one root command. Strict like `list_entries_deep` where a listing can
-    /// fail (here, the default and `LocalFs`: a named subfolder that can't be listed is an
-    /// error). On the phone (`RootFs`) the third level is matched by name patterns, so a
-    /// named subfolder root can't read lists as empty: its set then shows that kind with
-    /// no files, and Delete… or a prune keeps the set (its folder can't be emptied).
+    /// the phone one root command. Strict like `list_entries_deep`, everywhere: a named
+    /// subfolder that can't be listed (on the phone, one root can't read, though the
+    /// third level is matched by name patterns there) fails the whole listing, never
+    /// lists as empty, so no set ever shows a kind it can't read as complete and empty.
     fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
         let mut tree = self.list_entries_deep(dir)?;
         for (e, kids) in tree.iter_mut().filter(|(e, _)| e.kind == EntryKind::Dir) {
@@ -201,6 +230,18 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn create_dir(&self, p: &Path) -> io::Result<()> {
         (**self).create_dir(p)
+    }
+    fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+        (**self).create_game_dir(p)
+    }
+    fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        (**self).remove_game_files(paths)
+    }
+    fn read_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+        (**self).read_many(paths)
+    }
+    fn list_entries_many(&self, dirs: &[std::path::PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
+        (**self).list_entries_many(dirs)
     }
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
         (**self).fix_app_perms(p)
@@ -531,6 +572,28 @@ impl Fs for LocalFs {
     }
     fn create_dir(&self, p: &Path) -> io::Result<()> {
         std::fs::create_dir(p)
+    }
+    /// Its folder, and anything at `p`, checked without following a link; then one
+    /// `create_dir` (a folder above it is never made).
+    fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+        let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).ok_or_else(|| not_a_folder(p))?;
+        match std::fs::symlink_metadata(parent) {
+            Ok(m) if m.is_dir() => {}
+            Ok(m) if m.file_type().is_symlink() => return Err(symlink_refused(parent)),
+            Ok(_) => return Err(not_a_folder(parent)),
+            Err(e) => return Err(e),
+        }
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.is_dir() => Ok(()),
+            Ok(m) if m.file_type().is_symlink() => Err(symlink_refused(p)),
+            Ok(_) => Err(not_a_folder(p)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::create_dir(p),
+            Err(e) => Err(e),
+        }
+    }
+    /// Each as `remove_file`: a plain file only, never a folder or a link.
+    fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        paths.iter().map(|p| self.remove_file(p)).collect()
     }
     fn fix_app_perms(&self, _p: &Path) -> io::Result<Option<String>> {
         Ok(None)
@@ -906,6 +969,26 @@ mod mem {
             st.dirs.insert(p);
             Ok(())
         }
+        fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+            let p = pnorm(p);
+            let mut st = self.state.lock().unwrap();
+            if blocked(&st, &p) {
+                return Err(denied());
+            }
+            match parent(&p) {
+                Some(d) if st.dirs.contains(d) => {}
+                Some(d) if st.files.contains_key(d) => return Err(io::Error::other(format!("MemFs: {d} is not a folder"))),
+                _ => return Err(io::Error::from(io::ErrorKind::NotFound)),
+            }
+            if st.files.contains_key(&p) {
+                return Err(io::Error::other(format!("MemFs: {p} is not a folder")));
+            }
+            st.dirs.insert(p);
+            Ok(())
+        }
+        fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            paths.iter().map(|p| self.remove_file(p)).collect()
+        }
         fn fix_app_perms(&self, _p: &Path) -> io::Result<Option<String>> {
             Ok(None)
         }
@@ -1116,6 +1199,31 @@ pub mod counting {
             self.count("create_dir");
             self.inner.create_dir(p)
         }
+        fn create_game_dir(&self, p: &Path) -> io::Result<()> {
+            self.count("create_game_dir");
+            self.inner.create_game_dir(p)
+        }
+        /// One call (one root command on the phone), however many paths; none for none.
+        fn remove_game_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            if !paths.is_empty() {
+                self.count("remove_game_files");
+            }
+            self.inner.remove_game_files(paths)
+        }
+        /// One call (one root command on the phone), however many paths; none for none.
+        fn read_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Vec<u8>>> {
+            if !paths.is_empty() {
+                self.count("read_many");
+            }
+            self.inner.read_many(paths)
+        }
+        /// One call (one root command on the phone), however many folders; none for none.
+        fn list_entries_many(&self, dirs: &[std::path::PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
+            if !dirs.is_empty() {
+                self.count("list_entries_many");
+            }
+            self.inner.list_entries_many(dirs)
+        }
         fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
             self.count("fix_app_perms");
             self.inner.fix_app_perms(p)
@@ -1191,6 +1299,7 @@ pub mod counting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn list_dir_names_children_only() {
@@ -1877,5 +1986,164 @@ mod tests {
         let dir = scratch("rmdir");
         rmdir_case(&LocalFs, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link at `at` to `target` (a folder with `dir`), if this host lets one be made
+    /// (Windows needs Developer Mode or admin).
+    fn try_link(target: &Path, at: &Path, dir: bool) -> bool {
+        #[cfg(unix)]
+        let made = {
+            let _ = dir;
+            std::os::unix::fs::symlink(target, at).is_ok()
+        };
+        #[cfg(windows)]
+        let made = if dir { std::os::windows::fs::symlink_dir(target, at).is_ok() } else { std::os::windows::fs::symlink_file(target, at).is_ok() };
+        #[cfg(not(any(unix, windows)))]
+        let made = false;
+        if !made {
+            eprintln!("link case skipped: no symlinks on this host");
+        }
+        made
+    }
+
+    /// A game folder is made in a real folder only, never with a folder above it; a real
+    /// folder there already is fine, a file there is an error and stays.
+    fn game_dir_case(fs: &dyn Fs, dir: &Path) {
+        let users = dir.join("users").join("1");
+        assert_eq!(fs.create_game_dir(&users.join("Highlights")).unwrap_err().kind(), io::ErrorKind::NotFound, "its folder is missing");
+        assert!(!fs.is_dir(&dir.join("users")).unwrap(), "nothing above it made");
+        fs.create_dir_all(&users).unwrap();
+        fs.create_game_dir(&users.join("Highlights")).unwrap();
+        assert!(fs.is_dir(&users.join("Highlights")).unwrap());
+        fs.write(&users.join("Highlights").join("groups_hl.json"), b"{}").unwrap();
+        fs.create_game_dir(&users.join("Highlights")).unwrap();
+        assert_eq!(fs.read(&users.join("Highlights").join("groups_hl.json")).unwrap(), b"{}", "a folder there is kept as it is");
+        fs.write(&users.join("plain"), b"f").unwrap();
+        assert!(fs.create_game_dir(&users.join("plain")).is_err(), "a file is no folder");
+        assert_eq!(fs.read(&users.join("plain")).unwrap(), b"f");
+        assert!(fs.create_game_dir(&users.join("plain").join("Highlights")).is_err(), "its folder is a file");
+    }
+
+    #[test]
+    fn create_game_dir_makes_one_folder_only() {
+        game_dir_case(&MemFs::new(), Path::new("/g"));
+        let dir = scratch("game-dir");
+        game_dir_case(&LocalFs, &dir);
+        // Links: neither the folder nor its folder may be one.
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        if try_link(&real, &dir.join("users").join("1").join("Linked"), true) {
+            assert!(LocalFs.create_game_dir(&dir.join("users").join("1").join("Linked")).is_err());
+            assert!(LocalFs.create_game_dir(&dir.join("users").join("1").join("Linked").join("Highlights")).is_err());
+            assert!(!real.join("Highlights").exists(), "nothing made through the link");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let fs = MemFs::new();
+        fs.mkdir("/g/users/1");
+        fs.fail_writes_under("/g/users/1/Highlights");
+        assert_eq!(fs.create_game_dir(Path::new("/g/users/1/Highlights")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!fs.is_dir(Path::new("/g/users/1/Highlights")).unwrap());
+        // The trait's default refuses.
+        assert_eq!(Plain(MemFs::new(), "").create_game_dir(Path::new("/g")).unwrap_err().kind(), io::ErrorKind::Unsupported);
+    }
+
+    /// Game files go one by one, plain files only: a folder, a missing file and a link are
+    /// each refused alone (a link's target left as it is).
+    fn remove_game_case(fs: &dyn Fs, dir: &Path, link: Option<&Path>) {
+        fs.create_dir_all(&dir.join("Highlights").join("sub")).unwrap();
+        fs.write(&dir.join("Highlights").join("a_thl.json"), b"a").unwrap();
+        fs.write(&dir.join("Highlights").join("b_thl.json"), b"b").unwrap();
+        let mut paths = vec![dir.join("Highlights").join("a_thl.json"), dir.join("Highlights").join("sub"), dir.join("Highlights").join("gone.json"), dir.join("Highlights").join("b_thl.json")];
+        paths.extend(link.map(Path::to_path_buf));
+        let got = fs.remove_game_files(&paths);
+        assert_eq!(got.len(), paths.len());
+        assert!(got[0].is_ok() && got[3].is_ok(), "{got:?}");
+        assert!(got[1].is_err() && got[2].is_err(), "{got:?}");
+        if link.is_some() {
+            assert!(got[4].is_err(), "a link: {got:?}");
+        }
+        assert!(fs.info(&paths[0]).unwrap().is_none() && fs.info(&paths[3]).unwrap().is_none());
+        assert!(fs.is_dir(&paths[1]).unwrap(), "a folder is never removed");
+        assert!(fs.remove_game_files(&[]).is_empty());
+    }
+
+    #[test]
+    fn remove_game_files_refuses_links_and_folders() {
+        remove_game_case(&MemFs::new(), Path::new("/u/1"), None);
+        let dir = scratch("rm-game");
+        let target = dir.join("elsewhere.json");
+        std::fs::write(&target, b"not ours").unwrap();
+        std::fs::create_dir_all(dir.join("Highlights")).unwrap();
+        let link = dir.join("Highlights").join("link_thl.json");
+        let linked = try_link(&target, &link, false);
+        remove_game_case(&LocalFs, &dir, linked.then_some(link.as_path()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"not ours");
+        if linked {
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Counted as one call (one root command on the phone); the default refuses.
+        let c = counting::Counting::new(MemFs::new());
+        c.inner.put("/u/a.json", b"1");
+        c.inner.put("/u/b.json", b"2");
+        assert!(c.remove_game_files(&[PathBuf::from("/u/a.json"), PathBuf::from("/u/b.json")]).iter().all(Result::is_ok));
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("remove_game_files", 1)]));
+        let plain = Plain(MemFs::new(), "");
+        plain.0.put("/u/a.json", b"1");
+        assert_eq!(plain.remove_game_files(&[PathBuf::from("/u/a.json")])[0].as_ref().unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(plain.0.get("/u/a.json").unwrap(), b"1");
+    }
+
+    /// Many files read, or many folders listed, as one by one: in order, missing as
+    /// `NotFound` only when it is, a failed read or listing an error of another kind.
+    fn many_case(fs: &dyn Fs, dir: &Path) {
+        fs.create_dir_all(&dir.join("h")).unwrap();
+        fs.create_dir_all(&dir.join("empty")).unwrap();
+        fs.write(&dir.join("h").join("a.json"), b"{\"a\":[]}").unwrap();
+        fs.write(&dir.join("h").join("e.json"), b"").unwrap();
+        fs.write(&dir.join("plain"), b"p").unwrap();
+        let paths = [dir.join("h").join("a.json"), dir.join("h").join("gone.json"), dir.join("h").join("e.json"), dir.join("nope").join("x.json")];
+        let got = fs.read_many(&paths);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].as_ref().unwrap(), b"{\"a\":[]}");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(got[2].as_ref().unwrap(), b"");
+        assert_eq!(got[3].as_ref().unwrap_err().kind(), io::ErrorKind::NotFound, "its folder missing too");
+        assert!(fs.read_many(&[]).is_empty());
+        let dirs = [dir.join("h"), dir.join("nope"), dir.join("empty"), dir.join("plain")];
+        let got = fs.list_entries_many(&dirs);
+        assert_eq!(got.len(), 4);
+        assert_eq!(sorted(got[0].as_ref().unwrap().clone()), vec![e("a.json", EntryKind::File, 8), e("e.json", EntryKind::File, 0)]);
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(got[2].as_ref().unwrap().is_empty());
+        assert!(got[3].as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound), "a file is no folder: {:?}", got[3]);
+        for (d, r) in dirs.iter().zip(&got) {
+            assert_eq!(r.as_ref().ok().map(|v| sorted(v.clone())), fs.list_entries(d).ok().map(sorted), "{d:?}");
+        }
+        assert!(fs.list_entries_many(&[]).is_empty());
+    }
+
+    #[test]
+    fn read_many_and_list_entries_many_answer_as_one_by_one() {
+        many_case(&MemFs::new(), Path::new("/m"));
+        many_case(&Plain(MemFs::new(), ""), Path::new("/m"));
+        let dir = scratch("many");
+        many_case(&LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A read or a listing that fails is not missing.
+        let fs = MemFs::new();
+        fs.put("/m/h/a.json", b"1");
+        fs.fail_reads_under("/m/h");
+        assert!(fs.read_many(&[PathBuf::from("/m/h/a.json")])[0].as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound));
+        assert!(fs.list_entries_many(&[PathBuf::from("/m/h")])[0].as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound));
+        // One call each, however many; none for none.
+        let c = counting::Counting::new(MemFs::new());
+        c.inner.put("/m/a", b"1");
+        c.inner.put("/m/b", b"2");
+        c.read_many(&[PathBuf::from("/m/a"), PathBuf::from("/m/b")]);
+        c.list_entries_many(&[PathBuf::from("/m"), PathBuf::from("/m")]);
+        c.read_many(&[]);
+        c.list_entries_many(&[]);
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_entries_many", 1), ("read_many", 1)]));
     }
 }

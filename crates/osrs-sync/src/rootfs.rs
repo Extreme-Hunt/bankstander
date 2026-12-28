@@ -428,19 +428,193 @@ fn remove_files_scripts(paths: &[PathBuf]) -> Vec<(usize, String)> {
 /// each chunk's paths counted and its script, numbering them from 0 (see
 /// [`remove_one_piece`]). Globbing is off, so an error's words are printed as they are.
 fn remove_scripts(paths: &[PathBuf], script: fn(&Path) -> String) -> Vec<(usize, String)> {
+    chunk_scripts(paths, REMOVE_PREFIX, |i, p| remove_one_piece(i, p, script))
+}
+
+/// Scripts of `prefix` and then `piece(i, path)` for each of `paths`, in chunks of at most
+/// [`REMOVE_CHUNK_PATHS`] paths and [`REMOVE_CHUNK_BYTES`] bytes (a path too long for that
+/// goes alone), in order: each chunk's paths counted and its script, numbering them from 0
+/// in each chunk. Every batch over paths (removals, reads, listings) is cut so: one root
+/// command per chunk, each bounded in size and in time.
+fn chunk_scripts(paths: &[PathBuf], prefix: &str, piece: impl Fn(usize, &Path) -> String) -> Vec<(usize, String)> {
     let mut out: Vec<(usize, String)> = Vec::new();
-    let mut cur = (0, String::from(REMOVE_PREFIX));
+    let mut cur = (0, String::from(prefix));
     for p in paths {
-        let mut piece = remove_one_piece(cur.0, p, script);
-        if cur.0 > 0 && (cur.0 == REMOVE_CHUNK_PATHS || cur.1.len() + piece.len() > REMOVE_CHUNK_BYTES) {
-            out.push(std::mem::replace(&mut cur, (0, String::from(REMOVE_PREFIX))));
-            piece = remove_one_piece(0, p, script);
+        let mut s = piece(cur.0, p);
+        if cur.0 > 0 && (cur.0 == REMOVE_CHUNK_PATHS || cur.1.len() + s.len() > REMOVE_CHUNK_BYTES) {
+            out.push(std::mem::replace(&mut cur, (0, String::from(prefix))));
+            s = piece(0, p);
         }
-        cur.1 += &piece;
+        cur.1 += &s;
         cur.0 += 1;
     }
     if cur.0 > 0 {
         out.push(cur);
+    }
+    out
+}
+
+/// A token for one batch's records ([`read_many_scripts`], [`list_entries_many_scripts`]),
+/// made afresh for each batch: a file's bytes or a listed name never holds it, so they
+/// never pass for a record.
+fn batch_token() -> String {
+    let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("OSRS_REC_{t:x}{:x}{:x}", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Where `needle` first is in `hay`.
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Where the line `needle` (which ends in a newline) first starts a line of `hay`, from
+/// its start.
+fn find_line(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = find_bytes(&hay[from..], needle) {
+        let at = from + at;
+        if at == 0 || hay[at - 1] == b'\n' {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// A root command that didn't run, as the error of each path it was for: never
+/// `NotFound` (an `su` binary that is missing is no missing file or folder).
+fn not_run(e: &std::io::Error, what: &str) -> std::io::Error {
+    let kind = if e.kind() == std::io::ErrorKind::NotFound { std::io::ErrorKind::Other } else { e.kind() };
+    std::io::Error::new(kind, format!("{ROOT_FAILED}{what}: {e}"))
+}
+
+/// Reads each of `paths` in scripts of chunks (see [`chunk_scripts`]), each file as one
+/// record (see [`parse_read_many`]) marked by `token`. Each file `i` first gets its own
+/// symlink checks (as in [`no_symlinks`], builtins only): a link prints `T <i> L`. Then one
+/// `stat -c '%F|%s'` (which never follows a link) tells what it is: missing only when
+/// `stat` says "No such file or directory" (`T <i> M`, as `missing_check`), any other
+/// failure `T <i> E <stat's words>`, anything but a plain file `T <i> E not a plain file`;
+/// a plain file prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's
+/// exit code>`. Globbing is off, so error words are printed as they are. Externals: one
+/// `stat` and one `cat` per file.
+fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
+    let prefix = format!(
+        "set -f; T={token}; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
+         __osrs_r() {{ if ! e=$(LC_ALL=C stat -c '%F|%s' -- \"$2\" 2>&1); then case \"$e\" in *'No such file or directory'*) echo \"$T $1 M\";; \
+         *) echo \"$T $1 E\" $e;; esac; return 0; fi; case \"$e\" in 'regular file|'*|'regular empty file|'*) ;; *) echo \"$T $1 E not a plain file\"; return 0;; esac; \
+         echo \"$T $1 D ${{e##*|}}\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; "
+    );
+    chunk_scripts(paths, &prefix, |i, p| {
+        let s = path_str(p);
+        format!("__osrs_c {i} {} && __osrs_r {i} {}; ", no_symlinks_args(&s), sh_quote(&s))
+    })
+}
+
+/// What a [`read_many_scripts`] script printed, for each of its `paths` in order, read by
+/// its records, never by searching a file's bytes: a `D` record's bytes are taken by its
+/// size, and must be followed by its end mark with exit code 0, else the file changed
+/// while it was read or its read failed (an error; the records after it are found again
+/// by `token`, which no file holds). `NotFound` only for a file it said is missing (`M`);
+/// a link (`L`), a failure (`E`) or no answer is an error of another kind. `success`: the
+/// command itself ran (not refused by `su`).
+fn parse_read_many(paths: &[PathBuf], token: &str, success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<Vec<u8>>> {
+    if !success {
+        return paths.iter().map(|_| Err(su_failure("su read failed", stdout, stderr))).collect();
+    }
+    let mut said: std::collections::HashMap<usize, std::io::Result<Vec<u8>>> = std::collections::HashMap::new();
+    let head = format!("{token} ");
+    let mut at = 0;
+    while at < stdout.len() {
+        let Some(start) = find_bytes(&stdout[at..], head.as_bytes()).map(|o| at + o) else { break };
+        if start > 0 && stdout[start - 1] != b'\n' {
+            at = start + 1;
+            continue;
+        }
+        let Some(nl) = stdout[start..].iter().position(|&b| b == b'\n') else { break };
+        let line = String::from_utf8_lossy(&stdout[start + head.len()..start + nl]).into_owned();
+        at = start + nl + 1;
+        let mut it = line.splitn(3, ' ');
+        let (Some(Ok(i)), Some(what)) = (it.next().map(str::parse::<usize>), it.next()) else { continue };
+        let rest = it.next().unwrap_or_default();
+        let r = match what {
+            "M" => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")),
+            "L" => Err(su_failure("su read failed", b"", SYMLINK)),
+            "E" => Err(su_failure("su read failed", b"", rest)),
+            "D" => {
+                let end_mark = format!("\n{token} {i} Z 0\n");
+                let whole = rest.parse::<usize>().ok().and_then(|size| {
+                    let end = at.checked_add(size)?;
+                    (end <= stdout.len() && stdout[end..].starts_with(end_mark.as_bytes())).then_some(end)
+                });
+                match whole {
+                    Some(end) => {
+                        let data = stdout[at..end].to_vec();
+                        at = end + end_mark.len();
+                        Ok(data)
+                    }
+                    None => {
+                        // Found again past its bytes by its end mark, if it came.
+                        let mark = format!("\n{token} {i} Z ");
+                        match find_bytes(&stdout[at..], mark.as_bytes()) {
+                            Some(q) => {
+                                let from = at + q + 1;
+                                at = stdout[from..].iter().position(|&b| b == b'\n').map_or(stdout.len(), |n| from + n + 1);
+                            }
+                            None => at = stdout.len(),
+                        }
+                        Err(std::io::Error::other(format!("{ROOT_FAILED}su read failed: the file changed while it was read, or could not be read whole")))
+                    }
+                }
+            }
+            _ => continue,
+        };
+        said.entry(i).or_insert(r);
+    }
+    (0..paths.len()).map(|i| said.remove(&i).unwrap_or_else(|| Err(std::io::Error::other(format!("{ROOT_FAILED}su read: no answer"))))).collect()
+}
+
+/// Lists each of `dirs` in scripts of chunks (see [`chunk_scripts`]): each folder `i` with
+/// its own [`list_entries_script`] in a subshell (its `cd` and `exit` its own), its output
+/// after a line `T <i> B` and before a newline and a line `T <i> Z <exit code> <its error
+/// words>` (its stderr, caught while its output passes on), `T` the batch's `token`.
+/// Globbing is on for the listings, off only while the error words are printed.
+fn list_entries_many_scripts(dirs: &[PathBuf], token: &str) -> Vec<(usize, String)> {
+    chunk_scripts(dirs, "", |i, d| {
+        format!(
+            "echo '{token} {i} B'; {{ e=$( ( {} ) 2>&1 >&3 3>&- ); r=$?; }} 3>&1; echo; set -f; echo '{token} {i} Z' \"$r\" $e; set +f; ",
+            list_entries_script(d)
+        )
+    })
+}
+
+/// What a [`list_entries_many_scripts`] script printed, for each of its `dirs` in order:
+/// each folder's output between its records, read as [`interpret_list_entries`] reads one
+/// listing (its exit code and error words as the command's); no answer is an error.
+/// `success`: the command itself ran (not refused by `su`).
+fn parse_list_entries_many(dirs: &[PathBuf], token: &str, success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<Vec<Entry>>> {
+    if !success {
+        return dirs.iter().map(|_| Err(su_failure("su listing failed", stdout, stderr))).collect();
+    }
+    let mut at = 0;
+    let mut out = Vec::with_capacity(dirs.len());
+    for i in 0..dirs.len() {
+        let head = format!("{token} {i} B\n");
+        let mark = format!("\n{token} {i} Z ");
+        let found = find_line(&stdout[at..], head.as_bytes()).and_then(|o| {
+            let start = at + o + head.len();
+            let q = find_bytes(&stdout[start..], mark.as_bytes())?;
+            let from = start + q + mark.len();
+            let nl = stdout[from..].iter().position(|&b| b == b'\n')?;
+            Some((start, start + q, from, from + nl))
+        });
+        let Some((start, end, from, line_end)) = found else {
+            out.push(Err(std::io::Error::other(format!("{ROOT_FAILED}su listing: no answer"))));
+            continue;
+        };
+        at = line_end + 1;
+        let line = String::from_utf8_lossy(&stdout[from..line_end]).into_owned();
+        let (code, words) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+        out.push(interpret_list_entries(code == "0", &stdout[start..end], words));
     }
     out
 }
@@ -627,7 +801,31 @@ fn list_set_tree_script(dir: &Path, sub: &[&str]) -> std::io::Result<String> {
         .iter()
         .flat_map(|s| PATTERNS.iter().flat_map(move |d| PATTERNS.iter().map(move |n| format!(" && __osrs_ld {} {d}/{}/{n}", sh_quote(&format!("{d}/{s}/{n}")), sh_quote(s)))))
         .collect();
-    Ok(format!("{} && printf '//\\n'{third}", list_entries_deep_script(dir)))
+    let named: Vec<String> = sub.iter().flat_map(|s| PATTERNS.iter().map(move |d| format!("{d}/{}", sh_quote(s)))).collect();
+    let check = if sub.is_empty() {
+        String::new()
+    } else {
+        format!(" && {} && {{ __osrs_rd {} || {{ echo {UNREADABLE} >&2; exit 1; }}; }}", readable_check(), named.join(" "))
+    };
+    Ok(format!("{} && printf '//\\n'{check}{third}", list_entries_deep_script(dir)))
+}
+
+/// Said (on stderr) by `list_set_tree_script` when a named subfolder can't be read.
+const UNREADABLE: &str = "OSRS_UNREADABLE";
+
+/// The set tree's shell function `__osrs_rd PATH…`: of its arguments (what the named
+/// subfolders' patterns matched), each real folder in a real folder (never a link, nor
+/// one in a link) is read with `ls -A` (its names thrown away), [`LIST_CHUNK`] to one
+/// `ls` (handed on by reference, as `chunked_groups` does), and it fails if any can't be.
+/// The third level is matched by name patterns, which list a folder root can't read as
+/// empty: this tells the two apart.
+fn readable_check() -> String {
+    format!(
+        "__osrs_rd() {{ __osrs_rr=; __osrs_rk=0; __osrs_ri=0; for x in \"$@\"; do __osrs_ri=$((__osrs_ri+1)); \
+         if [ -d \"$x\" ] && [ ! -L \"$x\" ] && [ ! -L \"${{x%/*}}\" ]; then __osrs_rr=\"$__osrs_rr \\\"\\${{$__osrs_ri}}\\\"\"; __osrs_rk=$((__osrs_rk+1)); \
+         if [ $__osrs_rk -ge {LIST_CHUNK} ]; then eval \"ls -A -- $__osrs_rr\" >/dev/null 2>&1 || return 1; __osrs_rr=; __osrs_rk=0; fi; fi; done; \
+         [ $__osrs_rk -eq 0 ] || eval \"ls -A -- $__osrs_rr\" >/dev/null 2>&1; }}"
+    )
 }
 
 /// The entries in `list_set_tree_script` output (see there): as [`parse_entries_deep`],
@@ -660,6 +858,8 @@ fn parse_set_tree(out: &[u8]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
 fn interpret_list_set_tree(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
     if success {
         parse_set_tree(stdout)
+    } else if stderr.lines().chain(String::from_utf8_lossy(stdout).lines()).any(|l| l.trim() == UNREADABLE) {
+        Err(std::io::Error::other(format!("{ROOT_FAILED}a folder in a backup set can't be read")))
     } else if said_not_found(stdout, stderr) {
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such folder"))
     } else {
@@ -739,6 +939,62 @@ fn interpret_create_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::
         Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "something by that name is there"))
     } else if said(NOT_FOUND) {
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "its folder is missing"))
+    } else {
+        Err(su_failure("su mkdir failed", stdout, stderr))
+    }
+}
+
+/// Said (on stderr) by `create_game_dir_script` when the new folder couldn't be removed
+/// after a failure (something was put in it meanwhile, which is never removed).
+const LEFT: &str = "the new folder could not be removed";
+
+/// Makes the game's folder `p` in one script, never a folder above it: its folder must be
+/// a real folder (missing says [`NOT_FOUND`], as `missing_check` tells it; anything else
+/// [`NOT_A_DIR`]); a real folder at `p` is fine (nothing done); a file or a link there
+/// says [`NOT_A_DIR`]. Else one plain `mkdir`. With `app_data` (the game's folders, see
+/// [`in_app_data`]) the new folder then gets its folder's owner (`chown -h`; else
+/// [`CHOWN_FAILED`]) and mode (`chmod`), and the SELinux context `restorecon` gives it,
+/// else its folder's (`chcon -h`): if any of that fails, the folder is removed again with
+/// `rmdir` (only while empty: anything put in it meanwhile stays, and [`LEFT`] is said)
+/// and the script fails, so the game never finds a folder it can't write in. The symlink
+/// guard runs first, as in every script.
+fn create_game_dir_script(p: &Path, app_data: bool) -> String {
+    let s = path_str(p);
+    let parent = s.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
+    let (n, par) = (sh_quote(&s), sh_quote(parent));
+    let mut out = format!(
+        "{}{}{{ [ -d {par} ] && [ ! -L {par} ]; }} || {{ echo {NOT_A_DIR} >&2; exit 1; }}; \
+         if [ -e {n} ] || [ -L {n} ]; then if [ -d {n} ] && [ ! -L {n} ]; then exit 0; fi; echo {NOT_A_DIR} >&2; exit 1; fi; \
+         mkdir -- {n}",
+        guard(p),
+        missing_check(&par)
+    );
+    if app_data {
+        out += &format!(
+            " || exit 1; g() {{ rmdir -- {n} 2>/dev/null || echo '{LEFT}' >&2; exit 1; }}; \
+             o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; \
+             m=$(stat -c %a -- {par}) || g; chmod -- \"$m\" {n} || g; \
+             restorecon -- {n} 2>/dev/null || {{ c=$(stat -c %C -- {par}) && chcon -h -- \"$c\" {n}; }} || g"
+        );
+    }
+    out
+}
+
+/// The result of running `create_game_dir_script`: `NotFound` only when it said the
+/// folder's folder is missing; a file or a link in the way, an owner that couldn't be
+/// given, or any other failure is an error of another kind (saying so when the new folder
+/// stayed).
+fn interpret_create_game_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<()> {
+    let said = |m: &str| stderr.lines().chain(String::from_utf8_lossy(stdout).lines()).any(|l| l.trim() == m);
+    let left = if said(LEFT) { format!("; {LEFT}") } else { String::new() };
+    if success {
+        Ok(())
+    } else if said(NOT_FOUND) {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "its folder is missing"))
+    } else if said(NOT_A_DIR) {
+        Err(std::io::Error::other("not a folder: a file or a link is in the way"))
+    } else if said(CHOWN_FAILED) {
+        Err(std::io::Error::other(format!("{ROOT_FAILED}the new folder could not be given its folder's owner{left}")))
     } else {
         Err(su_failure("su mkdir failed", stdout, stderr))
     }
@@ -1350,6 +1606,39 @@ impl RootFs {
     fn run_ok(&self, script: &str) -> std::io::Result<CmdOut> {
         self.shell().run_ok(script)
     }
+
+    /// Runs a batch over `paths`: those `shell_path` refuses fail alone, unsent; the rest
+    /// go in the chunks `scripts` makes, one root command each, read by `parse` (a command
+    /// that can't run fails each of its paths, never as `NotFound`: see [`not_run`]).
+    fn batch<T>(
+        &self,
+        paths: &[PathBuf],
+        scripts: impl Fn(&[PathBuf]) -> Vec<(usize, String)>,
+        parse: impl Fn(&[PathBuf], &CmdOut) -> Vec<std::io::Result<T>>,
+        what: &str,
+    ) -> Vec<std::io::Result<T>> {
+        let ask: Vec<PathBuf> = paths.iter().filter(|p| shell_path(p).is_ok()).cloned().collect();
+        let mut answers = Vec::with_capacity(ask.len());
+        let mut from = 0;
+        for (n, script) in scripts(&ask) {
+            let chunk = &ask[from..from + n];
+            from += n;
+            let mut got = match self.run(&script) {
+                Ok(out) => parse(chunk, &out),
+                Err(e) => chunk.iter().map(|_| Err(not_run(&e, what))).collect(),
+            };
+            got.resize_with(n, || Err(std::io::Error::other(format!("{ROOT_FAILED}{what}: no answer"))));
+            answers.extend(got);
+        }
+        let mut asked = answers.into_iter();
+        paths
+            .iter()
+            .map(|p| match shell_path(p) {
+                Err(e) => Err(e),
+                Ok(_) => asked.next().unwrap_or_else(|| Err(std::io::Error::other(format!("{ROOT_FAILED}{what}: no answer")))),
+            })
+            .collect()
+    }
 }
 
 impl Fs for RootFs {
@@ -1534,6 +1823,38 @@ impl Fs for RootFs {
         }
         let out = self.run(&create_dir_script(p))?;
         interpret_create_dir(out.success(), &out.stdout, &out.stderr_text())
+    }
+
+    /// One root command (see `create_game_dir_script`); in app data the new folder gets
+    /// its folder's owner, mode and SELinux context, or is removed again.
+    fn create_game_dir(&self, p: &Path) -> std::io::Result<()> {
+        if shell_path(p).is_err() || !plain_abs_path(p) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not making {}: not a plain absolute path", path_str(p))));
+        }
+        let out = self.run(&create_game_dir_script(p, in_app_data(&path_str(p))))?;
+        interpret_create_game_dir(out.success(), &out.stdout, &out.stderr_text())
+    }
+
+    /// One root command per chunk of them, each path removed as `remove_file_script`
+    /// removes one (a plain file only, links refused, checked in the same command). A path
+    /// `remove_file` would refuse fails alone.
+    fn remove_game_files(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
+        self.remove_in_chunks(paths, remove_file_script)
+    }
+
+    /// One root command per chunk of them (see `read_many_scripts`). A path `read` would
+    /// refuse fails alone; a command that can't run is no missing file.
+    fn read_many(&self, paths: &[PathBuf]) -> Vec<std::io::Result<Vec<u8>>> {
+        let token = batch_token();
+        self.batch(paths, |ask| read_many_scripts(ask, &token), |chunk, out| parse_read_many(chunk, &token, out.success(), &out.stdout, &out.stderr_text()), "su read failed")
+    }
+
+    /// One root command per chunk of them (see `list_entries_many_scripts`). A path
+    /// `list_entries` would refuse fails alone; a command that can't run is no missing
+    /// folder.
+    fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<std::io::Result<Vec<Entry>>> {
+        let token = batch_token();
+        self.batch(dirs, |ask| list_entries_many_scripts(ask, &token), |chunk, out| parse_list_entries_many(chunk, &token, out.success(), &out.stdout, &out.stderr_text()), "su listing failed")
     }
 
     /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
@@ -2422,6 +2743,228 @@ mod tests {
         assert_eq!(fs.list_set_tree(dir, &["../x"]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(fs.list_set_tree(Path::new("rel"), &["Tst"]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(scripts.lock().unwrap().len(), 2, "nothing run for those");
+    }
+
+    const GAME_DIR: &str = "/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1/Highlights";
+
+    /// A game folder is made with one `mkdir` (never `-p`) in a real folder, after the
+    /// symlink guard; in app data it then gets its folder's owner and mode and the context
+    /// `restorecon` gives it, else its folder's (`chcon`), and any failure after the
+    /// `mkdir` removes it again (`rmdir`: only while empty). One root command.
+    #[test]
+    fn create_game_dir_takes_parents_owner_and_label() {
+        let parent = GAME_DIR.rsplit_once('/').unwrap().0;
+        let (n, par) = (sh_quote(GAME_DIR), sh_quote(parent));
+        let s = create_game_dir_script(Path::new(GAME_DIR), true);
+        assert!(s.starts_with(&no_symlinks(GAME_DIR)), "{s}");
+        let at = |part: &str| s.find(part).unwrap_or_else(|| panic!("{part:?} not in {s}"));
+        let steps = [
+            missing_check(&par),
+            format!("{{ [ -d {par} ] && [ ! -L {par} ]; }} || {{ echo {NOT_A_DIR} >&2; exit 1; }}; "),
+            format!("if [ -e {n} ] || [ -L {n} ]; then if [ -d {n} ] && [ ! -L {n} ]; then exit 0; fi; echo {NOT_A_DIR} >&2; exit 1; fi; "),
+            format!("mkdir -- {n} || exit 1; "),
+            format!("g() {{ rmdir -- {n} 2>/dev/null || echo 'the new folder could not be removed' >&2; exit 1; }}; "),
+            format!("o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; "),
+            format!("m=$(stat -c %a -- {par}) || g; chmod -- \"$m\" {n} || g; "),
+            format!("restorecon -- {n} 2>/dev/null || {{ c=$(stat -c %C -- {par}) && chcon -h -- \"$c\" {n}; }} || g"),
+        ];
+        let places: Vec<usize> = steps.iter().map(|p| at(p)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "in order: {s}");
+        assert!(s.ends_with(steps[7].as_str()), "{s}");
+        assert!(!s.contains("mkdir -p") && !s.contains("rm -rf") && !s.contains("rm -f"), "{s}");
+        // Outside app data (no owner or label to keep), only the folder.
+        let plain = create_game_dir_script(Path::new(GAME_DIR), false);
+        assert!(plain.ends_with(&format!("mkdir -- {n}")), "{plain}");
+        assert!(!plain.contains("chown") && !plain.contains("restorecon") && !plain.contains("chcon"), "{plain}");
+        // What it said.
+        assert!(interpret_create_game_dir(true, b"", "").is_ok());
+        assert_eq!(interpret_create_game_dir(false, b"", "OSRS_NOT_FOUND\n").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let e = interpret_create_game_dir(false, b"", "OSRS_NOT_A_DIR\n").unwrap_err();
+        assert!(e.kind() != std::io::ErrorKind::NotFound && e.to_string().contains("not a folder"), "{e}");
+        let e = interpret_create_game_dir(false, b"", "OSRS_CHOWN_FAILED\n").unwrap_err();
+        assert!(e.to_string().contains("owner"), "{e}");
+        assert!(interpret_create_game_dir(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
+        assert!(interpret_create_game_dir(false, b"", "mkdir: Permission denied\n").unwrap_err().to_string().contains("Permission denied"));
+        // Through a root shell: one command, the app-data script; an odd path refused unsent.
+        let scripts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = scripts.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if s.contains("mkdir -- ") {
+                seen.lock().unwrap().push(s.to_string());
+            }
+            ok("")
+        });
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+        fs.create_game_dir(Path::new(GAME_DIR)).unwrap();
+        for bad in ["rel/Highlights", "/data/x/../Highlights", "/data/x/./Highlights"] {
+            assert_eq!(fs.create_game_dir(Path::new(bad)).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{bad}");
+        }
+        let got = scripts.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with(&s), "{}", got[0]);
+    }
+
+    /// Game files are removed as backups' files are, a plain file only (never a folder or
+    /// a link, each checked in the same command), one root command per chunk; a path that
+    /// isn't plain fails alone, unsent.
+    #[test]
+    fn root_remove_game_files_is_one_command_per_chunk() {
+        let paths: Vec<PathBuf> = (0..70).map(|i| PathBuf::from(format!("{GAME_DIR}/{i}_{i}_thl.json"))).collect();
+        let scripts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = scripts.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if !s.contains("set -f; ") {
+                return ok("");
+            }
+            seen.lock().unwrap().push(s.to_string());
+            let n = s.matches("then echo '").count();
+            let first = s.contains("/1_1_thl.json'");
+            ok(&(0..n).map(|i| if first && i == 1 { format!("{i} E not a plain file\n") } else { format!("{i} O\n") }).collect::<String>())
+        });
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+        let got = fs.remove_game_files(&paths);
+        let want = remove_files_scripts(&paths);
+        assert!(want.len() >= 2, "70 paths: at least two chunks");
+        let sent = scripts.lock().unwrap().clone();
+        assert_eq!(sent.len(), want.len(), "one command per chunk");
+        for (s, (_, w)) in sent.iter().zip(&want) {
+            assert!(s.ends_with(w.as_str()), "{s}");
+        }
+        assert!(sent[0].contains(&remove_file_script(&paths[0])), "each path's own plain-file and link checks");
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("not a plain file"), "{got:?}");
+        assert_eq!(got.iter().filter(|r| r.is_ok()).count(), 69, "{got:?}");
+        let got = fs.remove_game_files(&[PathBuf::from("relative.json"), PathBuf::from("/data/x/../y.json")]);
+        assert!(got.iter().all(Result::is_err), "{got:?}");
+        assert_eq!(scripts.lock().unwrap().len(), want.len(), "nothing sent for those");
+    }
+
+    /// The token a fake answer finds in a batch script.
+    fn token_in(script: &str) -> Option<String> {
+        let at = script.find("OSRS_REC_")?;
+        Some(script[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect())
+    }
+
+    /// Many files are read in one root command: each file's own symlink checks, then a
+    /// record of its size, its bytes and an end mark, or what kept it from being read.
+    /// What the command printed is read by size and end mark: a file's bytes never pass
+    /// for an answer; `NotFound` only when the script said a file is missing; a file that
+    /// changed while read, a failure, or no answer is an error.
+    #[test]
+    fn read_many_is_one_command() {
+        let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/it's.json"));
+        let scripts = read_many_scripts(&[a.clone(), b.clone()], "OSRS_REC_t1");
+        assert_eq!(scripts.len(), 1);
+        let s = &scripts[0].1;
+        assert_eq!(scripts[0].0, 2);
+        assert!(s.starts_with("set -f; T=OSRS_REC_t1; "), "{s}");
+        assert!(s.contains(&format!("__osrs_c 0 {} && __osrs_r 0 {}; ", no_symlinks_args(GAME_FILE), sh_quote(GAME_FILE))), "{s}");
+        assert!(s.contains(&format!("__osrs_c 1 '/data/user/0/x' {q} && __osrs_r 1 {q}; ", q = sh_quote("/data/user/0/x/it's.json"))), "{s}");
+        assert_eq!(s.matches("cat -- \"$2\"").count(), 1, "one read in the function: {s}");
+        let paths: Vec<PathBuf> = (0..9).map(|i| PathBuf::from(format!("/data/f{i}"))).collect();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"T 0 D 5\nab\ncd\nT 0 Z 0\n");
+        out.extend_from_slice(b"T 1 M\nT 2 E stat: Permission denied\nT 3 L\n");
+        // Size 3, two bytes came: changed while read; the next is still read.
+        out.extend_from_slice(b"T 4 D 3\nxy\nT 4 Z 0\n");
+        out.extend_from_slice(b"T 5 D 0\n\nT 5 Z 0\n");
+        // Bytes that look like answers are bytes.
+        out.extend_from_slice(b"T 6 D 9\n\nT 7 M\nx\n\nT 6 Z 0\n");
+        // The read failed (cat's exit code).
+        out.extend_from_slice(b"T 7 D 2\nzz\nT 7 Z 1\n");
+        let got = parse_read_many(&paths, "T", true, &out, "");
+        assert_eq!(got.len(), 9);
+        assert_eq!(got[0].as_ref().unwrap(), b"ab\ncd");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(got[2].as_ref().unwrap_err().to_string().contains("Permission denied"), "{got:?}");
+        assert!(got[3].as_ref().unwrap_err().to_string().contains("symlink"), "{got:?}");
+        assert!(got[4].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{got:?}");
+        assert_eq!(got[5].as_ref().unwrap(), b"");
+        assert_eq!(got[6].as_ref().unwrap(), b"\nT 7 M\nx\n");
+        assert!(got[7].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{got:?}");
+        assert!(got[8].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "no answer: {got:?}");
+        // Cut short: what came is read, the rest are errors, never missing.
+        let got = parse_read_many(&paths[..2], "T", true, b"T 0 D 5\nab", "");
+        assert!(got.iter().all(|r| r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)), "{got:?}");
+        // The command failed (su refused): every file is an error, never missing.
+        let got = parse_read_many(&paths[..2], "T", false, b"T 1 M\n", "su: denied\n");
+        assert!(got.iter().all(|r| r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound && e.to_string().contains("su: denied"))), "{got:?}");
+        // Through a root shell: one command for all, an odd path failing alone, unsent.
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = sent.clone();
+        let (launch, _) = fakes(move |_, s| {
+            let Some(t) = token_in(s) else { return ok("") };
+            seen.lock().unwrap().push(s.to_string());
+            ok(&format!("{t} 0 D 3\nabc\n{t} 0 Z 0\n{t} 1 M\n"))
+        });
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+        let got = fs.read_many(&[a.clone(), PathBuf::from("rel.json"), b.clone()]);
+        assert_eq!(got[0].as_ref().unwrap(), b"abc");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(got[2].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(!sent[0].contains("rel.json"), "{}", sent[0]);
+        assert!(fs.read_many(&[]).is_empty());
+    }
+
+    /// Many folders are listed in one root command, each with the one folder's listing
+    /// script in a subshell of its own, its output between a start and an end record
+    /// that carries the listing's exit code and its error words: each read as that
+    /// folder's listing alone (missing as `NotFound`, a failure an error).
+    #[test]
+    fn list_entries_many_is_one_command() {
+        let (a, b) = (PathBuf::from("/data/user/0/x/a"), PathBuf::from("/data/user/0/x/it's"));
+        let scripts = list_entries_many_scripts(&[a.clone(), b.clone()], "OSRS_REC_t2");
+        assert_eq!(scripts.len(), 1);
+        let s = &scripts[0].1;
+        assert!(s.contains(&format!("( {} )", list_entries_script(&a))), "{s}");
+        assert!(s.contains(&format!("( {} )", list_entries_script(&b))), "{s}");
+        assert!(s.contains("echo 'OSRS_REC_t2 1 B'; "), "{s}");
+        let dirs: Vec<PathBuf> = (0..5).map(|i| PathBuf::from(format!("/data/d{i}"))).collect();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"T 0 B\nx.json/\nT 1 B/\n/\nregular file|2\nregular file|9\n\nT 0 Z 0\n");
+        out.extend_from_slice(b"T 1 B\n\nT 1 Z 3 OSRS_NOT_FOUND\n");
+        out.extend_from_slice(b"T 2 B\n\nT 2 Z 0\n");
+        out.extend_from_slice(b"T 3 B\n\nT 3 Z 1 stat: Permission denied\n");
+        let got = parse_list_entries_many(&dirs, "T", true, &out, "");
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0].as_ref().unwrap(), &vec![entry("x.json", EntryKind::File, 2), entry("T 1 B", EntryKind::File, 9)]);
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(got[2].as_ref().unwrap().is_empty());
+        assert!(got[3].as_ref().unwrap_err().to_string().contains("Permission denied"), "{got:?}");
+        assert!(got[4].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "no answer: {got:?}");
+        let got = parse_list_entries_many(&dirs[..1], "T", false, b"", "su: denied\n");
+        assert!(got[0].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{got:?}");
+        // Through a root shell: one command.
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = sent.clone();
+        let (launch, _) = fakes(move |_, s| {
+            let Some(t) = token_in(s) else { return ok("") };
+            seen.lock().unwrap().push(s.to_string());
+            ok(&format!("{t} 0 B\nf/\n/\nregular file|1\n\n{t} 0 Z 0\n{t} 1 B\n\n{t} 1 Z 3 OSRS_NOT_FOUND\n"))
+        });
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(10));
+        let got = fs.list_entries_many(&[a, b, PathBuf::from("rel")]);
+        assert_eq!(got[0].as_ref().unwrap(), &vec![entry("f", EntryKind::File, 1)]);
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(got[2].as_ref().unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(fs.list_entries_many(&[]).is_empty());
+    }
+
+    /// The set tree checks, in its one command, that every named subfolder of a set (a
+    /// real folder in a real folder) can be read: one `ls` per chunk of them, and one
+    /// that can't says so: an error, never an empty folder.
+    #[test]
+    fn set_tree_checks_named_subfolders_can_be_read() {
+        let s = list_set_tree_script(Path::new("/a/b"), &["Tst", "My Folder"]).unwrap();
+        let check = format!(" && {{ __osrs_rd */'Tst' .[!.]*/'Tst' ..?*/'Tst' */'My Folder' .[!.]*/'My Folder' ..?*/'My Folder' || {{ echo {UNREADABLE} >&2; exit 1; }}; }} && __osrs_ld '*/Tst/*' ");
+        assert!(s.contains(&check), "{s}");
+        assert!(s.contains("[ -d \"$x\" ] && [ ! -L \"$x\" ] && [ ! -L \"${x%/*}\" ]"), "real folders in real folders only: {s}");
+        assert!(s.contains("ls -A -- "), "{s}");
+        assert!(!list_set_tree_script(Path::new("/a/b"), &[]).unwrap().contains("__osrs_rd"));
+        let e = interpret_list_set_tree(false, b"", "OSRS_UNREADABLE\n").unwrap_err();
+        assert!(e.kind() != std::io::ErrorKind::NotFound && e.to_string().contains("can't be read"), "{e}");
     }
 
     /// Every operation of a job goes through one shell: one `su`, however many commands.
@@ -3657,6 +4200,272 @@ mod tests {
             let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
             assert_eq!(sorted(fs.list_set_tree(Path::new(&dir), &["Tst"]).unwrap()), want, "{shell}");
         }
+        assert!(run(&shells[0], &remove_dir_script(Path::new(&root))).0);
+    }
+
+    /// A link at `at` to `target` through `shell`, if this host can make one (see
+    /// `sh_list_set_tree_behaves`); anything made instead is removed.
+    fn sh_link(shell: &str, target: &str, at: &str) -> bool {
+        let (t, a) = (sh_quote(target), sh_quote(at));
+        let made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {t} {a} && [ -L {a} ]")).env("MSYS", "winsymlinks:nativestrict").output().is_ok_and(|o| o.status.success());
+        if !made {
+            let _ = std::process::Command::new(shell).arg("-c").arg(format!("rm -rf -- {a}")).output();
+            if !cfg!(windows) {
+                panic!("could not make a link at {at}");
+            }
+            eprintln!("link case skipped: no symlinks on this host (Windows needs Developer Mode or admin for native links)");
+        }
+        made
+    }
+
+    /// `create_game_dir` in a real `sh`: never a folder above it, a real folder there kept
+    /// as it is, a file or a link there an error (nothing made through a link). In app data
+    /// (the phone's `chown`, `restorecon` and `chcon` stood in for by functions that say
+    /// what they were asked): the folder's owner and mode, then `restorecon`, else `chcon`
+    /// to the folder's context; any of them failing removes the new folder, but never
+    /// what someone put in it meanwhile. Through a root shell session too, one shell.
+    /// Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_create_game_dir_behaves() {
+        for shell in some_shells() {
+            create_game_dir_behaves(&shell);
+        }
+    }
+
+    fn create_game_dir_behaves(shell: &str) {
+        let run = |script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let top = format!("/tmp/osrs-sync-gamedir-{shell}-{}", std::process::id());
+        let users = format!("{top}/a/users/1");
+        let hl = format!("{users}/High lights");
+        let make = |prefix: &str, p: &str, app_data: bool| {
+            let (ok, out, err) = run(&format!("{prefix}{}", create_game_dir_script(Path::new(p), app_data)));
+            interpret_create_game_dir(ok, out.as_bytes(), &err)
+        };
+        let there = |p: &str| run(&format!("[ -d {} ] && [ ! -L {} ]", sh_quote(p), sh_quote(p))).0;
+        assert_eq!(make("", &hl, false).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}: its folder is missing");
+        assert!(!run(&format!("[ -e {} ]", sh_quote(&format!("{top}/a")))).0, "{shell}: nothing above it made");
+        assert!(run(&format!("mkdir -p {}", sh_quote(&users))).0);
+        make("", &hl, false).unwrap();
+        assert!(there(&hl), "{shell}");
+        assert!(run(&format!("printf k > {}", sh_quote(&format!("{hl}/groups_hl.json")))).0);
+        make("", &hl, false).unwrap();
+        assert_eq!(run(&format!("cat {}", sh_quote(&format!("{hl}/groups_hl.json")))).1, "k", "{shell}: a folder there is kept");
+        let plain = format!("{users}/plain");
+        assert!(run(&format!("printf f > {}", sh_quote(&plain))).0);
+        let e = make("", &plain, false).unwrap_err();
+        assert!(e.to_string().contains("not a folder"), "{shell}: {e}");
+        assert_eq!(run(&format!("cat {}", sh_quote(&plain))).1, "f");
+        let e = make("", &format!("{plain}/Highlights"), false).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{shell}: its folder is a file: {e}");
+        assert!(run(&format!("mkdir -p {}", sh_quote(&format!("{top}/elsewhere")))).0);
+        if sh_link(shell, &format!("{top}/elsewhere"), &format!("{users}/Linked")) {
+            assert!(make("", &format!("{users}/Linked"), false).is_err(), "{shell}: a link is no folder");
+            assert!(make("", &format!("{users}/Linked/Highlights"), false).is_err(), "{shell}: nor is its folder one");
+            assert!(!run(&format!("[ -e {} ]", sh_quote(&format!("{top}/elsewhere/Highlights")))).0, "{shell}: nothing made through it");
+        }
+        // App data, the phone's tools stood in for.
+        let log = format!("{top}/log");
+        let tools = |fail: &[&str]| {
+            let rc = |name: &str| if fail.contains(&name) { "return 1" } else { "return 0" };
+            format!(
+                "chown() {{ echo \"chown $*\" >> {l}; {}; }}; chmod() {{ echo \"chmod $*\" >> {l}; {}; }}; \
+                 restorecon() {{ echo \"restorecon $*\" >> {l}; {}; }}; chcon() {{ echo \"chcon $*\" >> {l}; {}; }}; \
+                 stat() {{ if [ \"$2\" = %C ]; then echo u:object_r:app_data_file:s0:c512,c768; else command stat \"$@\"; fi; }}; rm -f -- {l}; ",
+                rc("chown"),
+                rc("chmod"),
+                rc("restorecon"),
+                rc("chcon"),
+                l = sh_quote(&log)
+            )
+        };
+        let logged = || run(&format!("cat {} 2>/dev/null", sh_quote(&log))).1;
+        let owner = run(&format!("stat -c %u:%g -- {}", sh_quote(&users))).1.trim().to_string();
+        let mode = run(&format!("stat -c %a -- {}", sh_quote(&users))).1.trim().to_string();
+        let new = format!("{users}/Highlights");
+        make(&tools(&["restorecon"]), &new, true).unwrap();
+        assert!(there(&new), "{shell}");
+        assert_eq!(
+            logged(),
+            format!("chown -h -- {owner} {new}\nchmod -- {mode} {new}\nrestorecon -- {new}\nchcon -h -- u:object_r:app_data_file:s0:c512,c768 {new}\n"),
+            "{shell}"
+        );
+        // There already: nothing changed.
+        make(&tools(&[]), &new, true).unwrap();
+        assert_eq!(logged(), "", "{shell}");
+        assert!(run(&format!("rmdir {}", sh_quote(&new))).0);
+        make(&tools(&[]), &new, true).unwrap();
+        assert!(!logged().contains("chcon"), "{shell}: restorecon did it");
+        assert!(run(&format!("rmdir {}", sh_quote(&new))).0);
+        for fail in [&["chown"][..], &["chmod"], &["restorecon", "chcon"]] {
+            let e = make(&tools(fail), &new, true).unwrap_err();
+            assert!(!there(&new), "{shell} {fail:?}: removed again ({e})");
+            if fail == ["chown"] {
+                assert!(e.to_string().contains("owner"), "{shell}: {e}");
+                assert!(!logged().contains("restorecon"), "{shell}: stopped at the owner");
+            }
+        }
+        // Something put in the new folder before a failure is never removed.
+        let intruder = "chown() { : > \"$4/theirs\"; return 1; }; ";
+        let e = make(intruder, &new, true).unwrap_err();
+        assert!(e.to_string().contains("could not be removed"), "{shell}: {e}");
+        assert!(run(&format!("[ -f {} ]", sh_quote(&format!("{new}/theirs")))).0, "{shell}: theirs kept");
+        // Through a root shell session (not app data here): one shell.
+        let (launch, shells) = sh_shells(shell);
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
+        fs.create_game_dir(Path::new(&format!("{users}/Other"))).unwrap();
+        fs.create_game_dir(Path::new(&format!("{users}/Other"))).unwrap();
+        assert!(fs.is_dir(Path::new(&format!("{users}/Other"))).unwrap());
+        assert_eq!(fs.create_game_dir(Path::new(&format!("{users}/nope/Other"))).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(fs.create_game_dir(Path::new(&plain)).is_err());
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        assert!(run(&remove_dir_script(Path::new(&top))).0);
+    }
+
+    /// `read_many` in a real `sh`, through a root shell session: every byte value and lines
+    /// that look like answers read back whole, an empty file, an odd name; missing (or its
+    /// folder missing) is `NotFound`; a path through a file, a folder and a link are errors,
+    /// never missing; each answer as `read`'s. A file that changes while read (a `cat`
+    /// stand-in that adds bytes) is an error alone, the next still read. Many files in
+    /// several commands, all whole. `list_entries_many` answers as `list_entries` does.
+    /// Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_read_many_behaves() {
+        for shell in some_shells() {
+            read_many_behaves(&shell);
+        }
+    }
+
+    fn read_many_behaves(shell: &str) {
+        let (launch, shells) = sh_shells(shell);
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(30));
+        let top = format!("/tmp/osrs-sync-readmany-{shell}-{}", std::process::id());
+        let root = format!("{top}/a/b/c");
+        let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
+        fs.create_dir_all(&p("h")).unwrap();
+        fs.create_dir_all(&p("empty")).unwrap();
+        let mut bytes: Vec<u8> = (0..=255u8).collect();
+        bytes.extend_from_slice(b"\nOSRS_REC_0 0 Z 0\n0 M\nT 1 M\n");
+        fs.write(&p("h/bin.json"), &bytes).unwrap();
+        fs.write(&p("h/it's here.json"), b"{}").unwrap();
+        fs.write(&p("h/empty.json"), b"").unwrap();
+        fs.write(&p("plain"), b"p").unwrap();
+        let linked = sh_link(shell, &format!("{root}/h/bin.json"), &format!("{root}/h/link.json"));
+        let mut paths = vec![p("h/bin.json"), p("h/gone.json"), p("h/it's here.json"), p("h/empty.json"), p("plain/under.json"), p("h"), p("nope/x.json")];
+        if linked {
+            paths.push(p("h/link.json"));
+        }
+        let got = fs.read_many(&paths);
+        assert_eq!(got.len(), paths.len());
+        assert_eq!(got[0].as_ref().unwrap(), &bytes, "{shell}");
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+        assert_eq!(got[2].as_ref().unwrap(), b"{}", "{shell}");
+        assert_eq!(got[3].as_ref().unwrap(), b"", "{shell}");
+        let not_missing = |r: &std::io::Result<Vec<u8>>| r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        assert!(not_missing(&got[4]), "{shell}: through a file: {:?}", got[4]);
+        assert!(not_missing(&got[5]), "{shell}: a folder: {:?}", got[5]);
+        assert_eq!(got[6].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}: its folder missing");
+        if linked {
+            assert!(got[7].as_ref().unwrap_err().to_string().contains("symlink"), "{shell}: {:?}", got[7]);
+        }
+        for (path, r) in paths.iter().zip(&got) {
+            let one = fs.read(path);
+            assert_eq!(one.as_ref().ok(), r.as_ref().ok(), "{shell}: {path:?}");
+            assert_eq!(one.as_ref().err().map(|e| e.kind() == std::io::ErrorKind::NotFound), r.as_ref().err().map(|e| e.kind() == std::io::ErrorKind::NotFound), "{shell}: {path:?}");
+        }
+        // A file that changes while it is read.
+        fs.write(&p("h/grow.json"), b"12345").unwrap();
+        let both = [p("h/grow.json"), p("h/it's here.json")];
+        let scripts = read_many_scripts(&both, "OSRS_REC_g");
+        let stand_in = "cat() { command cat \"$@\"; case \"$2\" in *grow*) printf more;; esac; }; ";
+        let out = std::process::Command::new(shell).arg("-c").arg(format!("{stand_in}{}", scripts[0].1)).output().expect(shell);
+        let got = parse_read_many(&both, "OSRS_REC_g", out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr));
+        assert!(not_missing(&got[0]), "{shell}: {:?}", got[0]);
+        assert_eq!(got[1].as_ref().unwrap(), b"{}", "{shell}: the next still read");
+        // Many files: several commands, all whole.
+        fs.create_dir_all(&p("many")).unwrap();
+        let made = std::process::Command::new(shell)
+            .arg("-c")
+            .arg(format!("cd {} && i=0; while [ $i -lt 150 ]; do printf \"file $i\" > \"r_$i _thl.json\"; i=$((i+1)); done", sh_quote(&format!("{root}/many"))))
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "{shell}");
+        let many: Vec<PathBuf> = (0..150).map(|i| p(&format!("many/r_{i} _thl.json"))).collect();
+        assert!(read_many_scripts(&many, "OSRS_REC_m").len() > 1, "several commands");
+        let got = fs.read_many(&many);
+        for (i, r) in got.iter().enumerate() {
+            assert_eq!(r.as_ref().unwrap(), format!("file {i}").as_bytes(), "{shell}");
+        }
+        // Many listings as the one-by-one listing.
+        let dirs = [p("h"), p("nope"), p("empty"), p("plain")];
+        let got = fs.list_entries_many(&dirs);
+        let sorted = |mut v: Vec<Entry>| {
+            v.sort_by(|a, b| a.name.cmp(&b.name));
+            v
+        };
+        assert!(got[0].as_ref().is_ok_and(|v| v.len() >= 4), "{shell}: {:?}", got[0]);
+        assert_eq!(got[1].as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+        assert!(got[2].as_ref().unwrap().is_empty(), "{shell}");
+        assert!(got[3].as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "{shell}: a file: {:?}", got[3]);
+        for (d, r) in dirs.iter().zip(&got) {
+            let one = fs.list_entries(d);
+            assert_eq!(one.as_ref().ok().map(|v| sorted(v.clone())), r.as_ref().ok().map(|v| sorted(v.clone())), "{shell}: {d:?}");
+            assert_eq!(one.as_ref().err().map(|e| e.kind()), r.as_ref().err().map(|e| e.kind()), "{shell}: {d:?}");
+        }
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
+    /// The set tree in a real `sh` when a set's named subfolder can't be read: the whole
+    /// listing is an error (never that folder listed as empty), told from a missing
+    /// folder; without the name it isn't looked into. Root on a phone reads everything
+    /// but what SELinux keeps from it, so an `ls` stand-in refuses the folder; where this
+    /// host honours `chmod 000` (not on Windows, nor for root), a real one too. Ignored
+    /// by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_set_tree_unreadable_subfolder_is_an_error() {
+        let shells = some_shells();
+        let run = |shell: &str, script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let root = format!("/tmp/osrs-sync-unreadable-{}", std::process::id());
+        let dir = format!("{root}/it's");
+        let made = run(
+            &shells[0],
+            &format!("mkdir -p {d}/set/Tst {d}/set2/Tst {d}/set3/Other && printf 1 > {d}/set/Tst/a.json", d = sh_quote(&dir)),
+        );
+        assert!(made.0, "{}", made.2);
+        let tree = |shell: &str, prefix: &str, sub: &[&str]| {
+            let (ok, out, err) = run(shell, &format!("{prefix}{}", list_set_tree_script(Path::new(&dir), sub).unwrap()));
+            interpret_list_set_tree(ok, &out, &err)
+        };
+        let refuse = "ls() { case \"$*\" in *set2/Tst*) echo 'ls: set2/Tst: Permission denied' >&2; return 1;; esac; command ls \"$@\"; }; ";
+        for shell in &shells {
+            let listed = tree(shell, "", &["Tst"]).unwrap();
+            assert_eq!(listed.len(), 3, "{shell}: readable, listed");
+            let e = tree(shell, refuse, &["Tst"]).unwrap_err();
+            assert!(e.kind() != std::io::ErrorKind::NotFound && e.to_string().contains("can't be read"), "{shell}: {e}");
+            assert!(tree(shell, refuse, &["Tst", "Other"]).is_err(), "{shell}");
+            assert!(tree(shell, refuse, &["Other"]).is_ok(), "{shell}: not looked into without its name");
+            assert!(tree(shell, refuse, &[]).is_ok(), "{shell}: the deep listing alone");
+            let (ok, out, err) = run(shell, &format!("{refuse}{}", list_set_tree_script(Path::new(&format!("{dir}/nope")), &["Tst"]).unwrap()));
+            assert_eq!(interpret_list_set_tree(ok, &out, &err).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+        }
+        let locked = sh_quote(&format!("{dir}/set2/Tst"));
+        assert!(run(&shells[0], &format!("chmod 000 {locked}")).0);
+        if run(&shells[0], &format!("ls -A -- {locked} >/dev/null 2>&1")).0 {
+            eprintln!("real unreadable case skipped: this host reads a chmod 000 folder (Windows, or root)");
+        } else {
+            for shell in &shells {
+                assert!(tree(shell, "", &["Tst"]).unwrap_err().to_string().contains("can't be read"), "{shell}");
+            }
+        }
+        assert!(run(&shells[0], &format!("chmod 755 {locked}")).0);
         assert!(run(&shells[0], &remove_dir_script(Path::new(&root))).0);
     }
 
