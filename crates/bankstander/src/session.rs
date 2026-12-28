@@ -261,6 +261,28 @@ impl HlEdits {
         self.add.iter().chain(&self.remove).map(|e| e.file.as_str()).collect()
     }
 
+    /// `files` with every file a move links to one of them (a marker moved from one
+    /// region's file to another's: one edit in two files), and so on: what is saved, or
+    /// left unsaved, together.
+    fn with_moves_across(&self, files: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut all = files.clone();
+        loop {
+            let more: Vec<String> = self
+                .moved
+                .iter()
+                .filter_map(|(a, r)| match (all.contains(&a.file), all.contains(&r.file)) {
+                    (true, false) => Some(r.file.clone()),
+                    (false, true) => Some(a.file.clone()),
+                    _ => None,
+                })
+                .collect();
+            if more.is_empty() {
+                return all;
+            }
+            all.extend(more);
+        }
+    }
+
     /// Only the edits of `file`.
     fn of_file(&self, file: &str) -> HlEdits {
         let only = |set: &BTreeSet<LineEdit>| set.iter().filter(|e| e.file == file).cloned().collect();
@@ -1571,9 +1593,16 @@ impl Session {
 
     /// "Use the game's" for the Highlights files `files` (their own names): their edits
     /// go, from the undo and redo steps too, so the next rebase takes the game's version
-    /// of them. A new revision.
+    /// of them; a marker moved into or out of one of them goes back whole (its other
+    /// file's half too: else it would be in both places). A new revision.
     pub fn drop_highlight_edits(&mut self, files: &[String]) {
         let strip = |e: &mut HlEdits| {
+            let across: Vec<(LineEdit, LineEdit)> = e.moved.iter().filter(|(a, r)| files.contains(&a.file) || files.contains(&r.file)).map(|(a, r)| (a.clone(), r.clone())).collect();
+            for (a, r) in across {
+                e.add.remove(&a);
+                e.remove.remove(&r);
+                e.moved.remove(&a);
+            }
             e.add.retain(|x| !files.contains(&x.file));
             e.remove.retain(|x| !files.contains(&x.file));
             e.moved.retain(|a, _| !files.contains(&a.file));
@@ -2024,13 +2053,15 @@ impl Session {
         };
         // Highlights files whose base was kept (the game's version no longer takes the
         // edits) are never written: that would put the old base back over the game's.
-        // Each file's edits stand alone, so the others are written. None is while the
-        // folder can't be read now: what is on disk is not known.
+        // Each file's edits stand alone, so the others are written, but for a file a
+        // marker was moved to or from a kept one (written, it would be in both places).
+        // None is while the folder can't be read now: what is on disk is not known.
         let kept = self.highlights_kept();
+        let held = self.hl_edits.with_moves_across(&kept.iter().cloned().collect());
         let unreadable = self.hl_unreadable.as_ref().filter(|_| !self.hl_edits.is_empty());
         let highlights: Vec<(RelName, Vec<u8>)> = match unreadable {
             Some(_) => Vec::new(),
-            None => self.highlight_files().into_iter().filter(|(n, _)| !kept.iter().any(|k| k == bare(n))).collect(),
+            None => self.highlight_files().into_iter().filter(|(n, _)| !held.contains(bare(n))).collect(),
         };
         let mut rep = if files.is_empty() && highlights.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, &highlights, now, &self.versions)? };
         if let Some(why) = unreadable {
@@ -2038,6 +2069,10 @@ impl Session {
         } else if !kept.is_empty() {
             let since = if kept.len() == 1 { "it since it was read, and your changes can't be put on its version" } else { "them since they were read, and your changes can't be put on their versions" };
             rep.fail(format!("Not saved: {}: the game changed {since}", kept.join(", ")));
+            let with: Vec<&str> = held.iter().map(String::as_str).filter(|f| !kept.iter().any(|k| k == f)).collect();
+            if !with.is_empty() {
+                rep.fail(format!("Not saved with it: {}: a marker was moved between them", with.join(", ")));
+            }
         }
         for kind in FileKind::ALL {
             let name = kind.file_name();
@@ -4588,6 +4623,30 @@ mod tests {
         assert!(fs.get(&game_highlight(&l, "45_51_thl.json")).is_some(), "the tile's file written");
         let line = "Not saved: groups_hl.json: the game changed it since it was read, and your changes can't be put on its version";
         assert!(rep.lines.iter().any(|x| x.text == line), "{:#?}", rep.lines);
+    }
+
+    /// A marker moved into another region is one edit in two files: when one of them is
+    /// kept, the save writes neither (the other would put the marker in both places), and
+    /// "Use the game's" on the kept one takes the whole move back, the other file's half
+    /// too. A file's other edits are still written.
+    #[test]
+    fn a_move_across_regions_is_saved_or_kept_whole() {
+        let (fs, l, mut s) = hl_session(&[("45_51_thl.json", hl_file(&["0,54,18"]))]);
+        let key = marker_key(&s, 2934, 3282);
+        assert_eq!(s.move_marker(&key, 2950, 3282, 0), Ok(true), "into region 46_51");
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        fs.put(&game_highlight(&l, "45_51_thl.json"), b"{");
+        assert_eq!(rebase_from(&mut s, &fs, &l), ["45_51_thl.json"]);
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_highlight(&l, "45_51_thl.json")).unwrap(), b"{");
+        assert!(fs.get(&game_highlight(&l, "46_51_thl.json")).is_none(), "the move's other half not written");
+        assert!(fs.get(&game_highlight(&l, "groups_hl.json")).is_some(), "another edit written");
+        let line = "Not saved with it: 46_51_thl.json: a marker was moved between them";
+        assert!(rep.lines.iter().any(|x| x.text == line), "{:#?}", rep.lines);
+        s.drop_highlight_edits(&s.highlights_kept());
+        assert!(written_lines(&s, "46_51_thl.json").is_none(), "the whole move taken back");
+        assert!(shown(&s).markers.iter().all(|m| (m.x, m.y) != (2950, 3282)));
     }
 
     /// A name tagged with the game's markup is named without it on the change sheet, as
