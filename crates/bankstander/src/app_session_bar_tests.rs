@@ -393,7 +393,7 @@ fn job_strip_on_every_screen() {
     let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     for size in [(412.0, 915.0), (915.0, 412.0), (1280.0, 800.0)] {
         h.set_size(vec2(size.0, size.1));
-        for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts, Screen::Settings] {
+        for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Highlights, Screen::Accounts, Screen::Settings] {
             h.state_mut().as_mut().unwrap().screen = screen;
             h.run_steps(2);
             assert!(h.query_by_label("Holding…").is_some(), "{size:?} {screen:?}: the strip");
@@ -1974,7 +1974,7 @@ fn undo_button_undoes_across_screens() {
     h.run_steps(55);
     assert_eq!((undo_buttons(&h).len(), snack(&h)), (1, 0), "the snack is gone; the bar's stays");
     // On every screen, touch-sized.
-    for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps, Screen::Settings] {
+    for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps, Screen::Highlights, Screen::Settings] {
         show(&mut h, screen);
         let bar = undo_buttons(&h);
         assert_eq!(bar.len(), 1, "{screen:?}: the bar's Undo");

@@ -1150,8 +1150,8 @@ fn compact_has_bottom_nav_below_the_action_bar() {
     assert!(nav.height() >= min - 0.5, "{nav:?} is at least {min} tall");
     let high: Vec<Rect> = h.query_all_by_label("Bank").map(|n| n.rect()).filter(|r| r.top() < 120.0).collect();
     assert!(high.is_empty(), "no Bank control in the top bar: {high:?}");
-    // Five cells of one width in one row.
-    let cells: Vec<Rect> = ["Accounts", "Swaps", "Bank", "Ground items", "Settings"].iter().map(|l| button_rect(&h, l)).collect();
+    // Six cells of one width in one row (each name fits one at 412 pt).
+    let cells: Vec<Rect> = ["Accounts", "Swaps", "Bank", "Ground items", "Highlights", "Settings"].iter().map(|l| button_rect(&h, l)).collect();
     for c in &cells {
         assert!((c.width() - cells[0].width()).abs() < 0.5 && (c.top() - cells[0].top()).abs() < 0.5, "equal cells in a row: {cells:?}");
     }
@@ -1187,7 +1187,7 @@ fn switching_screens_keeps_the_top_bar_still() {
         let mut h = harness(&format!("adaptive-still-bar-{}", size.0), vec2(size.0, size.1));
         bank_tests::wait_sync_idle(&mut h);
         let mut seen: Vec<(Screen, Rect)> = Vec::new();
-        for screen in [Screen::Accounts, Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Settings, Screen::Swaps] {
+        for screen in [Screen::Accounts, Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Highlights, Screen::Settings, Screen::Swaps] {
             h.state_mut().as_mut().unwrap().screen = screen;
             h.run_steps(3);
             // The panel's last rect stays stored while it isn't drawn: the bar must show.
@@ -1214,7 +1214,7 @@ fn medium_and_expanded_keep_top_tabs() {
     }
 }
 
-/// Settings is the fifth tab, the gear, in the same group as the other four: read out as
+/// Settings is the sixth tab, the gear, in the same group as the other five: read out as
 /// "Settings", selected while it shows, no separate button; and the bar still fits one row
 /// on a phone in landscape.
 #[test]
@@ -1222,12 +1222,12 @@ fn settings_is_a_tab_with_the_others() {
     for size in [LANDSCAPE, DESKTOP] {
         let mut h = harness(&format!("adaptive-settings-tab-{}", size.0), vec2(size.0, size.1));
         bank_tests::wait_sync_idle(&mut h);
-        let ground = h.get_by_label("Ground items").rect();
+        let ground = h.get_by_label("Highlights").rect();
         let settings = h.get_by_label("Settings");
         assert_eq!(h.query_all_by_label("Settings").count(), 1, "{size:?}: one Settings control, the tab");
         assert!(settings.accesskit_node().toggled().is_some(), "{size:?}: a tab (it has a selected state)");
         let tab = settings.rect();
-        assert!((tab.top() - ground.top()).abs() < 0.5 && (tab.left() - ground.right()).abs() < 0.5, "{size:?}: right after Ground items in its row: {tab:?} {ground:?}");
+        assert!((tab.top() - ground.top()).abs() < 0.5 && (tab.left() - ground.right()).abs() < 0.5, "{size:?}: right after Highlights in its row: {tab:?} {ground:?}");
         assert!(!toggled(&settings), "{size:?}: not selected on another screen");
         h.get_by_label("Settings").click();
         h.run_steps(3);
@@ -1315,7 +1315,7 @@ fn nav_labels_are_small_sans_and_fit() {
     let mut h = harness("adaptive-nav-labels", vec2(360.0, 800.0));
     bank_tests::wait_sync_idle(&mut h);
     let nav = panel_rect(&h, "nav");
-    for (shown, name) in [("Accounts", "Accounts"), ("Swaps", "Swaps"), ("Bank", "Bank"), ("Ground", "Ground items"), ("⚙", "Settings")] {
+    for (shown, name) in [("Accounts", "Accounts"), ("Swaps", "Swaps"), ("Bank", "Bank"), ("Ground", "Ground items"), ("Highlights", "Highlights"), ("⚙", "Settings")] {
         let cell = button_rect(&h, name);
         let (r, font) = painted_fonts(&h, shown).into_iter().find(|(r, _)| nav.contains_rect(*r)).unwrap_or_else(|| panic!("{shown:?} in the navigation"));
         assert_eq!(font.size, theme::SMALL_SIZE, "{shown:?}: the small size");

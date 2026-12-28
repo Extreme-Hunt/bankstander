@@ -31,7 +31,8 @@ pub(super) fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
 }
 
 pub(super) fn to_bank(h: &mut AppHarness) {
-    h.run_steps(1);
+    // Two frames: the tabs' padding settles once the session bar beside them is measured.
+    h.run_steps(2);
     let tab = h.get_by_label("Bank").rect();
     click(h, tab.center(), PointerButton::Primary);
     h.run_steps(3);

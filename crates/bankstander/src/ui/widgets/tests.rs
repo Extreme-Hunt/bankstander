@@ -952,7 +952,7 @@ fn shortcut_keys_have_glyphs() {
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), choice);
         let _ = crate::test_support::run_ui(&ctx, Default::default(), |_| {});
         let font = theme::label_style().resolve(&ctx.global_style());
-        let missing: String = "Ctrl+S,1234Z\u{2318}".chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
+        let missing: String = "Ctrl+S,12345Z\u{2318}".chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
         assert!(missing.is_empty(), "{choice:?}: no glyph for {missing:?}");
     }
 }

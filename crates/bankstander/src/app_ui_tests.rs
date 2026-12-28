@@ -1511,7 +1511,7 @@ fn hint_texts(h: &mut AppHarness) -> Vec<String> {
             }
         }
     };
-    for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Settings, "settings")] {
+    for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Highlights, "highlights"), (Screen::Settings, "settings")] {
         accounts_tests::show(h, screen);
         take(h, name, &mut out);
         match screen {
@@ -1543,6 +1543,11 @@ fn hint_texts(h: &mut AppHarness) -> Vec<String> {
                 assert!(press_if_shown(h, "+ Hide items\u{2026}"), "the add dialog opens");
                 take(h, "ground add dialog", &mut out);
                 close(h);
+            }
+            Screen::Highlights => {
+                // Empty: what to do in the game.
+                highlights_tests::set_read(h, highlights_tests::read_of(&[]));
+                take(h, "highlights empty", &mut out);
             }
             _ => {}
         }
@@ -1587,6 +1592,9 @@ mod bank_tests;
 
 #[path = "app_ground_tests.rs"]
 mod ground_tests;
+
+#[path = "app_highlights_tests.rs"]
+mod highlights_tests;
 
 /// Settings names the build: the version and the git commit it was built from
 /// (e.g. "v0.1.0 · 672e980"), so builds can be told apart on the phone.
@@ -1884,6 +1892,7 @@ fn ctrl_digits_switch_screens() {
         (egui::Key::Num2, Screen::Swaps),
         (egui::Key::Num3, Screen::Bank),
         (egui::Key::Num4, Screen::Ground),
+        (egui::Key::Num5, Screen::Highlights),
         (egui::Key::Num1, Screen::Accounts),
     ] {
         ctrl(&mut h, key);
@@ -1962,7 +1971,7 @@ fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
     shown
 }
 
-/// On the desktop Save, Undo, the four screen tabs and the gear say their shortcut when
+/// On the desktop Save, Undo, the five screen tabs and the gear say their shortcut when
 /// hovered ("Save (Ctrl+S)"); on the phone, which has no keyboard shortcuts, none do.
 #[test]
 fn save_and_tabs_have_shortcut_tooltips() {
@@ -1970,7 +1979,7 @@ fn save_and_tabs_have_shortcut_tooltips() {
     wait_idle(&mut h);
     to_swaps(&mut h);
     edit_swaps(&mut h);
-    for (label, keys) in [("Save", "Ctrl+S"), ("Undo", "Ctrl+Z"), ("Accounts", "Ctrl+1"), ("Swaps", "Ctrl+2"), ("Bank", "Ctrl+3"), ("Ground items", "Ctrl+4"), ("Settings", "Ctrl+,")] {
+    for (label, keys) in [("Save", "Ctrl+S"), ("Undo", "Ctrl+Z"), ("Accounts", "Ctrl+1"), ("Swaps", "Ctrl+2"), ("Bank", "Ctrl+3"), ("Ground items", "Ctrl+4"), ("Highlights", "Ctrl+5"), ("Settings", "Ctrl+,")] {
         let tip = format!("{label} ({})", keys_shown(keys));
         assert!(hover_shows(&mut h, label, &tip), "{label}: {tip:?}");
     }

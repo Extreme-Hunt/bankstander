@@ -81,20 +81,20 @@ fn close_dialog(h: &mut AppHarness) {
 
 /// The plain screens, both swap files and Settings (with Results), at the harness's size.
 fn plain_screens(h: &mut AppHarness, size: &str, out: &mut Vec<String>) {
-    for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Settings, "settings")] {
+    for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Highlights, "highlights"), (Screen::Settings, "settings")] {
         show(h, screen);
         if screen == Screen::Settings {
             show_results(h);
         }
         h.run_steps(2);
         old_words(h, &format!("{size} {name}"), out);
+        // The tabs are named with their counts.
+        let tab = |h: &AppHarness, name: &str| {
+            let prefix = format!("{name} \u{b7} ");
+            let label = h.get_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(&prefix))).next().expect("the tab").accesskit_node().label().unwrap().to_string();
+            label
+        };
         if screen == Screen::Ground {
-            // The tabs are named with their counts.
-            let tab = |h: &AppHarness, name: &str| {
-                let prefix = format!("{name} \u{b7} ");
-                let label = h.get_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(&prefix))).next().expect("the tab").accesskit_node().label().unwrap().to_string();
-                label
-            };
             let highlighted = tab(h, "Highlighted");
             press_label(h, &highlighted);
             h.run_steps(2);
@@ -102,6 +102,23 @@ fn plain_screens(h: &mut AppHarness, size: &str, out: &mut Vec<String>) {
             let hidden = tab(h, "Hidden");
             press_label(h, &hidden);
             h.run_steps(2);
+        }
+        if screen == Screen::Highlights {
+            // Both tabs, with something in each and a kept file, then empty.
+            let files = super::highlights_tests::files(&["2|Banker|Talk-to||Bank|Collect||||||"], &[("50_50_thl.json", &["0,3,5"])]);
+            let mut files = files;
+            files.push(("notes.txt".into(), b"x".to_vec()));
+            for read in [super::highlights_tests::read_of(&files), super::highlights_tests::read_of(&[])] {
+                super::highlights_tests::set_read(h, read);
+                old_words(h, &format!("{size} npc highlights"), out);
+                let markers = tab(h, "Tile markers");
+                press_label(h, &markers);
+                h.run_steps(2);
+                old_words(h, &format!("{size} tile markers"), out);
+                let tags = tab(h, "NPC highlights");
+                press_label(h, &tags);
+                h.run_steps(2);
+            }
         }
         if screen == Screen::Swaps {
             press_label(h, "Shift-click swaps file");

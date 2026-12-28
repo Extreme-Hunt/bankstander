@@ -101,25 +101,28 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
 /// [`segmented_named`], returning the segment tapped, the selected one too (a choice
 /// shown in place of another can then be picked as it is).
 pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> Option<T> {
-    segments(ui, value, options, name, &[])
+    segments(ui, value, options, name, &[], None)
 }
 
 /// [`segmented_named`] whose segments say their keyboard shortcut when hovered on the
-/// desktop (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs.
-pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str]) -> bool {
+/// desktop (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs. `fit`: the
+/// width their padding shrinks to fit in, if less than the room there is (what is beside
+/// them needs the rest); they wrap only past the room.
+pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str], fit: Option<f32>) -> bool {
     let before = *value;
-    segments(ui, value, options, name, keys).is_some_and(|v| v != before)
+    segments(ui, value, options, name, keys, fit).is_some_and(|v| v != before)
 }
 
-/// [`segmented_tapped`], segment `i` with the shortcut `keys[i]` if there is one.
-fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str]) -> Option<T> {
+/// [`segmented_tapped`], segment `i` with the shortcut `keys[i]` if there is one; the
+/// padding shrinks to fit `fit` (else the room).
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str], fit: Option<f32>) -> Option<T> {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
     let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
     let n = options.len().max(1) as f32;
     let room = ui.available_width();
-    let pad = ((room - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
+    let pad = ((fit.unwrap_or(room).min(room) - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
     let h = min_touch().max(theme::SPACE_XXL);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
     let rows = segment_rows(&widths, room);
@@ -386,21 +389,27 @@ pub fn bottom_nav_height() -> f32 {
     min_touch() + theme::SPACE_S
 }
 
-/// The phone's bottom navigation: equal cells, `min_touch() + SPACE_S` tall, each showing
-/// its short text in the small sans (the pixel face's "Accounts" outgrows a 360 pt phone's
-/// cell) and read out by its name. The shown one has gold ink
+/// The phone's bottom navigation: `min_touch() + SPACE_S` tall, each cell showing its
+/// short text in the small sans (the pixel face's "Accounts" outgrows a 360 pt phone's
+/// cell) and read out by its name. The cells are of one width where every text fits that;
+/// else (six cells on a 360 or 327 pt phone) each is as wide as its text needs, never
+/// under the touch size, and they share what is left. The shown one has gold ink
 /// and a 2 pt gold line on top. Returns true if the value changed.
 pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
     note_chrome(ui);
     let base = ui.next_auto_id();
     let h = bottom_nav_height();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let w = rect.width() / items.len().max(1) as f32;
     let f = font(ui, TextStyle::Small);
+    let galleys: Vec<_> = items.iter().map(|(_, shown, _)| galley(ui, shown, f.clone(), 0.0)).collect();
+    let widths = nav_widths(rect.width(), &galleys.iter().map(|g| g.size().x).collect::<Vec<_>>());
     let mut changed = false;
     let mut rings = Vec::with_capacity(items.len());
-    for (i, (v, shown, name)) in items.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, h));
+    let mut x = rect.left();
+    for (i, ((v, _, name), g)) in items.iter().zip(galleys).enumerate() {
+        let w = widths[i];
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, h));
+        x += w;
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         let selected = *value == *v;
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, *name));
@@ -422,7 +431,6 @@ pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, 
         if selected {
             p.rect_filled(Rect::from_min_size(r.min, vec2(w, 2.0)), 0.0, theme::GOLD);
         }
-        let g = galley(ui, shown, f.clone(), 0.0);
         p.galley(centred(r, &g), g, ink);
         rings.push(resp);
     }
@@ -431,4 +439,41 @@ pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, 
         focus_ring(ui, resp, resp.rect);
     }
     changed
+}
+
+/// The navigation's cell widths in `total`, for texts `texts` wide (see [`bottom_nav`]).
+fn nav_widths(total: f32, texts: &[f32]) -> Vec<f32> {
+    let n = texts.len().max(1) as f32;
+    let equal = total / n;
+    let need: Vec<f32> = texts.iter().map(|t| (t + 2.0 * NAV_PAD).max(min_touch())).collect();
+    let sum: f32 = need.iter().sum();
+    if need.iter().all(|&w| w <= equal) || sum > total {
+        return vec![equal; texts.len()];
+    }
+    let more = (total - sum) / n;
+    need.into_iter().map(|w| w + more).collect()
+}
+
+/// The least room either side of a navigation cell's text.
+const NAV_PAD: f32 = 2.0;
+
+#[cfg(test)]
+mod nav_width_tests {
+    use super::*;
+
+    /// One width where every text fits it; else each cell its text's (never under the
+    /// touch size) and what is left shared; equal again where even that can't fit.
+    #[test]
+    fn nav_cells_fit_their_texts_when_equal_ones_dont() {
+        let texts = [55.6, 38.9, 30.7, 46.5, 62.7, 13.7];
+        assert_eq!(nav_widths(412.0, &texts), vec![412.0 / 6.0; 6], "all fit 68.7");
+        for total in [360.0, 327.0] {
+            let w = nav_widths(total, &texts);
+            assert!((w.iter().sum::<f32>() - total).abs() < 0.01, "{total}: fills the row: {w:?}");
+            for (w, t) in w.iter().zip(texts) {
+                assert!(*w >= t + 2.0 * NAV_PAD && *w >= min_touch(), "{total}: {t} fits {w}");
+            }
+        }
+        assert_eq!(nav_widths(200.0, &texts), vec![200.0 / 6.0; 6], "too narrow for any fit: equal");
+    }
 }

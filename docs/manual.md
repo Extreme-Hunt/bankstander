@@ -28,7 +28,8 @@ How the app works, in detail. What it is and how to install it is in the
   the live game**,
   which opens the account itself (a folder that is no account's closes), asking first
   about unsaved changes.
-- **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account. **Undo** (the
+- **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account (**Highlights**
+  shows its highlights: see below). **Undo** (the
   bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
   with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
   still for a moment to drag it.
@@ -117,6 +118,21 @@ How the app works, in detail. What it is and how to install it is in the
   is at the end of its list (the file keeps its order), which the sheet calls "order
   changed". If the game put a name in one list while you added it to the other, Save
   asks first, naming it, as for a tag both sides changed; **Keep my changes** keeps yours. Switching tabs clears the search.
+- **Highlights: shown.** The **Highlights** screen (after Ground items; Ctrl+5) shows the
+  open account's `Highlights/` folder in two tabs, each with its count and its search
+  (switching tabs clears it; a search that matches nothing says so and keeps its text).
+  **NPC highlights · 6** lists the NPCs tagged with Tag-all in the game, by name, each with
+  its menu options under it ("Talk-to · Bank · Collect", or "no menu options"); the same
+  name with other options is a row of its own. A line under the list says the highlighted
+  ground items are on **Ground items**. **Tile markers · 4** lists the marked tiles grouped
+  by place, each place with its count ("3 tiles") and each tile as its position and floor
+  ("2934, 3282", "Ground", "Floor 1"); a tap selects one. A place is named after the middle
+  of its map square ("Around 2912, 3296"); while the game menus aren't built a line says so
+  and where to build them (Settings). The search on this tab looks in the places' names.
+  What the folder has that isn't shown is listed muted under the lists, with why: a file
+  the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
+  shape ("2 lines not shown"); all of it is carried as it is. A folder that can't be read
+  says so and why, never "none". Nothing on this screen changes the files.
 - **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
   Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
   **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
@@ -185,7 +201,7 @@ How the app works, in detail. What it is and how to install it is in the
   a tablet: the lists and their editors sit side by side). Settings is the gear, the last tab. The
   desktop window opens at 1280×800 (Expanded), smaller where the monitor hasn't room,
   and after that keeps the size you give it.
-- **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+, shows
+- **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+5 pick a screen, Ctrl+, shows
   Settings, Ctrl+F searches, Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- /
   Ctrl+0 make the interface bigger, smaller or 100 %, Escape closes the innermost open
   thing, and Shift+F10 opens the focused thing's menu (⌘ for Ctrl on macOS). Save, Undo,
@@ -287,8 +303,9 @@ deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 
 The game keeps your NPC highlights and tile markers in the `Highlights/` folder of each
 account's folder (the Ground items screen's highlighted items are something else: they are
-in `preferences2.dat`). The app doesn't edit these, but **Copy settings to accounts…**,
-the app's copy in `current/<place>-<id>/`, backups and **Restore…** carry them.
+in `preferences2.dat`). The app doesn't edit these: the **Highlights** screen shows them
+(see [How editing works](#how-editing-works)), and **Copy settings to accounts…**, the
+app's copy in `current/<place>-<id>/`, backups and **Restore…** carry them.
 
 - **Which files.** Those in `Highlights/` ending `.json`, `.hl`, `.thl`, `.lhl` or `.ohl`.
   Any other file there is left alone: never copied, never removed.

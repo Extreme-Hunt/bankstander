@@ -143,7 +143,7 @@ fn empty_states_offer_choose_account() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("home-empty", fs, l);
     h.state_mut().as_mut().unwrap().ws = None;
-    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground] {
+    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Highlights] {
         h.state_mut().as_mut().unwrap().screen = screen;
         h.run_steps(2);
         assert!(h.query_by_label_contains("Sync screen").is_none(), "{screen:?}: no old wording");

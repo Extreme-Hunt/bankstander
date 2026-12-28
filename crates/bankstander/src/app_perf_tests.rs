@@ -382,3 +382,89 @@ const RESTORE_CMDS: usize = 39;
 // three files and every Highlights file read in one batch (`read_many`), and the backup
 // files compared read in one batch too (4 before, and 3 more per set compared).
 const LIST_CMDS: usize = 3;
+
+// ---- The Highlights screen's frame (Task 4.3) --------------------------------------
+
+/// What a frame of the Highlights screen may cost with 5,000 tile markers, against the
+/// same screen with a handful: the rows are laid out only where they are in view and the
+/// places grouped once for a read, so a big folder costs a frame about what a small one
+/// does (a debug build's times; the margin absorbs a busy machine).
+const HL_FRAME_FACTOR: f64 = 2.0;
+const HL_FRAME_SLACK_MS: f64 = 8.0;
+/// The most marker rows laid out in a frame (a 800 pt high list holds about 15).
+const HL_ROWS_LAID_OUT: usize = 40;
+
+/// `markers` tile markers spread over `files` region files, as the game writes them.
+fn many_markers(markers: usize, files: usize) -> Arc<crate::session::HighlightsRead> {
+    let per = markers.div_ceil(files);
+    let mut out = Vec::new();
+    let mut left = markers;
+    for f in 0..files {
+        let (rx, ry) = (30 + f % 20, 40 + f / 20);
+        let n = per.min(left);
+        left -= n;
+        let lines: Vec<String> = (0..n).map(|i| format!("{},{},{}", i % 4, i % 64, (i / 64) % 64)).collect();
+        out.push((format!("{rx}_{ry}_thl.json"), serde_json::json!({ "6": lines }).to_string().into_bytes()));
+    }
+    assert_eq!(left, 0);
+    super::super::highlights_tests::read_of(&out)
+}
+
+/// The Tile markers tab of `read` at the desktop size, settled.
+fn markers_shown(tag: &str, read: Arc<crate::session::HighlightsRead>) -> AppHarness {
+    let mut h = harness(tag, vec2(1280.0, 800.0));
+    super::super::bank_tests::wait_sync_idle(&mut h);
+    super::super::highlights_tests::set_read(&mut h, read);
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(2);
+    let tab = h.get_all_by(|n| n.label().is_some_and(|l| l.starts_with("Tile markers \u{b7} "))).next().unwrap().rect().center();
+    click(&h, tab, PointerButton::Primary);
+    h.run_steps(3);
+    h
+}
+
+/// The median time of `n` frames, in ms.
+fn median_frame_ms(h: &mut AppHarness, n: usize) -> f64 {
+    let mut t: Vec<f64> = (0..n)
+        .map(|_| {
+            let at = std::time::Instant::now();
+            h.run_steps(1);
+            at.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    t.sort_by(f64::total_cmp);
+    t[n / 2]
+}
+
+/// Marker rows laid out (read out) in the last frame.
+fn marker_rows(h: &AppHarness) -> usize {
+    h.query_all_by(|n| n.value().is_some_and(|v| v == "Ground" || v.starts_with("Floor "))).count()
+}
+
+#[test]
+fn five_thousand_markers_within_frame_budget() {
+    let read = many_markers(5000, 300);
+    let crate::session::HighlightsRead::Read(hl) = &*read else { unreachable!() };
+    assert_eq!((hl.markers.len(), hl.kept.len()), (5000, 0), "all read, none kept");
+    let mut small = markers_shown("perf-hl-small", many_markers(5, 1));
+    let mut big = markers_shown("perf-hl-big", read);
+    assert!(big.query_by_label_contains("Tile markers \u{b7} 5000").is_some());
+    let groupings = app(&big).highlights.places_for_test().groupings();
+    let (small_ms, big_ms) = (median_frame_ms(&mut small, 15), median_frame_ms(&mut big, 15));
+    let budget = small_ms * HL_FRAME_FACTOR + HL_FRAME_SLACK_MS;
+    assert!(big_ms <= budget, "a frame with 5,000 markers took {big_ms:.1} ms; with 5, {small_ms:.1} ms (budget {budget:.1} ms)");
+    assert_eq!(app(&big).highlights.places_for_test().groupings(), groupings, "grouped once, not per frame");
+    let rows = marker_rows(&big);
+    assert!((1..=HL_ROWS_LAID_OUT).contains(&rows), "only the rows in view are laid out: {rows}");
+    // Scrolled far down, still only those in view.
+    let list = big.query_all_by(|n| n.value().is_some_and(|v| v == "Ground")).next().unwrap().rect().center();
+    big.hover_at(list);
+    for _ in 0..30 {
+        big.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -4000.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
+        big.run_steps(1);
+    }
+    big.run_steps(3);
+    let rows = marker_rows(&big);
+    assert!((1..=HL_ROWS_LAID_OUT).contains(&rows), "far down too: {rows}");
+    assert!(big.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Around 1952, "))).next().is_none(), "scrolled past the first places");
+}

@@ -650,7 +650,8 @@ fn backups_row_lists_highlights_once() {
     // The game rewrote its groups in another order: the same highlights.
     fs.put(&format!("{hl}/groups_hl.json"), br#"{"7":["1|Goblin|Attack"],"6":["2|Man|Talk"]}"#);
     open_backups(&mut h);
-    assert_eq!(h.query_all_by_label_contains("Highlights").count(), 2, "once per row");
+    // (The screen's own tab is "Highlights" too.)
+    assert_eq!(h.query_all_by_label_contains("Highlights (").count(), 2, "once per row");
     assert_eq!(h.query_all_by_label("Highlights (3 files) · same as now").count(), 2, "one line each, the same as now");
     assert!(h.query_all_by_label_contains(".json").next().is_none(), "no file of it listed");
     let line = h.query_all_by_label("Highlights (3 files) · same as now").next().unwrap().rect();

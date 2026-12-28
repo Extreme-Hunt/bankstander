@@ -1,5 +1,5 @@
 //! The app: the Accounts home (open, copy, back up, save), the swaps view, the bank
-//! editor, the hidden ground items editor, and Settings.
+//! editor, the hidden ground items editor, the Highlights view, and Settings.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -18,6 +18,7 @@ use crate::menus::{self, MenusJob, Refreshed};
 use crate::text_input;
 use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
+use crate::ui::highlights::HighlightsView;
 use crate::ui::insets;
 use crate::ui::layout::{self, Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
@@ -64,6 +65,7 @@ pub enum Screen {
     Swaps,
     Bank,
     Ground,
+    Highlights,
     /// A tab on Medium and Expanded; the ⚙ cell of the phone's navigation.
     Settings,
 }
@@ -72,8 +74,14 @@ impl Screen {
     /// The screen tabs (Medium and Expanded), Settings one of them, shown as its gear (as
     /// in the phone's navigation, and narrow enough that the bar stays one row on a phone
     /// in landscape) and read out by [`Screen::tab_name`].
-    const ALL: [(Screen, &'static str); 5] =
-        [(Screen::Accounts, "Accounts"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items"), (Screen::Settings, "⚙")];
+    const ALL: [(Screen, &'static str); 6] = [
+        (Screen::Accounts, "Accounts"),
+        (Screen::Swaps, "Swaps"),
+        (Screen::Bank, "Bank"),
+        (Screen::Ground, "Ground items"),
+        (Screen::Highlights, "Highlights"),
+        (Screen::Settings, "⚙"),
+    ];
 
     /// A tab's name: its label, but "Settings" for the gear.
     fn tab_name(label: &str) -> String {
@@ -81,17 +89,19 @@ impl Screen {
     }
 
     /// The phone's bottom navigation (Compact): what each cell shows, and its name.
-    const NAV: [(Screen, &'static str, &'static str); 5] = [
+    const NAV: [(Screen, &'static str, &'static str); 6] = [
         (Screen::Accounts, "Accounts", "Accounts"),
         (Screen::Swaps, "Swaps", "Swaps"),
         (Screen::Bank, "Bank", "Bank"),
         (Screen::Ground, "Ground", "Ground items"),
+        (Screen::Highlights, "Highlights", "Highlights"),
         (Screen::Settings, "⚙", "Settings"),
     ];
 
-    /// Swaps, Bank and Ground items: the open account's, each with an action.
+    /// Swaps, Bank, Ground items and Highlights: the open account's (each with an action,
+    /// but Highlights while it only shows).
     fn edits(self) -> bool {
-        matches!(self, Screen::Swaps | Screen::Bank | Screen::Ground)
+        matches!(self, Screen::Swaps | Screen::Bank | Screen::Ground | Screen::Highlights)
     }
 }
 
@@ -300,6 +310,7 @@ pub struct App {
     /// The account menu asked to open an account: the screen to stay on once it is open.
     stay_on: Option<Screen>,
     ground: GroundView,
+    highlights: HighlightsView,
     ws: Option<Workspace>,
     /// The item list and its loading.
     items: ItemsState,
@@ -392,6 +403,7 @@ impl App {
             bank: BankView::default(),
             stay_on: None,
             ground: GroundView::default(),
+            highlights: HighlightsView::default(),
             ws: None,
             items: ItemsState::default(),
             safe_area: [0.0; 4],
@@ -903,18 +915,24 @@ impl App {
             .horizontal(|ui| {
                 ui.set_min_height(chip_h);
                 let mut screen = self.screen;
-                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, Screen::tab_name, &["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+,"]) {
+                let size = self.room.size;
+                let reserve = size.action_on_top();
+                // The tabs' padding gives way first, so the rest still fits beside them (on a
+                // phone in landscape), with a gap to spare: the session bar wraps its chip
+                // under its buttons when it is a hair short.
+                let gap = ui.spacing().item_spacing.x;
+                let fit = layout::top_bar_rest(ui.ctx(), gap, reserve).map(|rest| ui.available_width() - rest - 2.0 * gap);
+                let keys = ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+,"];
+                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, Screen::tab_name, &keys, fit) {
                     self.screen = screen;
                 }
                 self.close_note(ui);
                 // For this frame's screen: the one just picked. The bank's action is in its
                 // inspector at Expanded.
-                let size = self.room.size;
                 let inspector = self.screen == Screen::Bank && size.expanded();
-                let reserve = size.action_on_top();
                 let slot = reserve && self.screen.edits() && self.ws.is_some() && !inspector;
                 let left = ui.max_rect().right() - ui.cursor().left();
-                if layout::one_row_top_bar(ui.ctx(), left, ui.spacing().item_spacing.x, reserve) {
+                if layout::one_row_top_bar(ui.ctx(), left, gap, reserve) {
                     rest(self, ui, slot, reserve);
                     None
                 } else {
@@ -935,7 +953,8 @@ impl App {
             Screen::Swaps => &[FileKind::EntrySwaps, FileKind::EntrySwapsAlt],
             Screen::Bank => &[FileKind::Preferences2, FileKind::EntrySwaps],
             Screen::Ground => &[FileKind::Preferences2],
-            Screen::Accounts | Screen::Settings => return,
+            // Only shown: nothing to edit anyway.
+            Screen::Highlights | Screen::Accounts | Screen::Settings => return,
         };
         let Some(note) = self.ctl.read_only_note(&self.ws, kinds) else { return };
         if session_bar::read_only_strip(ui, &note.text) {
@@ -1050,6 +1069,7 @@ impl App {
         // (never kept for a later visit).
         self.swaps_view.focus_search = false;
         self.ground.focus_search = false;
+        self.highlights.focus_search = false;
         self.bank.focus_search = false;
         self.accounts.dialogs(ui.ctx(), &mut self.ctl, &self.ws);
         let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
@@ -1137,9 +1157,9 @@ impl App {
         }
     }
 
-    /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
+    /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..5
     /// pick a screen and Ctrl+, shows Settings, Ctrl+F focuses the search field of Swaps,
-    /// Ground items or (at Expanded) the bank inspector's Add items, Ctrl+Z undoes and
+    /// Ground items, Highlights or (at Expanded) the bank inspector's Add items, Ctrl+Z undoes and
     /// Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
     /// focused and nothing undone while a dialog is open; nothing undone while a menu is
     /// open or a job runs; in a text field Ctrl+Z and Ctrl+Shift+Z are the field's own.
@@ -1149,7 +1169,7 @@ impl App {
         let (save, find, screen, undo) = ctx.input_mut(|i| {
             let save = i.consume_key(Modifiers::COMMAND, Key::S);
             let find = i.consume_key(Modifiers::COMMAND, Key::F);
-            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
+            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
             let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)).map(|n| Screen::ALL[n].0);
             let screen = screen.or_else(|| i.consume_key(Modifiers::COMMAND, Key::Comma).then_some(Screen::Settings));
             // Ctrl+Shift+Z first: Ctrl+Z's check ignores Shift.
@@ -1179,6 +1199,7 @@ impl App {
             match self.screen {
                 Screen::Swaps => self.swaps_view.focus_search = true,
                 Screen::Ground => self.ground.focus_search = true,
+                Screen::Highlights => self.highlights.focus_search = true,
                 // The inspector's search; below Expanded the bank has no search field.
                 Screen::Bank if self.room.size.expanded() => self.bank.focus_search = true,
                 Screen::Accounts | Screen::Bank | Screen::Settings => {}
@@ -1238,6 +1259,7 @@ impl App {
             Screen::Swaps => self.swaps_view.back(&self.room),
             Screen::Bank => self.bank.back(&self.room),
             Screen::Ground => self.ground.back(),
+            Screen::Highlights => self.highlights.back(),
             Screen::Accounts | Screen::Settings => false,
         };
         if closed {
@@ -1438,6 +1460,14 @@ impl App {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), self.menus.index.as_deref(), &self.items.db, &mut self.icons);
+                });
+            }
+            Screen::Highlights => {
+                // No margin, as Ground items: Phase 5's action bar spans the full width.
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+                    if let Some(w) = &self.ws {
+                        self.highlights.ui(ui, &self.room, &w.highlights, self.menus.index.is_some());
+                    }
                 });
             }
         }

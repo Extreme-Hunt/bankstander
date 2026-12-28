@@ -1,0 +1,337 @@
+//! The Highlights screen: the open account's `Highlights/` folder, shown. Two underline
+//! tabs, "NPC highlights · N" (the NPCs tagged with Tag-all, each with its menu options on
+//! a muted second line) and "Tile markers · N" (the marked tiles grouped by place, each
+//! with its floor). Each list has a search (NPC names; place names). Under the NPC list a
+//! muted line says the highlighted ground items are on Ground items. What the folder has
+//! that isn't shown (files the app doesn't read, files it can't, lines of another shape)
+//! is listed muted under the lists, with why; a folder that can't be read says so.
+//!
+//! Only shown: nothing here edits. The rows are drawn only where they are in view, so a
+//! folder of thousands of markers costs a frame what a few do.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, TextStyle, Ui, UiBuilder, WidgetInfo, Role};
+use osrs_formats::{floor_name, options_line, region_of, Highlights, KeptWhy};
+
+use crate::app::count_label;
+use crate::highlights_state::PlaceCache;
+use crate::session::HighlightsRead;
+use crate::text_input;
+use crate::ui::layout::{self, Room, READABLE_W};
+use crate::ui::{session_bar, theme, widgets};
+
+/// The tabs' names (each shown with its count).
+pub(crate) const TAGS_TAB: &str = "NPC highlights";
+pub(crate) const MARKERS_TAB: &str = "Tile markers";
+/// The one muted line under the NPC highlights list.
+pub(crate) const GROUND_LINE: &str = "Highlighted ground items are on Ground items.";
+/// Nothing tagged: what it says, and how a tag is made in the game.
+pub(crate) const NO_TAGS: &str = "No NPC highlights yet.";
+pub(crate) const NO_TAGS_HOW: &str = "Tag-all on an NPC in the game highlights every NPC of that name.";
+/// Nothing marked.
+pub(crate) const NO_MARKERS: &str = "No tiles marked yet.";
+/// On Tile markers while the game menus aren't built (and so no map labels).
+pub(crate) const BUILD_MENUS: &str = "The game menus aren't built yet, so places are named by position. Build them in Settings.";
+/// Over the files and lines kept as they are.
+pub(crate) const KEPT_HEAD: &str = "Not shown, kept as they are";
+
+/// Whether rows have a remove ✕: not while the screen only shows.
+const REMOVABLE: bool = false;
+
+/// The NPC tags' file (its kept lines are listed under the NPC highlights).
+const GROUPS_FILE: &str = "groups_hl.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Tags,
+    Markers,
+}
+
+#[derive(Default)]
+pub struct HighlightsView {
+    tab: Tab,
+    filter: String,
+    /// Ctrl+F: the search field takes keyboard focus on its next draw.
+    pub(crate) focus_search: bool,
+    /// The tile markers' places, kept for the visit.
+    places: PlaceCache,
+    /// The tile marker tapped (an index into the read's markers).
+    selected: Option<usize>,
+    /// The frame this screen was last drawn in: a gap means a new visit.
+    drawn: Option<u64>,
+}
+
+/// One row of a list: all are one height, so only those in view are laid out.
+#[derive(Debug, Clone, Copy)]
+enum Row {
+    /// An NPC tag (index into the tags).
+    Tag(usize),
+    /// A place's heading (index into the places).
+    Place(usize),
+    /// A tile marker (index into the markers).
+    Marker(usize),
+    KeptHead,
+    /// A kept file (index into the kept).
+    Kept(usize),
+}
+
+impl HighlightsView {
+    /// Back (or Escape): a tapped marker is let go first; else nothing of its own to close.
+    pub fn back(&mut self) -> bool {
+        self.selected.take().is_some()
+    }
+
+    /// The marker tapped, if one is (tests).
+    #[cfg(test)]
+    pub(crate) fn selected_for_test(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The places' cache (tests).
+    #[cfg(test)]
+    pub(crate) fn places_for_test(&self) -> &PlaceCache {
+        &self.places
+    }
+
+    /// `read`: the open account's Highlights. `menus_built`: whether the game menus are
+    /// (without them no map labels can be).
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, read: &Arc<HighlightsRead>, menus_built: bool) {
+        // No action bar (nothing to add yet): the job strip on its own.
+        session_bar::job_strip(ui, room);
+        let frame = ui.ctx().cumulative_frame_nr();
+        let mut entering = self.drawn.is_none_or(|f| f + 1 < frame);
+        self.drawn = Some(frame);
+        let h = match &**read {
+            HighlightsRead::Read(h) => h,
+            HighlightsRead::Unreadable(why) => {
+                let text = format!("The Highlights folder can't be read: {why}");
+                return widgets::note(ui, RichText::new(text).color(theme::DANGER));
+            }
+        };
+        let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
+        let sides = Margin { top: 0, ..margin };
+        if self.tab == Tab::Tags {
+            // Under the list (Phase 5's action bar goes below it).
+            egui::Panel::bottom("highlights-ground-line").frame(Frame::new()).resizable(false).show(ui, |ui| {
+                layout::readable(ui, READABLE_W, |ui| {
+                    Frame::new().inner_margin(Margin { top: theme::SPACE_XS as i8, bottom: theme::SPACE_XS as i8, ..sides }).show(ui, |ui| widgets::muted(ui, GROUND_LINE))
+                });
+            });
+        }
+        let counts = [format!("{TAGS_TAB} \u{b7} {}", h.tags.len()), format!("{MARKERS_TAB} \u{b7} {}", h.markers.len())];
+        layout::readable(ui, READABLE_W, |ui| {
+            Frame::new().inner_margin(margin).show(ui, |ui| {
+                let tabs = [(Tab::Tags, counts[0].as_str()), (Tab::Markers, counts[1].as_str())];
+                if widgets::underline_tabs_named(ui, &mut self.tab, &tabs, str::to_owned) {
+                    self.filter.clear();
+                    entering = true;
+                }
+                ui.add_space(theme::SPACE_S);
+                let hint = match self.tab {
+                    Tab::Tags => "Search NPC highlights",
+                    Tab::Markers => "Search places",
+                };
+                let r = text_input::field(ui, "highlights-search", &mut self.filter, hint, ui.available_width());
+                if std::mem::take(&mut self.focus_search) {
+                    r.request_focus();
+                }
+                if self.tab == Tab::Markers && !menus_built && !h.markers.is_empty() {
+                    widgets::muted(ui, BUILD_MENUS);
+                }
+                ui.add_space(theme::SPACE_XS);
+            })
+        });
+        if self.places.stale_for(read) {
+            self.selected = None;
+        }
+        // The map labels arrive with Task 4.6: until then places are named by position.
+        let places = self.places.places(read, None, entering);
+        let needle = self.filter.trim().to_lowercase();
+        let mut rows = Vec::new();
+        match self.tab {
+            Tab::Tags => rows.extend((0..h.tags.len()).filter(|&i| needle.is_empty() || h.tags[i].name.to_lowercase().contains(&needle)).map(Row::Tag)),
+            Tab::Markers => {
+                for (p, place) in places.iter().enumerate() {
+                    if needle.is_empty() || place.name.to_lowercase().contains(&needle) {
+                        rows.push(Row::Place(p));
+                        rows.extend(place.markers.iter().map(|&m| Row::Marker(m)));
+                    }
+                }
+            }
+        }
+        let empty = rows.is_empty();
+        let kept: Vec<usize> = (0..h.kept.len()).filter(|&i| kept_on(self.tab, &h.kept[i].file)).collect();
+        if !kept.is_empty() {
+            rows.push(Row::KeptHead);
+            rows.extend(kept.into_iter().map(Row::Kept));
+        }
+        if empty {
+            layout::readable(ui, READABLE_W, |ui| Frame::new().inner_margin(sides).show(ui, |ui| empty_state(ui, self.tab, &self.filter, h)));
+        }
+        let row_h = row_height(ui);
+        let mut tapped = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+            layout::readable(ui, READABLE_W, |ui| {
+                Frame::new().inner_margin(sides).show(ui, |ui| {
+                    for &row in &rows[range] {
+                        match row {
+                            Row::Tag(i) => {
+                                let t = &h.tags[i];
+                                two_line_row(ui, row_h, &t.name, theme::TEXT, &options_line(&t.options), Sense::hover(), false, REMOVABLE);
+                            }
+                            Row::Place(p) => place_heading(ui, row_h, &places[p].name, places[p].markers.len()),
+                            Row::Marker(m) => {
+                                let mk = &h.markers[m];
+                                let pos = format!("{}, {}", mk.x, mk.y);
+                                let selected = self.selected == Some(m);
+                                if two_line_row(ui, row_h, &pos, theme::TEXT, &floor_name(mk.plane), Sense::click(), selected, REMOVABLE).0.clicked() {
+                                    tapped = Some(m);
+                                }
+                            }
+                            Row::KeptHead => kept_heading(ui, row_h),
+                            Row::Kept(k) => {
+                                let kept = &h.kept[k];
+                                two_line_row(ui, row_h, &kept.file, theme::MUTED, &kept_why(&kept.why), Sense::hover(), false, false);
+                            }
+                        }
+                    }
+                })
+            });
+        });
+        if let Some(m) = tapped {
+            self.selected = Some(m);
+        }
+    }
+
+}
+
+/// Nothing in `tab`'s list shown: nothing there yet, or nothing matching the search
+/// `filter` (whose text stays).
+fn empty_state(ui: &mut Ui, tab: Tab, filter: &str, h: &Highlights) {
+    let typed = filter.trim();
+    let (none, text) = match tab {
+        Tab::Tags => (h.tags.is_empty(), format!("No NPC highlight matches \"{typed}\".")),
+        Tab::Markers => (h.markers.is_empty(), format!("No place matches \"{typed}\".")),
+    };
+    if !none {
+        ui.label(RichText::new(text).color(theme::MUTED));
+        return;
+    }
+    match tab {
+        Tab::Tags => {
+            ui.label(RichText::new(NO_TAGS).color(theme::TEXT));
+            widgets::muted(ui, NO_TAGS_HOW);
+        }
+        Tab::Markers => {
+            ui.label(RichText::new(NO_MARKERS).color(theme::TEXT));
+        }
+    }
+}
+
+/// Whether a kept `file` is listed under `tab`'s list: the NPC tags' file under NPC
+/// highlights, a region's markers file under Tile markers, any other file under both.
+fn kept_on(tab: Tab, file: &str) -> bool {
+    let tags = file == GROUPS_FILE;
+    let markers = region_of(file).is_some();
+    match tab {
+        Tab::Tags => !markers,
+        Tab::Markers => !tags,
+    }
+}
+
+/// Why a file or its lines are kept, as a row's second line.
+fn kept_why(why: &KeptWhy) -> String {
+    match why {
+        KeptWhy::Unknown => "not a file the app reads".to_string(),
+        KeptWhy::Unparsable(e) => format!("can't be read: {e}"),
+        KeptWhy::TooLarge => "over 1 MiB, not read".to_string(),
+        KeptWhy::OtherLines(n) => format!("{} not shown", count_label(*n, "line")),
+    }
+}
+
+/// Every row's height: two lines of text, never less than a list row's.
+fn row_height(ui: &Ui) -> f32 {
+    let lines = ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Small);
+    (lines + 2.0 * theme::SPACE_S).max(widgets::row_min())
+}
+
+/// A row of `main` (in `ink`) over `second` (muted, smaller), sensing `sense`; `selected`
+/// has the selected fill. `removable` puts a remove ✕ at its right end (none while the
+/// screen only shows). Returns the row's response and whether its ✕ was tapped.
+#[allow(clippy::too_many_arguments)]
+fn two_line_row(ui: &mut Ui, h: f32, main: &str, ink: egui::Color32, second: &str, sense: Sense, selected: bool, removable: bool) -> (egui::Response, bool) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
+    let clickable = sense.senses_click();
+    // A label's text is its value: read out with its second line. A button is its first,
+    // its value the second.
+    resp.widget_info(|| {
+        if clickable {
+            let mut info = WidgetInfo::selected(Role::Button, true, selected, main);
+            info.current_text_value = Some(second.to_owned());
+            info
+        } else {
+            WidgetInfo::labeled(Role::Label, true, format!("{main}, {second}"))
+        }
+    });
+    if !ui.is_rect_visible(rect) {
+        return (resp, false);
+    }
+    if selected {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::SELECTED_FILL);
+    } else if clickable && resp.hovered() {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+    }
+    if clickable {
+        widgets::focus_ring(ui, &resp, rect);
+    }
+    let (mut right, mut removed) = (rect.right() - theme::SPACE_S, false);
+    if removable {
+        let cross = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| widgets::remove_cross(ui, &format!("Remove {main}")));
+        right = cross.inner.rect.left() - theme::SPACE_S;
+        removed = cross.inner.clicked();
+    }
+    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
+    let painter = ui.painter().with_clip_rect(clip);
+    let top = painter.layout_no_wrap(main.to_owned(), TextStyle::Body.resolve(ui.style()), ink);
+    let below = painter.layout_no_wrap(second.to_owned(), TextStyle::Small.resolve(ui.style()), theme::MUTED);
+    let y = rect.center().y - (top.size().y + below.size().y) / 2.0;
+    let x = rect.left() + theme::SPACE_S;
+    let top_h = top.size().y;
+    painter.galley(egui::pos2(x, y), top, ink);
+    painter.galley(egui::pos2(x, y + top_h), below, theme::MUTED);
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
+    (resp, removed)
+}
+
+/// A place's heading: its name, then how many tiles are marked there, on the row's
+/// bottom (over its markers).
+fn place_heading(ui: &mut Ui, h: f32, name: &str, n: usize) {
+    let tiles = count_label(n, "tile");
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}, {tiles}")));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let title = painter.layout_no_wrap(name.to_owned(), TextStyle::Body.resolve(ui.style()), theme::HEADING);
+    let count = painter.layout_no_wrap(tiles, TextStyle::Small.resolve(ui.style()), theme::MUTED);
+    let base = rect.bottom() - theme::SPACE_XS;
+    let x = rect.left() + theme::SPACE_XS;
+    let title_w = title.size().x;
+    painter.galley(egui::pos2(x, base - title.size().y), title, theme::HEADING);
+    painter.galley(egui::pos2(x + title_w + theme::SPACE_S, base - count.size().y), count, theme::MUTED);
+}
+
+/// The heading over the kept files.
+fn kept_heading(ui: &mut Ui, h: f32) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, KEPT_HEAD));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let g = painter.layout_no_wrap(KEPT_HEAD.to_owned(), TextStyle::Small.resolve(ui.style()), theme::MUTED);
+    painter.galley(egui::pos2(rect.left() + theme::SPACE_XS, rect.bottom() - theme::SPACE_XS - g.size().y), g, theme::MUTED);
+}
