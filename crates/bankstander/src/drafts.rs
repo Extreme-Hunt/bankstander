@@ -158,12 +158,20 @@ pub(crate) fn hl_skip_line(n: usize, files: usize) -> String {
 }
 
 /// The line of the start-up question for `n` Highlights edits that can't be restored now:
-/// the folder can't be read (`why`). With `restored` (the rest of the draft is), they are
-/// kept in the draft for later; else Cancel keeps them.
+/// the folder can't be read (`why`). With `restored` (the rest of the draft is), they stay
+/// in the draft for later; else "Keep for later" keeps them.
 pub(crate) fn hl_later_line(n: usize, why: &str, restored: bool) -> String {
-    let count = if n == 1 { "1 Highlights change".to_string() } else { format!("{n} Highlights changes") };
-    let kept = if restored { "they stay in the draft for later" } else { "Cancel keeps them for later" };
+    let (count, them) = if n == 1 { ("1 Highlights change".to_string(), "it") } else { (format!("{n} Highlights changes"), "them") };
+    let kept = if restored { format!("{} in the draft for later", if n == 1 { "it stays" } else { "they stay" }) } else { format!("Keep for later keeps {them} in the draft") };
     format!("{count} can't be restored now ({why}); {kept}.")
+}
+
+/// The toast when held Highlights edits went in once the folder could be read.
+pub(crate) fn hl_put_back_line(n: usize) -> String {
+    match n {
+        1 => "1 Highlights change kept from a draft is put back (unsaved).".into(),
+        n => format!("{n} Highlights changes kept from a draft are put back (unsaved)."),
+    }
 }
 
 /// What a draft's Highlights edits would do restored into a session (see [`hl_check`]).
@@ -781,6 +789,7 @@ impl Keeper {
         {
             let mut st = self.state();
             let st = &mut *st;
+            Self::drop_opposed_in(st, &draft.source, &draft.highlights);
             if let Some(held) = st.held.iter().find(|d| d.source == draft.source) {
                 for h in &held.files {
                     if draft.files.iter().any(|f| f.kind == h.kind) {
@@ -904,8 +913,42 @@ impl Keeper {
             return;
         }
         let mut st = self.state();
-        st.held.retain(|d| d.source != *source);
-        st.held.push(Draft { source: source.clone(), files, highlights, ..draft.clone() });
+        // Added to what is held for it already (a draft kept for later, then another
+        // restored), a file in place of its older held edits.
+        match st.held.iter_mut().find(|d| d.source == *source) {
+            Some(d) => {
+                for f in files {
+                    d.files.retain(|h| h.kind != f.kind);
+                    d.files.push(f);
+                }
+                for op in highlights {
+                    if !d.highlights.contains(&op) {
+                        d.highlights.push(op);
+                    }
+                }
+            }
+            None => st.held.push(Draft { source: source.clone(), files, highlights, ..draft.clone() }),
+        }
+    }
+
+    /// The held Highlights edits of `source` of an entry the session edited since
+    /// (`ops`, its own edits) go: the session's edit, the newer, wins.
+    pub(crate) fn drop_opposed(&self, source: &SaveTarget, ops: &[HlOp]) {
+        let mut st = self.state();
+        Self::drop_opposed_in(&mut st, source, ops);
+    }
+
+    fn drop_opposed_in(st: &mut State, source: &SaveTarget, ops: &[HlOp]) {
+        for d in st.held.iter_mut().filter(|d| d.source == *source) {
+            d.highlights.retain(|h| {
+                let opposed = ops.iter().any(|o| crate::session::hl_same_entry(o.edit(), h.edit()));
+                if opposed {
+                    log::info!("draft: a held Highlights change goes: the session changed that entry since");
+                }
+                !opposed
+            });
+        }
+        st.held.retain(|d| !d.files.is_empty() || !d.highlights.is_empty());
     }
 
     fn delete_file(path: &Path) {
@@ -1336,6 +1379,32 @@ pub(crate) mod tests {
         std::fs::write(&path, insert_before(&good, b"end\n", b"hl-add [\"../x\",\"1\"]\n")).unwrap();
         assert!(Keeper::new(dir.clone()).load().is_empty());
         assert!(!path.exists(), "moved aside");
+    }
+
+    /// A held Highlights edit of an entry the session edits since goes: the session's
+    /// edit wins, and undoing it never brings the held one back.
+    #[test]
+    fn session_edit_wins_over_a_held_op() {
+        let k = Keeper::new(scratch("hl-held-opposed"));
+        let mut w = open();
+        let line = osrs_formats::tag_line("Testwick Clerk", &["Talk-to"]).unwrap();
+        let mut held = phase4_draft();
+        held.source = w.session.source.clone();
+        held.files.clear();
+        held.highlights = vec![add("groups_hl.json", &line), add("50_50_thl.json", "1,3,5")];
+        k.hold(&held, &w.session.source, &[], true);
+        assert_eq!(w.session.mark_tile(2934, 3282, 0), Ok(true));
+        k.write_now(&w, shown(&w));
+        assert_eq!(only(&k).highlights.len(), 3, "held beside the session's own");
+        // The session tags the same NPC (padded alike or not): the held tag goes.
+        assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to", ""]), Ok(true));
+        k.write_now(&w, shown(&w));
+        assert_eq!(only(&k).highlights.len(), 3);
+        w.session.undo();
+        k.write_now(&w, shown(&w));
+        let d = only(&k);
+        assert!(!d.highlights.iter().any(|op| op.edit().file == "groups_hl.json"), "{:?}", d.highlights);
+        assert_eq!(k.held_of(&w.session.source).unwrap().highlights, [add("50_50_thl.json", "1,3,5")]);
     }
 
     /// Any character of a line round-trips: a line break, quotes, a backslash, a bracket,

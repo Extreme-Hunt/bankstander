@@ -175,6 +175,12 @@ impl Model {
     }
 }
 
+/// Whether Highlights edits `a` and `b` are of one entry: the same file and line, or the
+/// same tag (name and padded options) or tile (floor and position) in that file.
+pub fn hl_same_entry(a: &LineEdit, b: &LineEdit) -> bool {
+    a.file == b.file && (a.line == b.line || hl_entry(a).is_some_and(|e| hl_entry(b).as_ref() == Some(&e)))
+}
+
 /// What [`Session::apply_highlight_ops`] did with a draft's Highlights edits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HlApplied {

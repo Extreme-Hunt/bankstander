@@ -841,6 +841,10 @@ pub(crate) enum DraftAnswer {
     UseTheirs,
     /// "Discard draft".
     Discard,
+    /// "Keep for later", offered when nothing else of the draft restores and its
+    /// Highlights edits can't be restored now (the folder can't be read): the draft stays,
+    /// its Highlights edits are held (see `Keeper::hold`), and the next draft is asked about.
+    Keep,
     /// Cancel: this draft and the ones still to ask about are kept for the next start.
     Cancel,
 }
@@ -981,8 +985,12 @@ impl Controller {
             *ask.stored = self.drafts.drop_files(&ask.stored, &clashing);
         }
         match answer {
-            // Only skipped files are left: they stay drafted for a later start.
-            DraftAnswer::UseTheirs if apply.is_empty() && *highlights == 0 => self.next_draft(ws),
+            // Only skipped files are left: they stay drafted for a later start, and its
+            // Highlights edits held, if the folder can't be read now.
+            DraftAnswer::UseTheirs if apply.is_empty() && *highlights == 0 => {
+                self.hold_later(&ask);
+                self.next_draft(ws);
+            }
             DraftAnswer::Restore | DraftAnswer::UseTheirs => {
                 let mut new = *ask.ws;
                 // The Highlights can't be read now: their edits are held for later, not lost.
@@ -1020,11 +1028,25 @@ impl Controller {
                 self.drafts.remove(&ask.stored);
                 self.next_draft(ws);
             }
+            DraftAnswer::Keep => {
+                self.hold_later(&ask);
+                self.next_draft(ws);
+            }
             DraftAnswer::Cancel => {
                 // Cancel: this draft and the rest stay for the next start.
+                self.hold_later(&ask);
                 self.draft_queue.clear();
                 self.after_draft(ws);
             }
+        }
+    }
+
+    /// The asked draft stays, its Highlights edits not put in because the folder can't be
+    /// read now: they are held (see `Keeper::hold`), so a draft of the source written
+    /// meanwhile keeps them, and they go in once the folder reads in an open session.
+    fn hold_later(&self, ask: &DraftAsk) {
+        if ask.hl.later.is_some() {
+            self.drafts.hold(&ask.stored.draft, &ask.ws.session.source, &[], true);
         }
     }
 }

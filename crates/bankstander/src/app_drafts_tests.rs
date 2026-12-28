@@ -563,7 +563,7 @@ fn unreadable_highlights_are_held_until_they_read() {
     let (mut h, fs, _l, d) = restart_with_draft_of("draft-hl-held", tag, blocked);
     assert_eq!(d.highlights.len(), 1);
     assert!(h.query_by_label_contains("1 Highlights change can't be restored now (").is_some(), "said");
-    assert!(h.query_by_label_contains("they stay in the draft for later").is_some());
+    assert!(h.query_by_label_contains("it stays in the draft for later").is_some());
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     assert!(app(&h).toasts.texts_for_test().iter().all(|t| !t.contains("not restored")), "nothing lost");
@@ -585,6 +585,65 @@ fn unreadable_highlights_are_held_until_they_read() {
     let crate::session::HighlightsRead::Read(shown) = &*s.highlights() else { panic!("unreadable") };
     assert_eq!(shown.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Testwick Clerk"]);
     assert!(s.dirty().contains(&osrs_sync::Kind::Highlights));
+}
+
+/// A draft of Highlights edits alone whose folder can't be read at the start offers "Keep
+/// for later"; that and Cancel both keep its edits: the next draft of the source holds
+/// them beside the session's own, and they go in once the folder reads (a check on
+/// coming back), said in a toast.
+#[test]
+fn highlights_only_draft_kept_by_keep_and_cancel() {
+    for answer in ["Keep for later", "Cancel"] {
+        let tag = |w: &mut Workspace| assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+        let blocked = |fs: &MemFs, l: &Layout| fs.fail_reads_under(game_highlight(l, "").trim_end_matches('/'));
+        let (mut h, fs, _l, d) = restart_with(&format!("draft-hl-keep-{}", answer.len()), dirty_main_game, tag, blocked, None, |d| d.files.clear());
+        assert_eq!((d.files.len(), d.highlights.len()), (0, 1), "Highlights alone");
+        assert!(h.query_by_label_contains("Keep for later keeps it in the draft.").is_some(), "{answer}: said");
+        assert!(h.query_by_label("Keep for later").is_some());
+        press_label(&mut h, answer);
+        wait_idle(&mut h);
+        assert!(draft(&h).is_some(), "{answer}: the draft stays");
+        open_game(&mut h, "Test Main · Personal");
+        crate::test_support::edit_prefs(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Kept test".into()));
+        h.run_steps(1);
+        close(&mut h);
+        let written = draft(&h).unwrap();
+        assert_eq!((written.files.len(), written.highlights.clone()), (1, d.highlights.clone()), "{answer}: the edits stay in the new draft");
+        // The folder reads again: a check on coming back puts them in.
+        fs.clear_failures();
+        let a = h.state_mut().as_mut().unwrap();
+        a.ctl.check_disk(&mut a.ws, false);
+        wait_idle(&mut h);
+        let s = &app(&h).ws.as_ref().unwrap().session;
+        let crate::session::HighlightsRead::Read(shown) = &*s.highlights() else { panic!("unreadable") };
+        assert_eq!(shown.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Testwick Clerk"], "{answer}");
+        assert!(s.dirty().contains(&osrs_sync::Kind::Highlights));
+        assert!(app(&h).toasts.texts_for_test().contains(&crate::drafts::hl_put_back_line(1)), "{:?}", app(&h).toasts.texts_for_test());
+    }
+}
+
+/// Held Highlights edits are never put in by a save's own check (the save would write them
+/// unseen): the save writes the rest, and they go in after it, unsaved, said in a toast.
+#[test]
+fn held_highlights_go_in_after_a_save_not_into_it() {
+    let tag = |w: &mut Workspace| assert_eq!(w.session.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    let blocked = |fs: &MemFs, l: &Layout| fs.fail_reads_under(game_highlight(l, "").trim_end_matches('/'));
+    let (mut h, fs, l, _d) = restart_with_draft_of("draft-hl-held-save", tag, blocked);
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    fs.clear_failures();
+    // The game changed an unedited file too, so the save's check comes back (and puts the
+    // session in place) before the save.
+    fs.put(&game_file(&l, FileKind::EntrySwaps), &[crate::test_support::SWAPS, b"Zz game,Drop\n"].concat());
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_now(&mut a.ws);
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")), None, "the save wrote no Highlights");
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert_eq!(s.dirty(), vec![osrs_sync::Kind::Highlights], "the prefs saved; the tag unsaved");
+    let crate::session::HighlightsRead::Read(shown) = &*s.highlights() else { panic!("unreadable") };
+    assert_eq!(shown.tags.len(), 1);
+    assert!(app(&h).toasts.texts_for_test().contains(&crate::drafts::hl_put_back_line(1)));
 }
 
 /// Removes every file of the main account's game folder.

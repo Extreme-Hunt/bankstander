@@ -406,6 +406,7 @@ impl Controller {
                 }
             }
             w.session.note_written_highlights(&highlights);
+            self.apply_held(ws, out);
         }
         if let Some(mut new) = reloaded {
             // What it wrote stays the base as written (see `Session::adopt_saved`); said,
@@ -441,6 +442,10 @@ impl Controller {
                         fail_in(&mut run, note);
                     }
                 }
+            }
+            // Held Highlights edits go in once the folder reads (`replace` did it above).
+            if edited_meanwhile {
+                self.apply_held(ws, out);
             }
         }
         // "Save first": what it was for follows a save that went through, unless the
@@ -533,7 +538,7 @@ impl Controller {
                 let source = w.session.source.clone();
                 // Only the restored files were read again; the others keep their edits.
                 let kept = !w.session.dirty().is_empty();
-                match self.replace_kinds(ws, *w, out) {
+                match self.replace_kinds(ws, *w, out, true) {
                     // The rest are still unsaved: their draft is written again now,
                     // without the discarded edits.
                     None if kept => {
@@ -680,7 +685,10 @@ impl Controller {
         let Job::DiskChecked { ws: new, revision, reloaded, merged, conflicts, check, highlights } = job else { return };
         match (ws.as_ref(), check) {
             (Some(w), check) if w.session.revision() == revision => {
-                if let Some(note) = self.replace_kinds(ws, *new, out) {
+                // A save's own check never puts held Highlights edits in: the save would
+                // write them before they were seen. The next check on coming back does.
+                let held_hl = matches!(check, Check::Return);
+                if let Some(note) = self.replace_kinds(ws, *new, out, held_hl) {
                     log::warn!("{}", osrs_sync::log_safe(&note.logged));
                 } else {
                     if !reloaded.is_empty() {
@@ -719,7 +727,13 @@ impl Controller {
     /// which every read failed is not used: the open session stays, and the returned
     /// line says so. `new`, the open session read again in a job (a disk check), takes its
     /// undo history (see `Session::keep_history_from`).
-    pub(super) fn replace(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome) -> Option<Kept> {
+    pub(super) fn replace(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<Kept> {
+        self.replace_in(ws, new, out, true)
+    }
+
+    /// [`Self::replace`]; held Highlights edits go in only with `held_hl` (see
+    /// `apply_held_with`).
+    fn replace_in(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome, held_hl: bool) -> Option<Kept> {
         // The versions the user said to edit anyway hold for every session put in place.
         new.session.set_versions(self.accepted.versions());
         if let Some(w) = ws.as_ref().filter(|w| w.session.source == new.session.source && new.session.nothing_read()) {
@@ -736,24 +750,26 @@ impl Controller {
         out.opened |= !same;
         // Held drafted edits whose file can be edited now go in as it is put in place (I2:
         // opened again after its version was accepted elsewhere, or read again).
-        self.apply_held(ws, out);
+        self.apply_held_with(ws, out, held_hl);
         None
     }
 
     /// [`Self::replace`] for `new`, the open session with some of its files read again (a
     /// disk check): only the views of the files that read differently start afresh
-    /// (`out.reloaded`), so work in progress on the other screens stays.
-    pub(super) fn replace_kinds(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<Kept> {
+    /// (`out.reloaded`), so work in progress on the other screens stays. Held Highlights
+    /// edits go in only with `held_hl` (not in a save's own check).
+    pub(super) fn replace_kinds(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome, held_hl: bool) -> Option<Kept> {
         let changed = match ws.as_ref() {
             Some(w) if w.session.source == new.session.source => w.session.kinds_differing(&new.session),
-            _ => return self.replace(ws, new, out),
+            _ => return self.replace_in(ws, new, out, held_hl),
         };
         let mut inner = Outcome::default();
-        let note = self.replace(ws, new, &mut inner);
+        let note = self.replace_in(ws, new, &mut inner, held_hl);
         if note.is_none() {
             out.reloaded.extend(changed);
-            // Held edits put in as it was put in place.
+            // Held edits put in as it was put in place, and what they said.
             out.reloaded.extend(inner.reloaded);
+            out.toasts.extend(inner.toasts);
         }
         note
     }

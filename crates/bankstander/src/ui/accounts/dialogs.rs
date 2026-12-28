@@ -385,13 +385,16 @@ impl AccountsScreen {
                     (title, &["Keep my changes", "Use the game's", "Discard draft"])
                 }
             }
+            // Its Highlights edits can be kept for when the folder reads.
+            Found::Nothing(skip) if ask.hl.later.is_some() => {
+                lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
+                lines.push(drafts::hl_later_line(d.highlights.len(), ask.hl.later.as_deref().unwrap_or_default(), false));
+                (format!("Unsaved changes to {shown} from {at}"), &["Keep for later", "Discard draft"])
+            }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
                 if ask.hl.skipped > 0 {
                     lines.push(drafts::hl_skip_line(ask.hl.skipped, ask.hl.skipped_files));
-                }
-                if let Some(why) = &ask.hl.later {
-                    lines.push(drafts::hl_later_line(d.highlights.len(), why, false));
                 }
                 lines.push(DRAFT_NOTHING.into());
                 (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
@@ -409,6 +412,7 @@ impl AccountsScreen {
         let answer = match choice.map(|i| actions[i]) {
             Some("Restore" | "Keep my changes") => DraftAnswer::Restore,
             Some("Use the game's") => DraftAnswer::UseTheirs,
+            Some("Keep for later") => DraftAnswer::Keep,
             Some(_) => DraftAnswer::Discard,
             None => DraftAnswer::Cancel,
         };

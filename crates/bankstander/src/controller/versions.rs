@@ -85,10 +85,20 @@ impl Controller {
     /// Held Highlights edits (the folder couldn't be read at the restore) go in once the
     /// folder reads, as a restore puts them: those of a file that can't be edited then are
     /// left out, and a toast says so.
+    ///
+    /// A held Highlights edit of an entry the session edited since goes (the session's edit
+    /// wins); the others that go in are said in a toast.
     pub(super) fn apply_held(&self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        self.apply_held_with(ws, out, true);
+    }
+
+    /// [`Self::apply_held`], the held Highlights edits only with `highlights`: a save's own
+    /// check leaves them for later, so a save never writes edits the user hasn't seen.
+    pub(super) fn apply_held_with(&self, ws: &mut Option<Workspace>, out: &mut Outcome, highlights: bool) {
         let Some(w) = ws.as_mut() else { return };
+        self.drafts.drop_opposed(&w.session.source, &w.session.highlight_ops());
         let Some(mut held) = self.drafts.held_of(&w.session.source) else { return };
-        let hl = !held.highlights.is_empty() && w.session.highlights_editable().is_ok();
+        let hl = highlights && !held.highlights.is_empty() && w.session.highlights_editable().is_ok();
         if !hl {
             held.highlights.clear();
         }
@@ -106,6 +116,9 @@ impl Controller {
         }
         if put.skipped > 0 {
             out.toasts.push(Toast::new(drafts::hl_skip_line(put.skipped, put.skipped_files), ToastKind::Failed, Vec::new()));
+        }
+        if put.applied > 0 {
+            out.toasts.push(Toast::new(drafts::hl_put_back_line(put.applied), ToastKind::Ok, Vec::new()));
         }
         let w = ws.as_ref().expect("open");
         self.drafts.release(w, self.draft_title(w), &applied, hl);
