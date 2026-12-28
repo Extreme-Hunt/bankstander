@@ -331,14 +331,20 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
-    /// Always asked (it may give the folder its owner and label, or find one in the way);
-    /// a folder made or found is a folder after, added (empty) to a listing of its folder
-    /// this job made; one that fails is forgotten.
+    /// Always asked (it may give the folder its owner and label, or find one in the way).
+    /// Its `Ok` can't tell a folder made from one found (another writer may have made and
+    /// filled it since this job listed its folder), so the folder is only known to be one
+    /// after: what is in it, and its folder's listing, are asked afresh, unless that
+    /// listing already had it as a folder. One that fails is forgotten.
     fn create_game_dir(&self, p: &Path) -> io::Result<()> {
         let r = self.inner.create_game_dir(p);
         let mut m = self.memo();
+        let listed = || {
+            let (Some(dir), Some(name)) = (p.parent(), name_of(p)) else { return false };
+            m.entries.get(dir).is_some_and(|e| e.iter().any(|e| e.name == name && e.kind == EntryKind::Dir))
+        };
         match &r {
-            Ok(()) if m.made_in_listed(p) => {}
+            Ok(()) if listed() => {}
             Ok(()) => {
                 m.forget(p);
                 m.is_dir.insert(p.to_path_buf(), true);
@@ -843,24 +849,29 @@ mod tests {
         assert_eq!(fs.list_entries(&d).unwrap().len(), 2);
         assert!(fs.list_entries_many(&[d.clone(), sub.clone()]).iter().all(Result::is_ok));
         assert_eq!(c.total(), 0, "{:?}", c.calls());
-        // A game folder made in a listed folder is in the listing, and empty; one already
-        // there changes nothing.
-        fs.create_game_dir(Path::new("/d/Highlights")).unwrap();
+        // A game folder's Ok can't tell "made" from "found" (another writer may have made
+        // and filled it since the listing): it and its folder's listing are asked afresh,
+        // never taken as new and empty. One the listing had changes nothing.
         fs.create_game_dir(&sub).unwrap();
-        assert_eq!(c.of("create_game_dir"), 2, "always asked");
+        c.inner.put("/d/Theirs/t.json", b"t");
+        fs.create_game_dir(Path::new("/d/Theirs")).unwrap();
+        fs.create_game_dir(Path::new("/d/Highlights")).unwrap();
+        assert_eq!(c.of("create_game_dir"), 3, "always asked");
         c.reset();
         assert!(fs.is_dir(Path::new("/d/Highlights")).unwrap());
-        assert!(fs.list_entries(Path::new("/d/Highlights")).unwrap().is_empty());
-        assert_eq!(fs.list_entries(&d).unwrap().len(), 3);
         assert_eq!(fs.list_entries(&sub).unwrap().len(), 1);
-        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        assert_eq!(c.total(), 0, "a folder known as one; the listed one kept: {:?}", c.calls());
+        assert_eq!(fs.list_entries(Path::new("/d/Theirs")).unwrap().len(), 1, "what another writer put there");
+        assert!(fs.list_entries(Path::new("/d/Highlights")).unwrap().is_empty());
+        assert_eq!(fs.list_entries(&d).unwrap().len(), 4);
+        assert_eq!(c.of("list_entries"), 3, "each asked: {:?}", c.calls());
         // One that fails is asked afresh.
         c.inner.fail_writes_under("/d/H2");
         assert!(fs.create_game_dir(Path::new("/d/H2")).is_err());
         c.inner.clear_failures();
         c.reset();
         assert!(!fs.is_dir(Path::new("/d/H2")).unwrap());
-        assert_eq!(fs.list_entries(&d).unwrap().len(), 3);
+        assert_eq!(fs.list_entries(&d).unwrap().len(), 4);
         assert_eq!(c.of("list_entries"), 1, "{:?}", c.calls());
         // Game files removed are gone; one refused is asked afresh.
         fs.write(Path::new("/d/Highlights/x.json"), b"x").unwrap();

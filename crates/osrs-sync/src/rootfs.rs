@@ -495,8 +495,9 @@ fn not_run(e: &std::io::Error, what: &str) -> std::io::Error {
 /// `stat` says "No such file or directory" (`T <i> M`, as `missing_check`), any other
 /// failure `T <i> E <stat's words>`, anything but a plain file `T <i> E not a plain file`;
 /// a plain file prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's
-/// exit code>`. Globbing is off, so error words are printed as they are. Externals: one
-/// `stat` and one `cat` per file.
+/// exit code>`. Each file's piece ends `|| true`, so a file refused by its checks (even a
+/// chunk's last) fails alone, never the command. Globbing is off, so error words are
+/// printed as they are. Externals: one `stat` and one `cat` per file.
 fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
     let prefix = format!(
         "set -f; T={token}; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
@@ -506,7 +507,7 @@ fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
     );
     chunk_scripts(paths, &prefix, |i, p| {
         let s = path_str(p);
-        format!("__osrs_c {i} {} && __osrs_r {i} {}; ", no_symlinks_args(&s), sh_quote(&s))
+        format!("{{ __osrs_c {i} {} && __osrs_r {i} {}; }} || true; ", no_symlinks_args(&s), sh_quote(&s))
     })
 }
 
@@ -952,8 +953,8 @@ const LEFT: &str = "the new folder could not be removed";
 /// a real folder (missing says [`NOT_FOUND`], as `missing_check` tells it; anything else
 /// [`NOT_A_DIR`]); a real folder at `p` is fine (nothing done); a file or a link there
 /// says [`NOT_A_DIR`]. Else one plain `mkdir`. With `app_data` (the game's folders, see
-/// [`in_app_data`]) the new folder then gets its folder's owner (`chown -h`; else
-/// [`CHOWN_FAILED`]) and mode (`chmod`), and the SELinux context `restorecon` gives it,
+/// [`in_app_data`]) the new folder then gets its folder's mode (`chmod`, while it is still
+/// root's) and owner (`chown -h`; else [`CHOWN_FAILED`]), and the SELinux context `restorecon` gives it,
 /// else its folder's (`chcon -h`): if any of that fails, the folder is removed again with
 /// `rmdir` (only while empty: anything put in it meanwhile stays, and [`LEFT`] is said)
 /// and the script fails, so the game never finds a folder it can't write in. The symlink
@@ -972,8 +973,8 @@ fn create_game_dir_script(p: &Path, app_data: bool) -> String {
     if app_data {
         out += &format!(
             " || exit 1; g() {{ rmdir -- {n} 2>/dev/null || echo '{LEFT}' >&2; exit 1; }}; \
-             o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; \
              m=$(stat -c %a -- {par}) || g; chmod -- \"$m\" {n} || g; \
+             o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; \
              restorecon -- {n} 2>/dev/null || {{ c=$(stat -c %C -- {par}) && chcon -h -- \"$c\" {n}; }} || g"
         );
     }
@@ -2764,8 +2765,8 @@ mod tests {
             format!("if [ -e {n} ] || [ -L {n} ]; then if [ -d {n} ] && [ ! -L {n} ]; then exit 0; fi; echo {NOT_A_DIR} >&2; exit 1; fi; "),
             format!("mkdir -- {n} || exit 1; "),
             format!("g() {{ rmdir -- {n} 2>/dev/null || echo 'the new folder could not be removed' >&2; exit 1; }}; "),
-            format!("o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; "),
             format!("m=$(stat -c %a -- {par}) || g; chmod -- \"$m\" {n} || g; "),
+            format!("o=$(stat -c %u:%g -- {par}) || g; chown -h -- \"$o\" {n} || {{ echo {CHOWN_FAILED} >&2; g; }}; "),
             format!("restorecon -- {n} 2>/dev/null || {{ c=$(stat -c %C -- {par}) && chcon -h -- \"$c\" {n}; }} || g"),
         ];
         let places: Vec<usize> = steps.iter().map(|p| at(p)).collect();
@@ -2860,6 +2861,13 @@ mod tests {
         assert!(s.contains(&format!("__osrs_c 0 {} && __osrs_r 0 {}; ", no_symlinks_args(GAME_FILE), sh_quote(GAME_FILE))), "{s}");
         assert!(s.contains(&format!("__osrs_c 1 '/data/user/0/x' {q} && __osrs_r 1 {q}; ", q = sh_quote("/data/user/0/x/it's.json"))), "{s}");
         assert_eq!(s.matches("cat -- \"$2\"").count(), 1, "one read in the function: {s}");
+        // A refused file (its checks fail) never fails the command: each piece ends so.
+        assert_eq!(s.matches("; } || true; ").count(), 2, "{s}");
+        assert!(s.ends_with(&format!("{{ __osrs_c 1 '/data/user/0/x' {q} && __osrs_r 1 {q}; }} || true; ", q = sh_quote("/data/user/0/x/it's.json"))), "{s}");
+        // A link as a chunk's last file, the command still ran: only it fails.
+        let got = parse_read_many(&[a.clone(), b.clone()], "T", true, b"T 0 D 1\nk\nT 0 Z 0\nT 1 L\n", "");
+        assert_eq!(got[0].as_ref().unwrap(), b"k");
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("symlink"), "{got:?}");
         let paths: Vec<PathBuf> = (0..9).map(|i| PathBuf::from(format!("/data/f{i}"))).collect();
         let mut out = Vec::new();
         out.extend_from_slice(b"T 0 D 5\nab\ncd\nT 0 Z 0\n");
@@ -4290,7 +4298,7 @@ mod tests {
         assert!(there(&new), "{shell}");
         assert_eq!(
             logged(),
-            format!("chown -h -- {owner} {new}\nchmod -- {mode} {new}\nrestorecon -- {new}\nchcon -h -- u:object_r:app_data_file:s0:c512,c768 {new}\n"),
+            format!("chmod -- {mode} {new}\nchown -h -- {owner} {new}\nrestorecon -- {new}\nchcon -h -- u:object_r:app_data_file:s0:c512,c768 {new}\n"),
             "{shell}"
         );
         // There already: nothing changed.
@@ -4417,6 +4425,29 @@ mod tests {
         }
         assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
+    /// `read_many`'s script in a real `sh` when a chunk's last file is refused by its
+    /// checks (a link; here the check stood in for, as this host may make no links): the
+    /// command still succeeds and only that file fails. Ignored by default: it needs a
+    /// shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_read_many_refused_last_file_fails_alone() {
+        let root = format!("/tmp/osrs-sync-readlast-{}", std::process::id());
+        let paths = [PathBuf::from(format!("{root}/a/b/c/one.json")), PathBuf::from(format!("{root}/a/b/c/two.json"))];
+        for shell in some_shells() {
+            let sh = |script: &str| std::process::Command::new(&shell).arg("-c").arg(script).output().expect("shell");
+            assert!(sh(&format!("mkdir -p {d} && printf 1 > {d}/one.json && printf 2 > {d}/two.json", d = sh_quote(&format!("{root}/a/b/c")))).status.success());
+            let script = &read_many_scripts(&paths, "OSRS_REC_l")[0].1;
+            let stand_in = "__osrs_c() { [ \"$1\" = 1 ] && { echo \"$T $1 L\"; return 1; }; return 0; }; ";
+            let out = sh(&script.replacen("__osrs_c() {", &format!("{stand_in}__osrs_c_real() {{"), 1));
+            assert!(out.status.success(), "{shell}: {}", String::from_utf8_lossy(&out.stderr));
+            let got = parse_read_many(&paths, "OSRS_REC_l", out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr));
+            assert_eq!(got[0].as_ref().unwrap(), b"1", "{shell}");
+            assert!(got[1].as_ref().unwrap_err().to_string().contains("symlink"), "{shell}: {:?}", got[1]);
+            assert!(sh(&remove_dir_script(Path::new(&root))).status.success());
+        }
     }
 
     /// The set tree in a real `sh` when a set's named subfolder can't be read: the whole
