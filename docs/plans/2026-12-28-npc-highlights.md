@@ -315,16 +315,25 @@ overwrites or removes it; update the two `kinds_are_the_three_files_in_order` as
 Highlights joins `Kind::ALL`; pass each Highlights file's name to the damage check
 (`kind_damage` takes only a Kind today) so `highlights_damage` is wired.
 
+In the same commit as Highlights joins `Kind::ALL` or before it (from the Task 3.3 review):
+`on_save_backup_listed` (controller/poll.rs) uses `BackupSet::with_files`, with
+`restore_point_never_removes_highlights` moved here from 3.5; the Restore re-list of
+`Highlights/` uses the files' own set folder (a restore point's files may sit in another set);
+Delete… removes a folder kind's files in a second batch, as the prune does, so a failure part way
+never leaves a set claiming Highlights with only part of it.
+
 ### Task 3.5: the app
 `controller/{prompts,ops,poll,jobs}.rs`, `ui/accounts/{mod,dialogs}.rs`. `copy_words(Highlights)` =
 "Highlights" and a confirm line that it replaces the target's; `RestoreDialog.ticks: Vec<(Kind,
 String, bool)>`, one tick per kind ("Highlights (3 files)", "Highlights (none)"); Backups rows one
 line per kind; `same_as_now`/`collapse_same_state` compare `(recorded, files)` via `same_content`;
-`on_save_backup_listed` uses `with_files`; `game_files_now` via `read_many`; the card says
+(`on_save_backup_listed` using `with_files` moved to 3.4); `game_files_now` via `read_many`; the card says
 "Highlights unreadable" on an error row (a missing Highlights is never mentioned). Kittests:
 `copy_dialog_has_four_ticks`, `restore_dialog_ticks_highlights_as_one`,
-`backups_row_lists_highlights_once`, `restore_point_never_removes_highlights`,
-`same_state_sets_differ_by_recorded`, the wording sweep, layout at 360 dp.
+`backups_row_lists_highlights_once`, (`restore_point_never_removes_highlights` moved to 3.4),
+`same_state_sets_differ_by_recorded`, the wording sweep, layout at 360 dp. Restoring
+"Highlights (none)" can't go through `with_files` (it drops an empty kind by design): the Restore
+dialog keeps the ticked kinds itself.
 
 ### Task 3.6: docs
 `docs/manual.md` (what's carried: the extensions, mirroring, "none" vs not backed up, Copy

@@ -237,12 +237,15 @@ fn delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, doomed: &[Ba
     // Per account and set: how many of its files are doomed, and how many went.
     let mut sets: BTreeMap<(AccountId, DateTime<Utc>, u32), (usize, usize)> = BTreeMap::new();
     let mut go: Vec<&Backup> = Vec::new();
+    // The sets something of which stays: no folder kind's file of theirs is asked.
+    let mut held: Vec<PathBuf> = Vec::new();
     for b in doomed {
         sets.entry((b.account.clone(), b.at, b.round)).or_default().0 += 1;
         if deletable(cat, l, b) {
             go.push(b);
         } else {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
+            held.extend(set_folder(b));
         }
     }
     // All in one batch: on the phone a few bounded root commands, however many (P3-2).
@@ -264,8 +267,6 @@ fn delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, doomed: &[Ba
     marks.dedup();
     paths.extend(marks.iter().cloned());
     let results = fs.remove_files(&paths);
-    // The sets something of which stays: no folder kind's file of theirs is asked.
-    let mut held: Vec<PathBuf> = Vec::new();
     for (b, r) in first.iter().zip(&results) {
         match r {
             Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
@@ -297,28 +298,21 @@ fn delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, doomed: &[Ba
             }
         }
     }
-    // The folders of the sets whose files all went, in one batch too; a folder-shaped
-    // kind's subfolders in a batch before, and a set whose subfolder stays (another file
-    // in it) keeps its folder, unasked.
+    // The folders of the sets whose files all went, in one batch too, each just after the
+    // folders of every folder-shaped kind of `cat` in it (an empty one stays in a set
+    // whose kind had no files, and an older version leaves it). Only a set's folder says
+    // what became of it: one of those folders missing (a set without the kind) or
+    // refused shows as the set's folder failing, since it can't go either.
     let whole = |b: &&Backup| sets.get(&(b.account.clone(), b.at, b.round)).is_some_and(|(d, w)| *w > 0 && w == d);
     let gone_whole: Vec<&Backup> = doomed.iter().filter(whole).filter(|b| deletable(cat, l, b)).collect();
-    let mut subs: Vec<PathBuf> = gone_whole.iter().filter(|b| b.name.as_str().contains('/')).filter_map(|b| b.path.parent().map(Path::to_path_buf)).collect();
-    subs.sort();
-    subs.dedup();
-    let mut stays: Vec<PathBuf> = Vec::new();
-    if !subs.is_empty() {
-        for (dir, r) in subs.iter().zip(fs.remove_empty_dirs(&subs)) {
-            if let Err(e) = r {
-                rep.fail_prune(format!("Could not delete the old backup folder {}: {}", dir.display(), why(&e)));
-                stays.extend(dir.parent().map(Path::to_path_buf));
-            }
-        }
-    }
-    let mut folders: Vec<PathBuf> = gone_whole.iter().filter_map(|b| set_folder(b)).filter(|f| !stays.contains(f)).collect();
+    let mut folders: Vec<PathBuf> = gone_whole.iter().filter_map(|b| set_folder(b)).collect();
     folders.sort();
     folders.dedup();
-    for (dir, r) in folders.iter().zip(fs.remove_empty_dirs(&folders)) {
-        if let Err(e) = r {
+    let subs = crate::backup::subfolders(cat);
+    let asked: Vec<(PathBuf, bool)> = folders.iter().flat_map(|f| subs.iter().map(|s| (f.join(s), false)).chain([(f.clone(), true)])).collect();
+    let paths: Vec<PathBuf> = asked.iter().map(|(p, _)| p.clone()).collect();
+    for ((dir, set), r) in asked.iter().zip(fs.remove_empty_dirs(&paths)) {
+        if let (true, Err(e)) = (set, r) {
             rep.fail_prune(format!("Could not delete the old backup folder {}: {}", dir.display(), why(&e)));
         }
     }
@@ -694,8 +688,9 @@ mod tests {
     /// A version before Highlights prunes a set holding them (one with highlight files,
     /// one with an empty `Highlights/`): only its game files and marks go, never a file in
     /// `Highlights/`; the set's folder stays (a failed line each). What stays of the first
-    /// is listed by this version, recording nothing (no mark, no game file), and pruned;
-    /// what stays of the second (an empty folder) is no set.
+    /// is listed by this version, recording nothing (no mark, no game file), and its prune
+    /// takes it whole; what stays of the second (an empty folder) is no set, never listed
+    /// as "no highlights", and Delete… takes it.
     #[test]
     fn older_catalog_prune_never_deletes_highlights() {
         let (fs, l) = (MemFs::new(), layout());
@@ -732,6 +727,50 @@ mod tests {
         assert_eq!(rep.prune_failures, 0, "{:#?}", rep.lines);
         assert_eq!(files_under(&fs, &bk), []);
         assert!(!fs.is_dir(Path::new(&format!("{bk}/2026-11-01_10-00-00Z"))).unwrap());
+        let left = crate::delete::backups_to_delete_in(&fs, &hl, &l.backup_dir_for(&a())).unwrap();
+        assert_eq!((left.sets.len(), left.kept_files, left.kept_folders), (1, 0, 0), "the empty leftover is the app's: {left:?}");
+    }
+
+    /// This version prunes a set holding an empty `Highlights/` (every snapshot of an
+    /// account without highlights) whole: the empty folder goes before the set's, no
+    /// failed line.
+    #[test]
+    fn a_set_with_an_empty_folder_kind_is_pruned_whole() {
+        let (fs, l) = (MemFs::new(), layout());
+        let hl = hl_catalog();
+        let bk = norm(&l.backup_dir_for(&a()));
+        let set = format!("{bk}/2026-11-01_10-00-00Z");
+        for k in FileKind::ALL {
+            fs.put(&format!("{set}/{}", k.file_name()), b"game");
+        }
+        fs.put(&format!("{set}/{}", crate::fs::SET_COMPLETE), b"");
+        fs.mkdir(&format!("{set}/Highlights"));
+        let mut rep = Report::default();
+        delete_in(&fs, &hl, &l, &list_in(&fs, &hl, &l, &[a()]), &mut rep);
+        assert_eq!(rep.prune_failures, 0, "{:#?}", rep.lines);
+        assert!(!fs.is_dir(Path::new(&set)).unwrap(), "{:?}", fs.list_dir(Path::new(&bk)));
+        let pruned: Vec<usize> = rep.lines.iter().filter_map(|x| if let Some(Subject::Pruned { count, .. }) = x.subject { Some(count) } else { None }).collect();
+        assert_eq!(pruned, [1]);
+    }
+
+    /// A doomed file refused as no backup file holds its set's folder kind back: its
+    /// highlight files stay, with the set's other files.
+    #[test]
+    fn a_refused_file_holds_its_sets_folder_kind_back() {
+        let (fs, l) = (MemFs::new(), layout());
+        let hl = hl_catalog();
+        let bk = norm(&l.backup_dir_for(&a()));
+        let set = format!("{bk}/2026-11-01_10-00-00Z");
+        for f in ["entryswaps.dat", "Highlights/a.json", crate::fs::SET_COMPLETE] {
+            fs.put(&format!("{set}/{f}"), b"{}");
+        }
+        let mut doomed = list_in(&fs, &hl, &l, &[a()]);
+        let bad = doomed.iter_mut().find(|b| b.name.as_str() == "entryswaps.dat").unwrap();
+        bad.kind = FileKind::EntrySwapsAlt.into();
+        let mut rep = Report::default();
+        delete_in(&fs, &hl, &l, &doomed, &mut rep);
+        assert!(rep.prune_failures >= 1, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&format!("{set}/Highlights/a.json")).as_deref(), Some(&b"{}"[..]), "{:?}", fs.paths());
     }
 
     /// A prune that fails part way never leaves a set recording part of a folder kind: the

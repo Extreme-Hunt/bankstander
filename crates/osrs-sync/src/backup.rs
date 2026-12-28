@@ -196,7 +196,8 @@ pub(crate) fn is_temp(e: &Entry) -> bool {
 /// `kids` (a set tree of `cat`'s kinds, see [`Fs::list_set_tree`]), is one of the app's
 /// own folders, which Delete… empties of the app's files: a set's folder (named as a set,
 /// holding a kind's file, or marked complete and holding a folder-shaped kind's folder: a
-/// set of an empty kind, as [`grouped_in`] lists; only its [`set_file`]s go) or a set's
+/// set of an empty kind, as [`grouped_in`] lists; or holding nothing but empty folders of
+/// folder-shaped kinds: what a prune left of one; only its [`set_file`]s go) or a set's
 /// temporary folder
 /// ([`temp_name`]; all of it goes), either holding nothing but files and the folders of
 /// `cat`'s folder-shaped kinds, those holding nothing but files. Anything else there is
@@ -205,7 +206,9 @@ pub(crate) fn is_temp(e: &Entry) -> bool {
 pub(crate) fn own_folder(cat: &Catalog, e: &Entry, kids: &[Entry]) -> bool {
     let file = |k: &Entry| k.kind == EntryKind::File && owner_of(cat, &k.name).is_some();
     let marked = || kids.iter().any(|k| k.kind == EntryKind::File && k.name == SET_COMPLETE) && kids.iter().any(|k| is_subfolder(cat, k));
-    let set = || parse_backup_folder(&e.name).is_some() && (kids.iter().any(file) || marked());
+    // What a prune left of a set (an older version's: it never takes a kind's folder).
+    let leftover = || !kids.is_empty() && kids.iter().all(|k| is_subfolder(cat, k));
+    let set = || parse_backup_folder(&e.name).is_some() && (kids.iter().any(file) || marked() || leftover());
     let plain = |k: &Entry| k.kind == EntryKind::File || is_subfolder(cat, k);
     e.kind == EntryKind::Dir && kids.iter().all(plain) && (temp_of(&e.name).is_some() || set())
 }
@@ -439,17 +442,16 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
     let folder = dir.join(&name);
     let mut written: Vec<PathBuf> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
-    let mut result = Ok(());
-    for sub in empty {
-        // Listed first, as below.
+    // The empty kinds' folders first, each listed before it is made, as below.
+    let mut result = empty.iter().try_for_each(|sub| {
         let d = temp.join(sub);
         made.push(d.clone());
-        result = fs.create_dir(&d);
+        fs.create_dir(&d)
+    });
+    for (rel, data) in files {
         if result.is_err() {
             break;
         }
-    }
-    for (rel, data) in if result.is_ok() { files } else { &[] } {
         if let Some((sub, _)) = rel.as_str().split_once('/') {
             let d = temp.join(sub);
             if !made.contains(&d) {

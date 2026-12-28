@@ -101,7 +101,7 @@ pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDe
 /// goes (before that folder) once its files do: all of them in a temporary folder, the
 /// kinds' files in a set's, where another file keeps it (and the set's folder, counted as
 /// kept).
-fn backups_to_delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, dir: &Path) -> std::io::Result<BackupsToDelete> {
+pub(crate) fn backups_to_delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, dir: &Path) -> std::io::Result<BackupsToDelete> {
     use crate::backup::{set_file, tree_path};
     let mut out = BackupsToDelete::default();
     for (e, kids) in fs.list_set_tree(dir, &crate::backup::subfolders(cat))? {
