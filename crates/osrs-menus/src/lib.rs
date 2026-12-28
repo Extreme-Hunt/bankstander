@@ -54,8 +54,9 @@ const FILE: &str = "menus.json";
 /// Bumped when the saved shape changes; an older file then loads as `None` (and the
 /// start-up check builds it again). 2: inventory options kept per slot, with sub-ops.
 /// 3: object (loc) actions added. (The map labels and NPC tags came later without a bump:
-/// an older index reads as having none, and an older app ignores them.)
-const FORMAT: u32 = 3;
+/// an older index reads as having none, and an older app ignores them.) 4: map labels where
+/// the place is in the world, not where the world map draws it (dungeons moved).
+const FORMAT: u32 = 4;
 
 /// The option the client adds to every inventory menu, after option 3.
 pub const USE: &str = "Use";
@@ -581,7 +582,7 @@ mod no_panic_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{compositemap, Def};
+    use crate::testutil::{compositemap, square_at, Def};
     use osrs_js5::testutil::{group, reftable_with, TestGroup};
 
     const CACHE: CacheInfo = CacheInfo { id: 2778, build: Some(243) };
@@ -776,7 +777,7 @@ mod tests {
         assert_eq!(load_index(&dir), None, "truncated");
         std::fs::write(dir.join(FILE), b"\xff\xfe garbage").unwrap();
         assert_eq!(load_index(&dir), None, "garbage");
-        std::fs::write(dir.join(FILE), text.replacen("\"format\":3", "\"format\":99", 1)).unwrap();
+        std::fs::write(dir.join(FILE), text.replacen(&format!("\"format\":{FORMAT}"), "\"format\":99", 1)).unwrap();
         assert_eq!(load_index(&dir), None, "another format");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -875,7 +876,7 @@ mod tests {
     /// list, so the app can say to refresh the menus).
     #[test]
     fn old_index_reads_no_tags() {
-        let saved = r#"{"format":3,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
+        let saved = r#"{"format":4,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
         let ix = parse_index(saved.as_bytes()).expect("it loads");
         assert_eq!(ix.npc_tags(), None);
         assert_eq!(ix.npc("Banker").unwrap(), strings(&["Bank"]));
@@ -979,7 +980,8 @@ mod tests {
     }
 
     /// Two areas: the surface (Testville, its market twice, an unnamed icon, an icon with
-    /// no element, Testmoor large) and a cave below it (on floor 1).
+    /// no element, Testmoor large, in a square the area doesn't draw) and a cave (on floor
+    /// 1, drawn a square west and south of where it is, as dungeons often are).
     fn labelled_cache() -> Fake {
         let areas = [
             (0, area("Testville", LABEL_SMALL)),
@@ -991,7 +993,8 @@ mod tests {
         ];
         let surface: [Icon; 6] = [(Some(0), 0, 3200, 3200), (Some(1), 0, 3210, 3220), (Some(1), 0, 3000, 3000), (Some(2), 0, 3205, 3205), (None, 0, 3201, 3201), (Some(40_000), 0, 3300, 3300)];
         let cave: [Icon; 2] = [(Some(0), 1, 3200, 9600), (Some(3), 0, 3201, 9601)];
-        cache(&areas, &[compositemap(2, 1, &surface), compositemap(0, 3, &cave)])
+        let cave_zones = [(1, 1, (51, 151), (2, 3), (50, 150), (0, 0)), (0, 1, (51, 151), (2, 4), (50, 150), (0, 1))];
+        cache(&areas, &[compositemap(&[square_at(50, 50), square_at(46, 46)], &[], &surface), compositemap(&[], &cave_zones, &cave)])
     }
 
     #[test]
@@ -1002,9 +1005,9 @@ mod tests {
             label("Testville Market", 0, 3210, 3220, LABEL_MEDIUM),
             label("Testville Market", 0, 3000, 3000, LABEL_MEDIUM),
             label("Testmoor", 0, 3300, 3300, LABEL_LARGE),
-            label("Testville", 1, 3200, 9600, LABEL_SMALL),
+            label("Testville", 1, 3280, 9688, LABEL_SMALL),
         ];
-        assert_eq!(ix.labels(), Some(&want[..]), "named icons only, on one line, trimmed, each with its size");
+        assert_eq!(ix.labels(), Some(&want[..]), "named icons only, on one line, trimmed, each with its size, where it is in the world");
         assert_eq!(ix.item("lobster").unwrap().inventory_ops(), strings(&["Eat", "Drop"]), "the menus as ever");
     }
 
@@ -1047,9 +1050,9 @@ mod tests {
         no_labels(src, "a table that doesn't parse");
         // A composite file with a byte after its icons.
         let mut src = labelled_cache();
-        let mut map = compositemap(0, 0, &[(Some(0), 0, 3200, 3200)]);
+        let mut map = compositemap(&[], &[], &[(Some(0), 0, 3200, 3200)]);
         map.push(7);
-        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&map, &compositemap(0, 0, &[])], 1));
+        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&map, &compositemap(&[], &[], &[])], 1));
         no_labels(src, "not to its end");
         // Config without group 35, or a download failing.
         let mut src = labelled_cache();
@@ -1072,7 +1075,7 @@ mod tests {
         no_labels(src, "every element dropped");
         // Icons, but none of a named element.
         let mut src = labelled_cache();
-        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&compositemap(0, 0, &[(None, 0, 1, 1)]), &compositemap(0, 0, &[(Some(2), 0, 1, 1)])], 1));
+        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&compositemap(&[], &[], &[(None, 0, 1, 1)]), &compositemap(&[], &[], &[(Some(2), 0, 1, 1)])], 1));
         no_labels(src, "no named icon");
     }
 
@@ -1096,9 +1099,11 @@ mod tests {
     #[test]
     fn index_without_labels_loads_none() {
         // An index saved before the labels were: the same format, no "labels".
-        let saved = r#"{"format":3,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
+        let saved = r#"{"format":4,"cache_id":2778,"build":243,"skipped":0,"items":{},"npcs":{"banker":["Bank"]},"objects":{}}"#;
         let ix = parse_index(saved.as_bytes()).expect("it loads");
         assert_eq!((ix.labels(), ix.npc("Banker")), (None, Some(&strings(&["Bank"])[..])), "without labels, the rest as saved");
+        // Format 3's labels are where the world map draws them: not loaded, so built again.
+        assert_eq!(parse_index(saved.replace("\"format\":4", "\"format\":3").as_bytes()), None);
         // Saved with labels, or with none built: each read back as it was.
         let built = build_from(CACHE, &labelled_cache()).unwrap();
         for ix in [built.clone(), built.with_labels(None), MenuIndex::from_parts(1, None, [], []).with_labels(Some(Vec::new()))] {
@@ -1110,7 +1115,7 @@ mod tests {
     /// more in it) still loads here, as this one's labels load in an older app.
     #[test]
     fn unknown_field_ignored_by_parse() {
-        let saved = r#"{"format":3,"cache_id":2778,"build":null,"skipped":0,"items":{},"npcs":{},"objects":{},
+        let saved = r#"{"format":4,"cache_id":2778,"build":null,"skipped":0,"items":{},"npcs":{},"objects":{},
             "labels":[{"name":"Testville","x":3200,"y":3200,"plane":0,"size":0,"colour":7}],"regions":[1,2]}"#;
         let ix = parse_index(saved.as_bytes()).expect("it loads");
         assert_eq!(ix.labels(), Some(&[label("Testville", 0, 3200, 3200, 0)][..]));

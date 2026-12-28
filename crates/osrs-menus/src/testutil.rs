@@ -187,14 +187,39 @@ pub fn every_area_opcode() -> Vec<u8> {
     d.op(3).s("Testford").op(6).u8(2).done()
 }
 
-/// A world map composite file (index 19, group 1): `squares` and `zones` zero-filled
-/// records, then `icons` as (element, plane, x, y).
-pub fn compositemap(squares: usize, zones: usize, icons: &[(Option<u32>, u8, u32, u32)]) -> Vec<u8> {
+/// A world map composite file's map-square record: (lowest floor, floors, the world's
+/// square (x, y), the square of the picture it is drawn at (x, y)).
+pub type SquareRecord = (u8, u8, (u16, u16), (u16, u16));
+/// A zone record: (lowest floor, floors, the world's square and zone within it, the
+/// picture's square and zone within it).
+pub type ZoneRecord = (u8, u8, (u16, u16), (u8, u8), (u16, u16), (u8, u8));
+
+/// Square `(x, y)` (all four floors) drawn where it is, as the surface's are.
+pub fn square_at(x: u16, y: u16) -> SquareRecord {
+    (0, 4, (x, y), (x, y))
+}
+
+/// A world map composite file (index 19, group 1): `squares` and `zones`, then `icons` as
+/// (element, plane, x, y) on the picture.
+pub fn compositemap(squares: &[SquareRecord], zones: &[ZoneRecord], icons: &[(Option<u32>, u8, u32, u32)]) -> Vec<u8> {
     let mut b = Vec::new();
-    b.extend((squares as u16).to_be_bytes());
-    b.extend(vec![0u8; squares * 11]);
-    b.extend((zones as u16).to_be_bytes());
-    b.extend(vec![0u8; zones * 15]);
+    b.extend((squares.len() as u16).to_be_bytes());
+    for &(min_floor, floors, (wx, wy), (dx, dy)) in squares {
+        b.extend([0, min_floor, floors]);
+        for v in [wx, wy, dx, dy] {
+            b.extend(v.to_be_bytes());
+        }
+    }
+    b.extend((zones.len() as u16).to_be_bytes());
+    for &(min_floor, floors, (wx, wy), (wzx, wzy), (dx, dy), (dzx, dzy)) in zones {
+        b.extend([1, min_floor, floors]);
+        b.extend(wx.to_be_bytes());
+        b.extend(wy.to_be_bytes());
+        b.extend([wzx, wzy]);
+        b.extend(dx.to_be_bytes());
+        b.extend(dy.to_be_bytes());
+        b.extend([dzx, dzy]);
+    }
     b.extend((icons.len() as u16).to_be_bytes());
     for &(element, plane, x, y) in icons {
         match element {

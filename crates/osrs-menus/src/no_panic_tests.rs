@@ -6,7 +6,7 @@
 use osrs_js5::testutil::{group, reftable_with, TestGroup};
 use osrs_mutate::assert_no_panic;
 
-use crate::testutil::{compositemap, every_area_opcode, every_item_opcode, every_npc_opcode, every_object_opcode, Def};
+use crate::testutil::{compositemap, every_area_opcode, every_item_opcode, every_npc_opcode, every_object_opcode, square_at, Def};
 use crate::{
     decode_area, decode_compositemap, decode_item, decode_labels, decode_npc, decode_object, index_bytes, parse_index, split_group, CacheInfo, GroupInfo,
     MapLabel, MenuIndex, ITEMS, NPCS, OBJECTS,
@@ -24,7 +24,7 @@ fn no_panic_definitions() {
     assert_no_panic("decode_object", &[&object], |b| drop(decode_object(1, b)));
     let area = every_area_opcode();
     assert_no_panic("decode_area", &[&area], |b| drop(decode_area(1, b)));
-    let map = compositemap(2, 2, &[(Some(1), 0, 3200, 3200), (None, 1, 3000, 9000), (Some(70_000), 2, 1, 2)]);
+    let map = compositemap(&[square_at(50, 50), (1, 1, (20, 20), (46, 140))], &[(0, 1, (47, 158), (4, 3), (46, 157), (2, 6)), (3, 1, (0, 0), (0, 0), (0, 0), (0, 0))], &[(Some(1), 0, 3200, 3200), (None, 1, 3000, 9000), (Some(70_000), 2, 1, 2)]);
     assert_no_panic("decode_compositemap", &[&map], |b| drop(decode_compositemap(1, b)));
 }
 
@@ -34,7 +34,7 @@ fn no_panic_labels() {
     let areas = info(35, vec![0, 1]);
     let maps = info(1, vec![0, 1]);
     let area_bytes = group(&[&every_area_opcode(), &Def::new().op(3).s("Testville").done()], 2);
-    let map_bytes = group(&[&compositemap(1, 1, &[(Some(1), 0, 3200, 3200)]), &compositemap(0, 0, &[(Some(0), 0, 1, 2)])], 1);
+    let map_bytes = group(&[&compositemap(&[square_at(50, 50)], &[(0, 1, (47, 158), (4, 3), (46, 157), (2, 6))], &[(Some(1), 0, 3200, 3200)]), &compositemap(&[], &[], &[(Some(0), 0, 1, 2)])], 1);
     assert_eq!(decode_labels(&areas, &area_bytes, &maps, &map_bytes).expect("the seeds decode").len(), 2);
     assert_no_panic("decode_labels (areas)", &[&area_bytes], |b| drop(decode_labels(&areas, b, &maps, &map_bytes)));
     assert_no_panic("decode_labels (maps)", &[&map_bytes], |b| drop(decode_labels(&areas, &area_bytes, &maps, b)));
