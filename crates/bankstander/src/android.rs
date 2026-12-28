@@ -120,18 +120,22 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut Env, &Bridge, &JClass) -> jni:
     }
 }
 
-/// The look's arguments as Java takes them after the fonts folder: `ppp, titlePx,
-/// textPx, bodyPx, widthPx, padPx, touchPx, dim, edgeControl, primaryFill` (`None`: zeros, so Java picks its defaults).
-fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static>; 10] {
-    let (ppp, title_px, text_px, body_px, width, pad, touch, dim, edge_control, primary_fill) =
-        look.map_or((0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, 0), |l| {
-            (l.px_per_point, l.title_px, l.text_px, l.body_px, l.width_px, l.pad_px, l.touch_px, l.dim, l.edge_control, l.primary_fill)
+/// The look's arguments as Java takes them after the fonts folder: `rsFaces, ppp, titlePx,
+/// textPx, bodyPx, smallPx, widthPx, padPx, touchPx, dim, edgeControl, primaryFill` (`None`:
+/// zeros and false, so Java picks its defaults and Noto Sans).
+fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static>; 12] {
+    let (rs_faces, ppp, title_px, text_px, body_px, small_px, width, pad, touch, dim, edge_control, primary_fill) =
+        look.map_or((false, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, 0), |l| {
+            let (edge, fill) = (l.edge_control, l.primary_fill);
+            (l.rs_faces, l.px_per_point, l.title_px, l.text_px, l.body_px, l.small_px, l.width_px, l.pad_px, l.touch_px, l.dim, edge, fill)
         });
     [
+        JValue::Bool(rs_faces),
         JValue::Float(ppp),
         JValue::Float(title_px),
         JValue::Float(text_px),
         JValue::Float(body_px),
+        JValue::Float(small_px),
         JValue::Int(width),
         JValue::Int(pad),
         JValue::Int(touch),
@@ -170,6 +174,7 @@ pub fn show_inline(
             JValue::Object(&text),
             JValue::Object(&hint),
             JValue::Object(&fonts_dir),
+            JValue::Bool(look.rs_faces),
             JValue::Float(look.px_per_point),
             JValue::Float(look.text_px),
             JValue::Int(look.pad_px),
@@ -182,7 +187,7 @@ pub fn show_inline(
             JValue::Int(max_digits),
         ]);
         const SIG: jni::signature::MethodSignature = jni_sig!(
-            "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIIIZI)V"
+            "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZFFIIIIIIZI)V"
         );
         env.call_static_method(class, jni_str!("showInline"), SIG, &args)?;
         Ok(())
@@ -243,9 +248,9 @@ pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, close: &st
             JValue::Object(&fonts_dir),
         ];
         args.extend(look_args(look));
-        // The look's arguments end it (FFFFIIIFII, see `look_args`).
+        // The look's arguments end it (ZFFFFFIIIFII, see `look_args`).
         const SIG: jni::signature::MethodSignature = jni_sig!(
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFFIIIFII)V"
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZFFFFFIIIFII)V"
         );
         env.call_static_method(class, jni_str!("showAddDialog"), SIG, &args)?;
         Ok(())

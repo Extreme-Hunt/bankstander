@@ -38,12 +38,11 @@ use crate::update::{self, Updates};
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
 
-/// Installs the fonts for `choice`, and tells the native dialog where the RuneScape fonts
-/// are when the text is in them (else it keeps the system font too).
+/// Installs the fonts for `choice`, and tells the native fields where the fonts are (they
+/// take the faces the installed fonts lead with: see `native_bus::DialogLook::rs_faces`).
 fn install_rs(ctx: &egui::Context, rs: &crate::fonts::RsFonts, choice: theme::FontChoice, dir: &Path) {
     theme::install_fonts(ctx, rs, choice);
-    let rs_dir = if theme::rs_in_use(rs, choice) { dir } else { Path::new("") };
-    crate::native_bus::set_fonts_dir(rs_dir);
+    crate::native_bus::set_fonts_dir(dir);
 }
 
 /// What this frame's Back press does (see [`App::begin_back`]).

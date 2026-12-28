@@ -139,7 +139,7 @@ pub const OVERLAY_SIZE: f32 = 12.0;
 /// The app's plain font: Noto Sans Regular (OFL 1.1, bundled). Every text is in it when
 /// "Font" is Noto Sans or the RuneScape fonts aren't built, and it is the per-glyph
 /// fallback under the RuneScape faces.
-const NOTO_SANS: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
+pub(crate) const NOTO_SANS: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
 /// Symbols neither face has: the emoji the UI draws (Noto Emoji, OFL 1.1), the chrome's
 /// ⏷ and macOS's ⌘ (Noto Sans Symbols 2, OFL 1.1), and the chrome's solid ⚙ (Material
 /// Icons' "settings" gear, Apache 2.0; no Noto font has a solid one). Each is a subset

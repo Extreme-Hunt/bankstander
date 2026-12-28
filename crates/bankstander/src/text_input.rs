@@ -123,9 +123,13 @@ pub fn inline_rects(field: egui::Rect, visible: egui::Rect, ppp: f32) -> Option<
 /// covers, with the focused edge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLook {
+    /// The app's fonts folder (see `native_bus::DialogLook::fonts_dir`).
     pub fonts_dir: String,
+    /// Whether the app's text is in the RuneScape faces: the text is then drawn in
+    /// RuneScape Plain 12, else in Noto Sans, the face of the text it covers.
+    pub rs_faces: bool,
     pub px_per_point: f32,
-    /// The text size (the idle field's button text), drawn in the system sans.
+    /// The text size (the idle field's button text, in the body face).
     pub text_px: f32,
     /// The text's left margin.
     pub pad_px: i32,
@@ -149,12 +153,13 @@ impl FieldLook {
     pub fn of(ui: &egui::Ui) -> FieldLook {
         let ppp = ui.ctx().pixels_per_point();
         let v = ui.visuals();
-        // The native field draws the system sans at the size of the text it covers (the
-        // idle field's button text, as resolved: in the RuneScape faces their crisp
-        // size), so typing keeps the size.
+        // The native field draws in the face and at the size of the text it covers (the
+        // idle field's button text, in the body face: RuneScape Plain 12 at its crisp
+        // size, or Noto Sans), so typing keeps both.
         let size = egui::TextStyle::Button.resolve(ui.style()).size;
         FieldLook {
             fonts_dir: fonts_dir(),
+            rs_faces: crate::ui::theme::rs_installed(ui.ctx()),
             px_per_point: ppp,
             text_px: size * ppp,
             pad_px: (ui.spacing().button_padding.x * ppp).round() as i32,
@@ -768,6 +773,7 @@ mod tests {
         });
         let l = l.unwrap();
         assert_eq!(l.fonts_dir, "fonts-here");
+        assert!(!l.rs_faces, "no RuneScape fonts: Noto Sans");
         assert_eq!(l.text_px, crate::ui::theme::BODY_SIZE, "no RuneScape fonts: the body target, at 1 px per point");
         assert_eq!(l.title_px, crate::ui::theme::LABEL_SIZE);
         assert_eq!(l.width_px, 412 - 24);
@@ -775,7 +781,7 @@ mod tests {
     }
 
     /// A context at 2.625 px per point whose pixel faces snap to a crisp size other
-    /// than the sans body size (the phone case).
+    /// than the Noto Sans body size (the phone case).
     fn crisp_phone_ctx() -> egui::Context {
         use crate::ui::theme;
         let ctx = egui::Context::default();
@@ -789,10 +795,11 @@ mod tests {
         ctx
     }
 
-    /// The native field draws the system sans at the size of the text it covers (the idle
-    /// field's button text), and the native dialog's data and prose at the app's body
-    /// size: typing keeps the size, for both fonts and at every scale (the phone's, and
-    /// each Interface size on top of 1 px per point), wherever the pixel faces snap to.
+    /// The native field draws in the face and at the size of the text it covers (the idle
+    /// field's button text), and the native dialog's data and prose in the app's body and
+    /// small faces and sizes: typing keeps face and size, for both fonts and at every scale
+    /// (the phone's, and each Interface size on top of 1 px per point), wherever the pixel
+    /// faces snap to.
     #[test]
     fn native_text_is_the_size_of_the_text_it_covers() {
         use crate::ui::theme;
@@ -815,6 +822,10 @@ mod tests {
                 let (field, dialog, covered) = (field.unwrap(), dialog.unwrap(), covered.unwrap());
                 let body = ctx.global_style().text_styles[&egui::TextStyle::Body].size;
                 let case = format!("{choice:?} at {ppp}");
+                let rs_on = theme::rs_in_use(&rs, choice);
+                assert_eq!((field.rs_faces, dialog.rs_faces), (rs_on, rs_on), "{case}: the faces the app's text is in");
+                let small = ctx.global_style().text_styles[&egui::TextStyle::Small].size;
+                assert!((dialog.small_px - small * ppp).abs() < 1e-3, "{case}: dialog small {} vs {}", dialog.small_px, small * ppp);
                 assert!((field.text_px - covered * ppp).abs() < 1e-3, "{case}: field {} over {}", field.text_px, covered * ppp);
                 assert!((dialog.body_px - body * ppp).abs() < 1e-3, "{case}: dialog body {} vs {}", dialog.body_px, body * ppp);
                 let game = ctx.global_style().text_styles[&theme::game_style()].size;

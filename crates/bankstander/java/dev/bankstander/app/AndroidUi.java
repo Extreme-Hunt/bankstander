@@ -198,7 +198,8 @@ public final class AndroidUi {
      * ends first. Positions are in the app window's pixels: the window {@code wl..wb} is
      * the part of the box that shows on screen, the box {@code fl..fb} is the whole field
      * (cut to the window). The box is drawn like the app's field (its fill, ink, text size
-     * and margin, in the system sans like the app's field text) with the focused edge, and
+     * and margin, in the face of the app's field text: see {@link #showAddDialog} for
+     * {@code fontsDir} and {@code rsFaces}) with the focused edge, and
      * with text a "×" in the last {@code clearPx} that empties it and keeps typing going.
      * With {@code numeric} it brings up the number keyboard and takes ASCII digits only,
      * typed or pasted, at most {@code maxDigits} of them; otherwise it is a text field.
@@ -211,7 +212,8 @@ public final class AndroidUi {
      */
     public static void showInline(final Activity act, final long id, final int wl, final int wt, final int wr,
             final int wb, final int fl, final int ft, final int fr, final int fb, final String text,
-            final String hint, final String fontsDir, final float ppp, final float textPx, final int padPx,
+            final String hint, final String fontsDir, final boolean rsFaces, final float ppp, final float textPx,
+            final int padPx,
             final int clearPx, final int fill, final int ink, final int hintInk, final int edge,
             final boolean numeric, final int maxDigits) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -221,7 +223,7 @@ public final class AndroidUi {
                     INLINE.end();
                 }
                 final Inline st = new Inline(act, id);
-                final Look look = new Look(act, fontsDir, ppp, 0, 0, textPx, 0, 0, 0, 0);
+                final Look look = new Look(act, fontsDir, rsFaces, ppp, 0, 0, textPx, 0, 0, 0, 0, 0);
                 // The window: watches for taps outside it, ends typing on Back.
                 st.root = new FrameLayout(act) {
                     @Override
@@ -276,9 +278,9 @@ public final class AndroidUi {
                 edit.setTextColor(ink);
                 edit.setHintTextColor(hintInk);
                 edit.setHighlightColor(SELECTION);
-                // The sans at the size of the text it covers: typing keeps face and size.
-                edit.setTypeface(look.sans);
-                edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSize);
+                // The face and size of the text it covers: typing keeps both.
+                edit.setTypeface(look.prose);
+                edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSize);
                 edit.setIncludeFontPadding(false);
                 edit.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                 edit.setMinHeight(0);
@@ -644,15 +646,18 @@ public final class AndroidUi {
      *
      * Sizes are in pixels, worked out by Rust from the app's scale: {@code ppp} is one
      * point, the text sizes are the app's ({@code textPx} the buttons' game face,
-     * {@code bodyPx} the sans of the box, rows, hint and note), {@code widthPx} is the screen less the app's
+     * {@code bodyPx} the body text of the box and rows, {@code smallPx} the small text of the
+     * hint, notes and details), {@code widthPx} is the screen less the app's
      * side margin, {@code dim} is the backdrop's opacity, {@code edgeControl} and
      * {@code primaryFill} are the app's button border and primary fill (ARGB). A zero picks a default.
-     * {@code fontsDir} holds the RuneScape fonts; empty, or a missing file, uses the
-     * default typeface.
+     * {@code fontsDir} is the app's fonts folder: the RuneScape fonts, and the app's Noto
+     * Sans that Rust writes there. With {@code rsFaces} (the app's text is in the RuneScape
+     * faces) each text takes its role's RuneScape face, else every text is in Noto Sans, like
+     * the app's; a missing file falls back to Noto Sans, and that to the system sans.
      */
     public static void showAddDialog(final Activity act, final long id, final String title, final String hintText,
-            final String query, final String closeLabel, final String fontsDir, final float ppp, final float titlePx, final float textPx,
-            final float bodyPx, final int widthPx, final int padPx, final int touchPx, final float dim, final int edgeControl,
+            final String query, final String closeLabel, final String fontsDir, final boolean rsFaces, final float ppp,
+            final float titlePx, final float textPx, final float bodyPx, final float smallPx, final int widthPx, final int padPx, final int touchPx, final float dim, final int edgeControl,
             final int primaryFill) {
         act.runOnUiThread(new Runnable() {
             @Override
@@ -661,7 +666,8 @@ public final class AndroidUi {
                 if (INLINE != null) {
                     INLINE.end();
                 }
-                final Look look = new Look(act, fontsDir, ppp, titlePx, textPx, bodyPx, padPx, touchPx, edgeControl, primaryFill);
+                final Look look = new Look(act, fontsDir, rsFaces, ppp, titlePx, textPx, bodyPx, smallPx, padPx, touchPx, edgeControl,
+                        primaryFill);
                 final AddDialog st = new AddDialog(act, look, id);
                 final LinearLayout panel = look.panel(act);
                 final Dialog dialog = new Dialog(act) {
@@ -705,14 +711,14 @@ public final class AndroidUi {
                 st.hint = new TextView(act);
                 st.hint.setText(hintText);
                 st.hint.setTextColor(MUTED);
-                st.hint.setTypeface(look.sans);
-                st.hint.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+                st.hint.setTypeface(look.proseSmall);
+                st.hint.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSmallSize);
                 body.addView(st.hint, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
                 st.note = new TextView(act);
                 st.note.setTextColor(MUTED);
-                st.note.setTypeface(look.sans);
-                st.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+                st.note.setTypeface(look.proseSmall);
+                st.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSmallSize);
                 LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 noteLp.topMargin = look.gap;
@@ -965,23 +971,23 @@ public final class AndroidUi {
 
         rv.name = new TextView(act);
         rv.name.setTextColor(TEXT);
-        rv.name.setTypeface(look.sans);
-        rv.name.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSize);
+        rv.name.setTypeface(look.prose);
+        rv.name.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSize);
         rv.name.setIncludeFontPadding(false);
         rv.name.setSingleLine(true);
         rv.name.setEllipsize(TextUtils.TruncateAt.END);
         rv.note = new TextView(act);
         rv.note.setTextColor(WARNING);
-        rv.note.setTypeface(look.sans);
-        rv.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+        rv.note.setTypeface(look.proseSmall);
+        rv.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSmallSize);
         rv.note.setIncludeFontPadding(false);
         rv.note.setSingleLine(true);
         rv.note.setEllipsize(TextUtils.TruncateAt.END);
         rv.note.setVisibility(View.GONE);
         rv.detail = new TextView(act);
         rv.detail.setTextColor(MUTED);
-        rv.detail.setTypeface(look.sans);
-        rv.detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+        rv.detail.setTypeface(look.proseSmall);
+        rv.detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSmallSize);
         rv.detail.setIncludeFontPadding(false);
         rv.detail.setSingleLine(true);
         rv.detail.setEllipsize(TextUtils.TruncateAt.END);
@@ -1004,7 +1010,7 @@ public final class AndroidUi {
         // The default face: the RuneScape fonts have no ✓.
         rv.tick.setText("\u2713");
         rv.tick.setTextColor(SUCCESS);
-        rv.tick.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSize);
+        rv.tick.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSize);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tLp.leftMargin = Math.round(8 * look.pt);
@@ -1012,8 +1018,8 @@ public final class AndroidUi {
 
         rv.id = new TextView(act);
         rv.id.setTextColor(MUTED);
-        rv.id.setTypeface(look.sans);
-        rv.id.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+        rv.id.setTypeface(look.proseSmall);
+        rv.id.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.proseSmallSize);
         rv.id.setIncludeFontPadding(false);
         LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1155,14 +1161,19 @@ public final class AndroidUi {
         final float bodySize;
         /** The game face's small text (12 to the body's 15): item letters. */
         final float smallSize;
-        /** Data and prose (fields, item names and ids, hints): the app's sans body size. */
-        final float sansSize;
-        /** The app's small sans (13 to the body's 15). */
-        final float sansSmall;
+        /** Data and prose (fields, item names and ids): the app's body size. */
+        final float proseSize;
+        /** Hints, notes and details: the app's small size. */
+        final float proseSmallSize;
         final Typeface bold;
         final Typeface plain;
-        /** Data and prose: the system sans (the app's sans role). */
-        final Typeface sans = Typeface.SANS_SERIF;
+        /**
+         * Data and prose: the app's body face, RuneScape Plain 12 while the app's text is in
+         * the RuneScape faces, else Noto Sans; typed text keeps the face of the text it covers.
+         */
+        final Typeface prose;
+        /** Hints, notes and details: the app's small face, RuneScape Plain 11 or Noto Sans. */
+        final Typeface proseSmall;
         /** Item overlays (a sprite's stand-in letters): the game's small face. */
         final Typeface overlay;
         /** The border of buttons and fields. */
@@ -1170,8 +1181,8 @@ public final class AndroidUi {
         /** The primary button's fill. */
         final int primaryFill;
 
-        Look(Activity act, String fontsDir, float ppp, float titlePx, float textPx, float bodyPx, int padPx, int touchPx,
-                int edgeControlArgb, int primaryFillArgb) {
+        Look(Activity act, String fontsDir, boolean rsFaces, float ppp, float titlePx, float textPx, float bodyPx,
+                float smallPx, int padPx, int touchPx, int edgeControlArgb, int primaryFillArgb) {
             edgeControl = edgeControlArgb != 0 ? edgeControlArgb : EDGE_CONTROL;
             primaryFill = primaryFillArgb != 0 ? primaryFillArgb : PRIMARY_FILL;
             pt = ppp > 0 ? ppp : act.getResources().getDisplayMetrics().density;
@@ -1182,12 +1193,17 @@ public final class AndroidUi {
             titleSize = titlePx > 0 ? titlePx : 16 * pt;
             bodySize = textPx > 0 ? textPx : 15 * pt;
             smallSize = bodySize * 12f / 15f;
-            sansSize = bodyPx > 0 ? bodyPx : 15 * pt;
-            sansSmall = sansSize * 13f / 15f;
+            proseSize = bodyPx > 0 ? bodyPx : 15 * pt;
+            proseSmallSize = smallPx > 0 ? smallPx : proseSize * 13f / 15f;
             gap = Math.round(12 * pt);
-            bold = font(fontsDir, "RuneScape-Bold-12.ttf", Typeface.DEFAULT_BOLD);
-            plain = font(fontsDir, "RuneScape-Plain-12.ttf", Typeface.DEFAULT);
-            overlay = font(fontsDir, "RuneScape-Plain-11.ttf", plain);
+            // The app's faces: every role in Noto Sans (Rust writes the app's own copy into
+            // the fonts folder), or each led by its RuneScape face while those are in use.
+            Typeface noto = font(fontsDir, NOTO_SANS, Typeface.SANS_SERIF);
+            bold = rsFaces ? font(fontsDir, "RuneScape-Bold-12.ttf", noto) : noto;
+            plain = rsFaces ? font(fontsDir, "RuneScape-Plain-12.ttf", noto) : noto;
+            overlay = rsFaces ? font(fontsDir, "RuneScape-Plain-11.ttf", plain) : noto;
+            prose = plain;
+            proseSmall = overlay;
         }
 
         /** The dialog's panel: the app's panel fill and border, its inner margin. */
@@ -1222,8 +1238,8 @@ public final class AndroidUi {
             edit.setTextColor(TEXT);
             edit.setHintTextColor(MUTED);
             edit.setHighlightColor(SELECTION);
-            edit.setTypeface(sans);
-            edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, sansSize);
+            edit.setTypeface(prose);
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, proseSize);
             edit.setIncludeFontPadding(false);
             edit.setMinHeight(touch);
             int inner = Math.round(8 * pt);
@@ -1241,7 +1257,7 @@ public final class AndroidUi {
             if (Build.VERSION.SDK_INT >= 29) {
                 GradientDrawable cursor = new GradientDrawable();
                 cursor.setColor(ACCENT);
-                cursor.setSize(Math.max(2, 2 * line), Math.round(sansSize));
+                cursor.setSize(Math.max(2, 2 * line), Math.round(proseSize));
                 edit.setTextCursorDrawable(cursor);
             }
         }
@@ -1253,6 +1269,9 @@ public final class AndroidUi {
                     : AndroidUi.button(act, text, SURFACE, edgeControl, LABEL, plain, bodySize, line, corner, touch, pt);
         }
     }
+
+    /** The app's Noto Sans in the fonts folder (Rust's `native_bus::BUNDLED_SANS`). */
+    private static final String NOTO_SANS = "NotoSans-Regular.ttf";
 
     /** The fonts read so far, by file; touched on the UI thread only. */
     private static final HashMap<String, Typeface> FONTS = new HashMap<>();
