@@ -56,7 +56,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 - [ ] Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
   - [x] Phase 1: highlighted ground items on Ground items (reviewed twice; device checklist step 17 before the next release)
   - [x] Phase 2: a file kind can be many files (no visible change; task and whole-phase reviews; Phase 3 notes in the plan)
-  - [ ] Phase 3: the Highlights kind travels
+  - [x] Phase 3: the Highlights kind travels (task, whole-phase and fix-wave reviews; before the next release: device checklist steps 18 and 23, and the release notes say to run the same version on both devices)
     - Known limit: on a landscape phone the Backups list is shorter than one row; the last row's Restore needs a small scroll (header too tall). `backups_list_fits_and_scrolls` (app_layout_tests.rs) works around it with a scroll-back-up loop: remove that loop when row sizing or the header is fixed.
   - [ ] Phase 4: viewing (screen, map labels, map)
   - [ ] Phase 5: editing; device checks
