@@ -59,7 +59,13 @@ fn no_panic_highlights() {
         for t in &h.tags {
             let _ = options_line(&t.options);
         }
-        // A file name is input too.
+    });
+}
+
+/// A file name is input too.
+#[test]
+fn no_panic_region_of() {
+    assert_no_panic("region_of", &[b"50_50_thl.json"], |b| {
         let _ = region_of(&String::from_utf8_lossy(b));
     });
 }

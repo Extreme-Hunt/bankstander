@@ -2,7 +2,9 @@
 //! and tile markers (`<rx>_<ry>_thl.json`). Nothing here writes: what carries the folder
 //! moves its bytes untouched, and what this model doesn't understand is listed as kept.
 
-use serde_json::Value;
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::{Map, Value};
+use std::fmt;
 
 /// The largest file parsed; a bigger one is listed as [`KeptWhy::TooLarge`].
 const MAX_FILE: usize = 1 << 20;
@@ -10,6 +12,8 @@ const MAX_FILE: usize = 1 << 20;
 const GROUPS: &str = "groups_hl.json";
 /// The one key the game keeps the player's entries under.
 const SLOT: &str = "6";
+/// An NPC's menu option slots.
+const OPTIONS: usize = 10;
 
 /// A tagged NPC (tag-all). Its name and its options together are its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +24,7 @@ pub struct TagAll {
     pub line: String,
     /// The name the game shows, combat level included.
     pub name: String,
-    /// The menu option slots in order, empty ones kept.
+    /// The ten menu option slots in order, empty ones kept; missing ones are empty.
     pub options: Vec<String>,
 }
 
@@ -42,7 +46,7 @@ pub struct TileMarker {
 pub enum KeptWhy {
     /// A file the model doesn't read.
     Unknown,
-    /// A file it reads that isn't valid JSON, or not an object, and why.
+    /// A file it reads that isn't valid JSON, not an object, or has a key twice, and why.
     Unparsable(String),
     /// Over 1 MiB: not parsed.
     TooLarge,
@@ -84,16 +88,16 @@ impl Highlights {
 
     /// Adds `file`'s entries; why some or all of it isn't shown, if so.
     fn read_file(&mut self, file: &str, data: &[u8]) -> Option<KeptWhy> {
-        if data.len() > MAX_FILE {
-            return Some(KeptWhy::TooLarge);
-        }
         let region = region_of(file);
         if region.is_none() && file != GROUPS {
             return Some(KeptWhy::Unknown);
         }
-        let keys: serde_json::Map<String, Value> = match serde_json::from_slice(data) {
+        if data.len() > MAX_FILE {
+            return Some(KeptWhy::TooLarge);
+        }
+        let keys = match object(data) {
             Ok(keys) => keys,
-            Err(e) => return Some(KeptWhy::Unparsable(e.to_string())),
+            Err(why) => return Some(KeptWhy::Unparsable(why)),
         };
         let mut other = 0;
         for (key, value) in &keys {
@@ -117,6 +121,34 @@ impl Highlights {
     }
 }
 
+/// The JSON object `data` holds (a UTF-8 byte order mark before it ignored), or why there
+/// is none. A key written twice is refused: keeping one would drop the other's lines.
+fn object(data: &[u8]) -> Result<Map<String, Value>, String> {
+    struct Keys;
+    impl<'de> Visitor<'de> for Keys {
+        /// `None`: a key came twice.
+        type Value = Option<Map<String, Value>>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut keys = Map::new();
+            let mut twice = false;
+            // Read to the end either way, so broken JSON is reported as that.
+            while let Some((key, value)) = entries.next_entry::<String, Value>()? {
+                twice |= keys.insert(key, value).is_some();
+            }
+            Ok((!twice).then_some(keys))
+        }
+    }
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let mut json = serde_json::Deserializer::from_slice(data);
+    let keys = json.deserialize_map(Keys).and_then(|keys| json.end().map(|()| keys));
+    keys.map_err(|e| e.to_string())?.ok_or_else(|| "duplicate key".to_string())
+}
+
 /// An NPC's tag line, `2|<name>|<option slots>`.
 fn tag(line: &str) -> Option<TagAll> {
     let mut parts = line.split('|');
@@ -124,7 +156,12 @@ fn tag(line: &str) -> Option<TagAll> {
         return None;
     }
     let name = parts.next().filter(|n| !n.is_empty())?;
-    Some(TagAll { key: line.to_string(), line: line.to_string(), name: name.to_string(), options: parts.map(str::to_string).collect() })
+    let mut options: Vec<String> = parts.map(str::to_string).collect();
+    if options.len() > OPTIONS {
+        return None;
+    }
+    options.resize(OPTIONS, String::new());
+    Some(TagAll { key: line.to_string(), line: line.to_string(), name: name.to_string(), options })
 }
 
 /// A number written in digits only (no sign or space), up to `max`.
@@ -151,7 +188,9 @@ fn tile(file: &str, (rx, ry): (u8, u8), line: &str) -> Option<TileMarker> {
 /// The map region `(rx, ry)` whose tile markers `file` holds, if it is `<rx>_<ry>_thl.json`.
 pub fn region_of(file: &str) -> Option<(u8, u8)> {
     let (rx, ry) = file.strip_suffix("_thl.json")?.split_once('_')?;
-    Some((number(rx, u8::MAX)?, number(ry, u8::MAX)?))
+    // As the game writes them: no leading zeros.
+    let part = |s: &str| (s == "0" || !s.starts_with('0')).then(|| number(s, u8::MAX)).flatten();
+    Some((part(rx)?, part(ry)?))
 }
 
 /// What a floor is called.
@@ -238,6 +277,9 @@ mod tests {
         let want = TileMarker { key: "50_50_thl.json|1,3,5".into(), line: "1,3,5".into(), plane: 1, x: 3203, y: 3205 };
         assert_eq!(h.markers, [want]);
         assert!(h.kept.is_empty());
+        // Unequal region numbers: rx is east, ry is north.
+        let h = read(&[("51_48_thl.json", r#"{"6":["0,3,5"]}"#)]);
+        assert_eq!((h.markers[0].x, h.markers[0].y), (3267, 3077));
         assert_eq!((floor_name(0), floor_name(1), floor_name(3)), ("Ground".into(), "Floor 1".into(), "Floor 3".into()));
     }
 
@@ -269,6 +311,38 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_are_unparsable_never_dropped() {
+        for dup in [r#"{"6":["0,1,1"],"6":["0,2,2"]}"#, r#"{"0":[],"6":["0,1,1"],"0":[]}"#, r#"{"6":[],"\u0036":[]}"#] {
+            for file in ["groups_hl.json", "50_50_thl.json"] {
+                let h = read(&[(file, dup)]);
+                assert!(h.tags.is_empty() && h.markers.is_empty());
+                assert_eq!(h.kept, [kept(file, KeptWhy::Unparsable("duplicate key".into()))], "{dup}");
+            }
+        }
+        // Broken after the duplicate: the syntax error is the reason.
+        let h = read(&[("50_50_thl.json", r#"{"6":[],"6":[]"#)]);
+        assert!(matches!(&h.kept[..], [Kept { why: KeptWhy::Unparsable(r), .. }] if r != "duplicate key"), "{:?}", h.kept);
+    }
+
+    #[test]
+    fn byte_order_mark_is_not_part_of_the_json() {
+        let h = read(&[("50_50_thl.json", "\u{feff}{\"6\":[\"0,1,1\"]}")]);
+        assert_eq!(h.markers.len(), 1);
+        assert!(h.kept.is_empty());
+    }
+
+    #[test]
+    fn option_slots_padded_to_ten_and_more_not_shown() {
+        let over = "2|Banker|a|b|c|d|e|f|g|h|i|j|k";
+        let h = read(&[("groups_hl.json", &groups(&["2|Banker", "2|Goblin (level-2)||Attack", over]))]);
+        assert_eq!(h.tags.len(), 2);
+        assert_eq!(h.tags[0].options, vec![""; 10]);
+        assert_eq!(h.tags[0].line, "2|Banker");
+        assert_eq!(h.tags[1].options, ["", "Attack", "", "", "", "", "", "", "", ""]);
+        assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines(1))]);
+    }
+
+    #[test]
     fn unknown_file_listed() {
         let names = ["npc_hl.json", "50_50_lhl.json", "a.thl", "x_thl.json", "notes.json"];
         let files: Vec<(&str, &str)> = names.iter().map(|n| (*n, "{}")).collect();
@@ -283,9 +357,11 @@ mod tests {
     fn region_of_rejects_bak_and_garbage() {
         assert_eq!(region_of("50_50_thl.json"), Some((50, 50)));
         assert_eq!(region_of("0_255_thl.json"), Some((0, 255)));
+        assert_eq!(region_of("0_0_thl.json"), Some((0, 0)));
         for bad in [
             "50_50_thl.json.bak", "50_50_thl.bak", "50_50_thl", "50_thl.json", "_50_thl.json", "50__thl.json", "50_50_50_thl.json", "+5_50_thl.json",
-            "-5_50_thl.json", "256_0_thl.json", "a_b_thl.json", "50_50_lhl.json", "groups_hl.json", "Highlights/50_50_thl.json", "",
+            "-5_50_thl.json", "-1_2_thl.json", "050_50_thl.json", "50_050_thl.json",
+            "00_50_thl.json", "50_50_thl.JSON", "256_0_thl.json", "a_b_thl.json", "50_50_lhl.json", "groups_hl.json", "Highlights/50_50_thl.json", "",
         ] {
             assert_eq!(region_of(bad), None, "{bad}");
         }
@@ -303,5 +379,7 @@ mod tests {
         let h = read(&[("50_50_thl.json", &pad((1 << 20) + 1))]);
         assert!(h.markers.is_empty());
         assert_eq!(h.kept, [kept("50_50_thl.json", KeptWhy::TooLarge)]);
+        let h = read(&[("notes.json", &pad((1 << 20) + 1))]);
+        assert_eq!(h.kept, [kept("notes.json", KeptWhy::Unknown)], "a file not read is unknown at any size");
     }
 }
