@@ -65,3 +65,83 @@ screen, exactly as the hidden list is.
   layout tests cover the new tab on phone and desktop widths.
 - Docs: `docs/manual.md` (Ground items), `docs/device-checklist.md` (one step: highlight an
   item, Save, open the game, see it highlighted).
+
+## Phase 2: a file kind can be many files
+
+No visible change. Every existing test stays green with its assertions unchanged (only the
+types it builds may change); old backups, sync records and drafts read exactly as before;
+no migration code.
+
+### Design
+- A new `Kind` (crates/osrs-sync/src/kind.rs) is used only by the code that carries files
+  (backup, copy, push/pull, restore, status, retention). `FileKind` and everything keyed by
+  it in the session, drafts, versions and damage checks stay as they are; Phase 3 adds
+  `Kind::Highlights` without touching `session.rs`.
+- `enum Kind { File(FileKind) }`, `Kind::ALL: &[Kind]` (a slice), `shape() -> Shape`
+  (`One(name)` or `Folder { dir, accepts }`), `single() -> Option<FileKind>`,
+  `finds_account()` (One only), `owning(&RelName) -> Option<Kind>`, `order()`.
+- `RelName`: a file relative to an account folder or a set, at most two parts, each
+  `[A-Za-z0-9._ -]+` with no leading '.', never "..". So `.complete`, `.origin-*` and temp
+  folders can never be read as a kind's file.
+- `FileSet = BTreeMap<RelName, Vec<u8>>` (empty: the kind has no files). `names_in`
+  (a missing folder is empty, a folder that can't be listed is an error), `read_set`,
+  `stat_sets`. Tests run the folder paths with a made-up `Shape::Folder`, never a test-only
+  variant.
+
+### Task 2.1: the kind model and discovery
+`kind.rs` with the API above; `layout.rs` `current_rel`; `accounts.rs` discovery and
+`accounts_with_copies` through `Kind::ALL` filtered by `finds_account` (no position-based
+chunks); `pc_client.rs:360`. Tests: RelName rejects `..`, absolute, `.complete`, three parts;
+accepts the three game names and `Tst/50_50_thl.json`; `names_in` for One present and
+missing, Folder filtered, missing folder empty, unreadable folder an error; `read_set` equals
+the fs read; a folder-shaped kind alone doesn't make an account.
+
+### Task 2.2: the sync record keyed by name
+`synced.rs`: `Record = HashMap<RelName, Synced>`; a `RecordFile { name, accepts }` with
+`SYNCED` accepting only the three names (Phase 3 adds `SYNCED_HIGHLIGHTS`);
+`read/read_strict/write/parse/format` take it. `ops.rs` `record_synced` and `CopyEdits`
+copies as `(RelName, PathBuf)`. Tests: today's `synced.txt` text parses identically and
+formats byte for byte (order by `Kind::order`, then name); an unknown name (`other.dat`,
+`Tst/x.json`) still marks the record damaged; a damaged record is moved aside unchanged.
+
+### Task 2.3: backup sets of named files
+`backup.rs`, `retention.rs`, `delete.rs`, `restore.rs::check_set`; `fs.rs`/`rootfs.rs`
+`list_set_tree(dir, sub)` (a third level only for named subfolders, one root command on the
+phone, refuses links). `BackupFile { kind, name: RelName, path, size }`;
+`BackupSet { files: Vec<BackupFile>, recorded: Vec<Kind> }`; `back_up` takes
+`&[(RelName, &[u8])]`; `take_snapshot` compares sets as name maps, not by position;
+`write_set` creates the subfolders a name needs inside the temp folder;
+`parse_backup_path -> Option<(Kind, RelName, DateTime, u32)>`. Tests: a golden listing of an
+old backup tree (rounds `_2`, `.complete`, `.origin-*`, an unparsable origin, a stray file, an
+old flat backup file, a non-set folder, a leftover temp folder) is exactly as before; same-set
+check independent of order; a synthetic folder-shaped set written, listed, parsed; a failure on
+a nested file leaves no set and no temp folder; retention keeps the newest set per kind; the
+set check refuses a name twice and a foreign path; `own_folder` unchanged for flat sets.
+
+### Task 2.4: the operations on Kind
+`ops.rs` (`status_for`, `pull_one`, `read_copies`, `push_data`, `push_to`, `copy_conflicts`,
+`target_conflicts`, `write_to_game`, `back_up_now`), `restore.rs`, `report.rs`, `versions.rs`.
+`push`, `push_pc`, `copy_conflicts`, `restore_kinds_to_game` take `&[Kind]`;
+`StatusRow { kind: Kind, info: Result<Vec<(RelName, FileInfo)>, String> }` (empty = missing);
+`End::Game` keeps the whole `RelName`; damage and versions through `Kind::single()`; One kinds
+with no source file are skipped as today. Tests: every existing ops/restore/report test with
+types only changed; status rows one per kind in the same order; push, pull and restore report
+texts byte for byte; an old set restores only the kinds it holds.
+
+### Task 2.5: the app at the carrying boundary
+`controller/{ops,prompts,poll,mod,jobs,report,versions}.rs`, `ui/accounts/{mod,dialogs}.rs`,
+`app.rs`; `session.rs` and `drafts.rs` unchanged. `CopyDialog.files: Vec<(Kind, bool)>`,
+`copy_words(Kind)`, `SyncOp::Copy { kinds: Vec<Kind> }`, `Restore { only: Vec<Kind> }`,
+`game_files_now -> Vec<(Kind, FileSet)>`, `written_kinds` through `Kind::owning`, session
+reloads through `Kind::single`. Tests: every kittest unchanged; the Copy dialog still has the
+same three ticks; written kinds found by name.
+
+### Left for Phase 3 (found while mapping)
+- A missing `Highlights/` on the phone: a new `Fs::create_game_dir` (owner from the parent,
+  `restorecon`, else `chcon`, no links); never plain `create_dir_all` under `/data/`.
+- Removing a game file inside a set (exact restore, copy): a separate `remove_game_file`
+  guarded like writes; `remove_file` stays backups-only.
+- An older version keeps a backup set with a subfolder (`own_folder`), which is safe: don't
+  change that.
+- Drafts reject unknown names, so editing Highlights (Phase 4/5) needs a new draft key line
+  or MAGIC 3.
