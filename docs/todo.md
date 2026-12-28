@@ -53,14 +53,17 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 ## Open
 
-- [ ] Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
+- [x] Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
   - [x] Phase 1: highlighted ground items on Ground items (reviewed twice; device checklist step 17 before the next release)
   - [x] Phase 2: a file kind can be many files (no visible change; task and whole-phase reviews; Phase 3 notes in the plan)
   - [x] Phase 3: the Highlights kind travels (task, whole-phase and fix-wave reviews; before the next release: device checklist steps 18 and 23, and the release notes say to run the same version on both devices)
     - Known limit: on a landscape phone the Backups list is shorter than one row; the last row's Restore needs a small scroll (header too tall). `backups_list_fits_and_scrolls` (app_layout_tests.rs) works around it with a scroll-back-up loop: remove that loop when row sizing or the header is fixed.
   - [x] Phase 4: viewing (screen, place names from the game map, map pictures fetched and cached, the map) — task, whole-phase and fix-wave reviews; before the next release: the plan's Phase 4 device checks (PC and phone, incl. pinch zoom and hover hidden on touch)
-    - Known: the ignored wgpu screenshot test `layout_tests::compact_288_screenshots` panicked at app_bank_tests.rs:53 when run by accident; not run by check.sh, not yet looked into
-  - [ ] Phase 5: editing; device checks — in tasks in the plan
+    - Known: the ignored wgpu screenshot test `layout_tests::compact_288_screenshots` panicked at app_bank_tests.rs:53 when run by accident; not run by check.sh, not yet looked into (it never opens Highlights, so not the 288 tab overflow)
+  - [x] Phase 5: editing (tag and untag NPCs, mark, move and remove tile markers; Save writes only touched files; drafts format 3; held edits when Highlights can't be read; backup sets written in one root command) — task, whole-phase and fix-wave reviews; before the next release: device checklist 18b and 18c, above all the NPC name with markup (decides `shown_npc_name`) and a Back up now and a Highlights save with many region files on the phone
+    - Known: copy and folder chips still move the screen down a row on their first edit at 288 pt (game-account chips reserve room; widening the rule to them broke landscape and autoscroll tests)
+    - Known: a game-account chip reserves room for a two-digit change count; at 100+ changes in a tight fit it may touch Undo
+    - Known (rare): if a marker moved off a tile to another region and another marker is then moved onto that tile, the two halves of the first move are no longer paired; if one file is then kept, the other is saved alone
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
