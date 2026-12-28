@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::fs::Fs;
+use crate::kind::{stat_sets, Kind};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::report::why;
 
@@ -43,22 +44,22 @@ pub fn discover(fs: &dyn Fs, l: &Layout) -> Discovered {
         };
         // Every account folder's files, checked in one batch.
         let ids: Vec<String> = names.into_iter().filter(|n| is_account_id(n)).collect();
-        let files: Vec<std::path::PathBuf> = ids.iter().flat_map(|id| FileKind::ALL.map(|k| root.join(id).join(k.file_name()))).collect();
-        let mut checked = fs.stat_many(&files).into_iter();
-        for id in ids {
-            let mut has_file = false;
-            let mut unchecked = None;
-            for _ in FileKind::ALL {
-                match checked.next().unwrap_or_else(|| Err(std::io::Error::other("not checked"))) {
-                    Ok(Some(_)) => has_file = true,
-                    Ok(None) => {}
-                    Err(e) => unchecked = Some(why(&e)),
-                }
+        let (owners, sets): (Vec<&str>, Vec<_>) = ids.iter().flat_map(|id| account_kinds().map(move |k| (id.as_str(), (k.shape(), root.join(id))))).unzip();
+        // Per id: whether a file was seen, and why a check failed if one did.
+        let mut seen: HashMap<&str, (bool, Option<String>)> = HashMap::new();
+        for (id, checked) in owners.into_iter().zip(stat_sets(fs, &sets)) {
+            let s = seen.entry(id).or_default();
+            match checked {
+                Ok(files) => s.0 |= !files.is_empty(),
+                Err(e) => s.1 = Some(why(&e)),
             }
+        }
+        for id in &ids {
+            let (has_file, unchecked) = seen.remove(id.as_str()).unwrap_or_default();
             if has_file {
                 // Found by another file; a file whose check failed is reported by whatever
                 // reads it.
-                found.accounts.push(AccountId { place, id });
+                found.accounts.push(AccountId { place, id: id.clone() });
             } else if let Some(e) = unchecked {
                 // Nothing seen, and something couldn't be checked: it may be an account.
                 found.failed.push((place, format!("{id}: {e}")));
@@ -67,6 +68,11 @@ pub fn discover(fs: &dyn Fs, l: &Layout) -> Discovered {
     }
     sort_accounts(&mut found.accounts);
     found
+}
+
+/// The kinds whose files make a folder an account's ([`Kind::finds_account`]).
+pub(crate) fn account_kinds() -> impl Iterator<Item = Kind> {
+    Kind::ALL.iter().copied().filter(Kind::finds_account)
 }
 
 /// By place, then numerically by id; no repeats.
@@ -84,11 +90,14 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let names = fs.list_dir(&l.current_dir()).unwrap_or_default();
     let keyed: Vec<AccountId> = names.iter().filter_map(|n| AccountId::from_key(n)).collect();
     // Every copy checked in one batch.
-    let files: Vec<std::path::PathBuf> = keyed.iter().flat_map(|a| FileKind::ALL.map(|k| l.current_path(a, k))).collect();
-    let checked = fs.stat_many(&files);
-    let n = FileKind::ALL.len();
-    let mut found: Vec<AccountId> =
-        keyed.into_iter().zip(checked.chunks(n)).filter(|(_, c)| c.iter().any(|c| matches!(c, Ok(Some(_))))).map(|(a, _)| a).collect();
+    let (owners, sets): (Vec<&AccountId>, Vec<_>) =
+        keyed.iter().flat_map(|a| account_kinds().map(move |k| (a, (k.shape(), l.current_copies(a))))).unzip();
+    let mut found: Vec<AccountId> = owners
+        .into_iter()
+        .zip(stat_sets(fs, &sets))
+        .filter(|(_, c)| matches!(c, Ok(files) if !files.is_empty()))
+        .map(|(a, _)| a.clone())
+        .collect();
     sort_accounts(&mut found);
     found
 }
@@ -219,6 +228,7 @@ pub fn short_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
 pub(crate) mod tests {
     use super::*;
     use crate::fs::MemFs;
+    use crate::kind::Shape;
     use chrono::{DateTime, NaiveDate, Utc};
     use std::path::{Path, PathBuf};
 
@@ -468,6 +478,20 @@ pub(crate) mod tests {
         fs.put(&format!("{SYNC}/current/notakey/entryswaps.dat"), b"x");
         fs.put(&format!("{SYNC}/current/u0-1/other.dat"), b"x");
         assert_eq!(accounts_with_copies(&fs, &l), vec![b(), a(), c(), pc_a()]);
+    }
+
+    /// A folder of files (Highlights) alone doesn't make an account, in the game folder or
+    /// in `current/`.
+    #[test]
+    fn a_folder_of_files_alone_finds_no_account() {
+        let fs = MemFs::new();
+        let l = layout();
+        let lone = AccountId::new(Place::U0, "42");
+        fs.put(&format!("{}/Highlights/groups_hl.json", norm(&lone.base(&l).unwrap())), b"{}");
+        fs.put(&format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&lone))), b"{}");
+        assert_eq!(discover(&fs, &l), Discovered::default());
+        assert!(accounts_with_copies(&fs, &l).is_empty());
+        assert!(Kind::ALL.iter().filter(|k| k.finds_account()).all(|k| matches!(k.shape(), Shape::One(_))));
     }
 
     #[test]

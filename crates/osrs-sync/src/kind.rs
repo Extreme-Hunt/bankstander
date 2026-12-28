@@ -1,0 +1,344 @@
+//! What the code that carries files (backup, copy, push/pull, restore, status, retention)
+//! carries: a [`Kind`] is one game file or a folder of them, its files named by
+//! [`RelName`] and held as a [`FileSet`]. `FileKind`, and what is keyed by it in the
+//! session, drafts, versions and damage checks, stays as it is.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::fs::{EntryKind, FileInfo, Fs};
+use crate::layout::FileKind;
+
+/// A kind of game data the app carries for an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// One of the three game files.
+    File(FileKind),
+}
+
+/// Where a kind's files are in an account folder (or a backup set, or a copy folder).
+#[derive(Debug, Clone, Copy)]
+pub enum Shape {
+    /// One file of this name.
+    One(&'static str),
+    /// The files in folder `dir` (one level, no subfolders) whose names `accepts`.
+    Folder { dir: &'static str, accepts: fn(&str) -> bool },
+}
+
+impl Shape {
+    /// Whether `rel` is one of this shape's files.
+    pub fn owns(&self, rel: &RelName) -> bool {
+        match (self, rel.0.split_once('/')) {
+            (Shape::One(name), None) => rel.0 == *name,
+            (Shape::Folder { dir, accepts }, Some((d, name))) => d == *dir && accepts(name),
+            _ => false,
+        }
+    }
+}
+
+impl Kind {
+    /// Every kind, in [`Kind::order`].
+    pub const ALL: &'static [Kind] = &[Kind::File(FileKind::EntrySwaps), Kind::File(FileKind::EntrySwapsAlt), Kind::File(FileKind::Preferences2)];
+
+    pub fn shape(&self) -> Shape {
+        match self {
+            Kind::File(k) => Shape::One(k.file_name()),
+        }
+    }
+
+    /// The game file it is, when it is one.
+    pub fn single(&self) -> Option<FileKind> {
+        match self {
+            Kind::File(k) => Some(*k),
+        }
+    }
+
+    /// Whether having its file makes a folder an account's (`accounts::discover`): one
+    /// file only; a folder alone never does.
+    pub fn finds_account(&self) -> bool {
+        matches!(self.shape(), Shape::One(_))
+    }
+
+    /// The kind whose file `rel` is, if any.
+    pub fn owning(rel: &RelName) -> Option<Kind> {
+        Kind::ALL.iter().copied().find(|k| k.shape().owns(rel))
+    }
+
+    /// Its place in [`Kind::ALL`]: how kinds are listed and written.
+    pub fn order(&self) -> usize {
+        Kind::ALL.iter().position(|k| k == self).unwrap_or(Kind::ALL.len())
+    }
+}
+
+impl From<FileKind> for Kind {
+    fn from(k: FileKind) -> Kind {
+        Kind::File(k)
+    }
+}
+
+/// A file relative to an account folder or a backup set: one or two parts joined by '/',
+/// each `[A-Za-z0-9._ -]+`, never starting with '.' (so never `..`, nor the app's own
+/// `.complete`, `.origin-*` and temporary folders) nor ending with '.' or ' ' (which
+/// Windows drops, making two names one file).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RelName(String);
+
+impl RelName {
+    pub fn new(s: &str) -> Option<RelName> {
+        let part_ok = |p: &str| {
+            !p.is_empty()
+                && !p.starts_with('.')
+                && !p.ends_with(['.', ' '])
+                && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' ' | b'-'))
+        };
+        let parts: Vec<&str> = s.split('/').collect();
+        (parts.len() <= 2 && parts.iter().all(|p| part_ok(p))).then(|| RelName(s.to_string()))
+    }
+
+    /// The game file `k`'s name.
+    pub fn of(k: FileKind) -> RelName {
+        RelName(k.file_name().to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its path in folder `base`.
+    pub fn path_in(&self, base: &Path) -> PathBuf {
+        self.0.split('/').fold(base.to_path_buf(), |p, part| p.join(part))
+    }
+}
+
+impl std::fmt::Display for RelName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A kind's files and their bytes; empty when it has none.
+pub type FileSet = BTreeMap<RelName, Vec<u8>>;
+
+/// The names of `shape`'s files in folder `base`, sorted. A missing file or folder is
+/// none; a folder that can't be listed (or isn't one) is an error, never none.
+pub fn names_in(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelName>> {
+    match shape {
+        Shape::One(name) => {
+            let rel = one_name(name)?;
+            Ok(fs.info(&rel.path_in(base))?.map(|_| rel).into_iter().collect())
+        }
+        Shape::Folder { .. } => folder_names(fs, shape, base),
+    }
+}
+
+/// A [`Shape::One`]'s name as a [`RelName`]; a shape naming no valid file is an error.
+fn one_name(name: &str) -> io::Result<RelName> {
+    RelName::new(name).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("not a file name: {name:?}")))
+}
+
+/// The files of a folder-shaped `shape` in `base`, sorted: its folder's plain files
+/// whose names it accepts and are valid names; subfolders, links and other names are
+/// none of its files. A missing folder (a sure `NotFound`) has none.
+fn folder_names(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<Vec<RelName>> {
+    let Shape::Folder { dir, .. } = shape else { return Ok(Vec::new()) };
+    let entries = match fs.list_entries(&base.join(dir)) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names: Vec<RelName> = entries
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::File)
+        .filter_map(|e| RelName::new(&format!("{dir}/{}", e.name)))
+        .filter(|r| shape.owns(r))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// `shape`'s files in folder `base` and their bytes ([`names_in`], then each read). A
+/// file listed that can't be read (gone meanwhile included) is an error.
+pub fn read_set(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
+    names_in(fs, shape, base)?.into_iter().map(|n| fs.read(&n.path_in(base)).map(|d| (n, d))).collect()
+}
+
+/// For each `(shape, base)`, its files in `base` and what they are, sorted by name (empty
+/// when it has none), in order. Every file is checked in one batch ([`Fs::stat_many`], on
+/// the phone one root command); each folder is listed first. Strict as [`names_in`]: a
+/// set whose folder can't be listed or a file can't be checked is an error.
+pub fn stat_sets(fs: &dyn Fs, sets: &[(Shape, PathBuf)]) -> Vec<io::Result<Vec<(RelName, FileInfo)>>> {
+    // Each set's names to check (a folder's listed first), or why it can't be.
+    let named: Vec<io::Result<Vec<RelName>>> = sets
+        .iter()
+        .map(|(shape, base)| match shape {
+            Shape::One(name) => one_name(name).map(|r| vec![r]),
+            Shape::Folder { .. } => folder_names(fs, shape, base),
+        })
+        .collect();
+    let paths: Vec<PathBuf> =
+        named.iter().zip(sets).flat_map(|(n, (_, base))| n.iter().flatten().map(|r| r.path_in(base)).collect::<Vec<_>>()).collect();
+    let mut checked = if paths.is_empty() { Vec::new() } else { fs.stat_many(&paths) }.into_iter();
+    named
+        .into_iter()
+        .map(|n| {
+            let mut out = Vec::new();
+            let mut failed = None;
+            for rel in n? {
+                match checked.next().unwrap_or_else(|| Err(io::Error::other("not checked"))) {
+                    Ok(Some(info)) => out.push((rel, info)),
+                    Ok(None) => {}
+                    Err(e) => failed = failed.or(Some(e)),
+                }
+            }
+            failed.map_or(Ok(out), Err)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::MemFs;
+
+    const BASE: &str = "/u/123";
+
+    fn json(n: &str) -> bool {
+        n.ends_with(".json")
+    }
+
+    /// A made-up folder-shaped kind's shape: `Tst/*.json`.
+    const TST: Shape = Shape::Folder { dir: "Tst", accepts: json };
+
+    fn rel(s: &str) -> RelName {
+        RelName::new(s).unwrap_or_else(|| panic!("{s}"))
+    }
+
+    fn rels(v: &[&str]) -> Vec<RelName> {
+        v.iter().map(|s| rel(s)).collect()
+    }
+
+    #[test]
+    fn rel_name_rules() {
+        for good in ["entryswaps.dat", "entryswapsalt.dat", "preferences2.dat", "Tst/50_50_thl.json", "Highlights/groups_hl.json", "a b-c_d.e", "x..y"] {
+            assert_eq!(RelName::new(good).map(|r| r.as_str().to_string()), Some(good.to_string()), "{good}");
+        }
+        for bad in [
+            "", "..", ".", "../x", "x/..", "x/../y", "/abs", "/abs/x", "C:/x", "C:x", r"\x", r"a\b", ".complete", ".origin-pc", "Tst/.hidden.json", ".tmp-1/x",
+            "a/b/c", "a//b", "a/", "/", "a.", "a ", "Tst/x.json ", "é.json", "a\nb", "a:b", "a*b",
+        ] {
+            assert_eq!(RelName::new(bad), None, "{bad:?}");
+        }
+        for k in FileKind::ALL {
+            assert_eq!(RelName::of(k).as_str(), k.file_name());
+        }
+        assert_eq!(rel("Tst/x.json").path_in(Path::new("/b")), Path::new("/b").join("Tst").join("x.json"));
+        assert_eq!(rel("preferences2.dat").path_in(Path::new("/b")), Path::new("/b").join("preferences2.dat"));
+    }
+
+    #[test]
+    fn kinds_are_the_three_files_in_order() {
+        assert_eq!(Kind::ALL.len(), FileKind::ALL.len());
+        for (i, (k, f)) in Kind::ALL.iter().zip(FileKind::ALL).enumerate() {
+            assert_eq!(*k, Kind::from(f));
+            assert_eq!(k.single(), Some(f));
+            assert!(k.finds_account());
+            assert_eq!(k.order(), i);
+            assert!(matches!(k.shape(), Shape::One(n) if n == f.file_name()));
+            assert_eq!(Kind::owning(&RelName::of(f)), Some(*k));
+        }
+        for none in ["other.dat", "Tst/x.json", "Highlights/groups_hl.json"] {
+            assert_eq!(Kind::owning(&rel(none)), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn shapes_own_their_names() {
+        let one = Shape::One("preferences2.dat");
+        assert!(one.owns(&rel("preferences2.dat")));
+        assert!(!one.owns(&rel("entryswaps.dat")));
+        assert!(!one.owns(&rel("Tst/preferences2.dat")));
+        assert!(TST.owns(&rel("Tst/50_50_thl.json")));
+        for no in ["Tst/x.txt", "Other/x.json", "x.json", "Tst"] {
+            assert!(!TST.owns(&rel(no)), "{no}");
+        }
+    }
+
+    #[test]
+    fn names_in_one_file() {
+        let fs = MemFs::new();
+        let one = Shape::One("entryswaps.dat");
+        assert_eq!(names_in(&fs, &one, Path::new(BASE)).unwrap(), vec![], "no folder at all");
+        fs.put(&format!("{BASE}/entryswaps.dat"), b"1\n");
+        assert_eq!(names_in(&fs, &one, Path::new(BASE)).unwrap(), rels(&["entryswaps.dat"]));
+        assert_eq!(names_in(&fs, &Shape::One("preferences2.dat"), Path::new(BASE)).unwrap(), vec![]);
+        fs.fail_reads_under(BASE);
+        assert!(names_in(&fs, &one, Path::new(BASE)).is_err(), "a failed check is not missing");
+    }
+
+    #[test]
+    fn names_in_a_folder() {
+        let fs = MemFs::new();
+        fs.put(&format!("{BASE}/entryswaps.dat"), b"1\n");
+        assert_eq!(names_in(&fs, &TST, Path::new(BASE)).unwrap(), vec![], "a missing folder is empty");
+        for f in ["b.json", "a.json", "notes.txt", ".hidden.json", "x.json.tmp", "sub/c.json", "bad:name.json"] {
+            fs.put(&format!("{BASE}/Tst/{f}"), f.as_bytes());
+        }
+        fs.mkdir(&format!("{BASE}/Tst/dir.json"));
+        fs.put(&format!("{BASE}/Other/d.json"), b"d");
+        assert_eq!(names_in(&fs, &TST, Path::new(BASE)).unwrap(), rels(&["Tst/a.json", "Tst/b.json"]));
+        fs.fail_reads_under(&format!("{BASE}/Tst"));
+        assert!(names_in(&fs, &TST, Path::new(BASE)).is_err(), "an unlisted folder is an error");
+        // A file where the folder should be is no folder of files: an error.
+        let fs = MemFs::new();
+        fs.put(&format!("{BASE}/Tst"), b"x");
+        assert!(names_in(&fs, &TST, Path::new(BASE)).is_err());
+    }
+
+    #[test]
+    fn read_set_equals_the_reads() {
+        let fs = MemFs::new();
+        let base = Path::new(BASE);
+        assert_eq!(read_set(&fs, &TST, base).unwrap(), FileSet::new());
+        assert_eq!(read_set(&fs, &Shape::One("entryswaps.dat"), base).unwrap(), FileSet::new());
+        fs.put(&format!("{BASE}/entryswaps.dat"), b"1\nswap\n");
+        fs.put(&format!("{BASE}/Tst/50_50_thl.json"), b"{\"6\":[]}");
+        fs.put(&format!("{BASE}/Tst/groups_hl.json"), b"{}");
+        fs.put(&format!("{BASE}/Tst/skip.txt"), b"no");
+        let want = |names: &[&str]| -> FileSet { names.iter().map(|n| (rel(n), fs.read(&rel(n).path_in(base)).unwrap())).collect() };
+        assert_eq!(read_set(&fs, &TST, base).unwrap(), want(&["Tst/50_50_thl.json", "Tst/groups_hl.json"]));
+        assert_eq!(read_set(&fs, &Shape::One("entryswaps.dat"), base).unwrap(), want(&["entryswaps.dat"]));
+        // A file listed that is gone by its read: an error, not a smaller set.
+        fs.vanish_on_read(&format!("{BASE}/Tst/groups_hl.json"));
+        assert!(read_set(&fs, &TST, base).is_err());
+    }
+
+    /// Every set's files checked in one batch, each set's result in its place; a set that
+    /// can't be listed or checked fails alone.
+    #[test]
+    fn stat_sets_in_one_batch() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        mem.put("/a/entryswaps.dat", b"12345");
+        mem.put("/a/Tst/x.json", b"xx");
+        mem.put("/a/Tst/y.txt", b"y");
+        mem.put("/b/Tst/z.json", b"zzz");
+        mem.mkdir("/c");
+        mem.put("/d/entryswaps.dat", b"1");
+        mem.fail_reads_under("/d");
+        let fs = Counting::new(mem);
+        let one = Shape::One("entryswaps.dat");
+        let sets = [(one, "/a"), (TST, "/a"), (one, "/b"), (TST, "/b"), (TST, "/c"), (one, "/d"), (TST, "/d")].map(|(s, b)| (s, PathBuf::from(b)));
+        let got = stat_sets(&fs, &sets);
+        assert_eq!(fs.of("stat_many"), 1, "{:?}", fs.calls());
+        assert_eq!(fs.of("info"), 0, "{:?}", fs.calls());
+        let shown: Vec<Result<Vec<(String, u64)>, ()>> =
+            got.into_iter().map(|r| r.map(|v| v.into_iter().map(|(n, i)| (n.to_string(), i.size)).collect()).map_err(|_| ())).collect();
+        let ok = |v: &[(&str, u64)]| Ok(v.iter().map(|(n, s)| (n.to_string(), *s)).collect());
+        assert_eq!(shown, vec![ok(&[("entryswaps.dat", 5)]), ok(&[("Tst/x.json", 2)]), ok(&[]), ok(&[("Tst/z.json", 3)]), ok(&[]), Err(()), Err(())]);
+        // Nothing to check: no batch at all.
+        fs.reset();
+        assert!(stat_sets(&fs, &[]).is_empty());
+        assert_eq!(fs.total(), 0);
+    }
+}

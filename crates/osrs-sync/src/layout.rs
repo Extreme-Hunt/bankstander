@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::kind::RelName;
+
 /// Where a game client keeps its `users/` folder: a phone profile or the PC client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
@@ -188,6 +190,11 @@ impl Layout {
         self.current_copies(a).join(kind.file_name())
     }
 
+    /// `a`'s working copy of the file `rel`: `current/<key>/<rel>`.
+    pub fn current_rel(&self, a: &AccountId, rel: &RelName) -> PathBuf {
+        rel.path_in(&self.current_copies(a))
+    }
+
     /// `osrs_backups/`, which holds a folder of backups per account (or opened folder).
     pub fn backups_root(&self) -> PathBuf {
         self.sync_dir.join("osrs_backups")
@@ -303,6 +310,17 @@ mod tests {
             assert_eq!(norm(&l.current_path(&a, FileKind::Preferences2)), format!("{SYNC}/current/{key}/preferences2.dat"));
             assert_eq!(norm(&l.backup_dir_for(&a)), format!("{SYNC}/osrs_backups/{key}"));
         }
+    }
+
+    #[test]
+    fn current_rel_is_in_the_copy_folder() {
+        let l = Layout::android_default();
+        let a = AccountId::fixture(Place::U0);
+        for k in FileKind::ALL {
+            assert_eq!(l.current_rel(&a, &RelName::of(k)), l.current_path(&a, k));
+        }
+        let rel = RelName::new("Tst/50_50_thl.json").unwrap();
+        assert_eq!(norm(&l.current_rel(&a, &rel)), format!("{SYNC}/current/u0-5555555555555555555/Tst/50_50_thl.json"));
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod cache;
 mod backup;
 mod delete;
 mod fs;
+mod kind;
 mod layout;
 mod ops;
 pub mod pc_client;
@@ -25,6 +26,7 @@ pub use delete::{backups_to_delete, delete_account, delete_plan, BackupsToDelete
 #[cfg(any(test, feature = "testing"))]
 pub use fs::{counting::Counting, MemFs};
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs, ORIGIN_PREFIX, SET_COMPLETE};
+pub use kind::{names_in, read_set, stat_sets, FileSet, Kind, RelName, Shape};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
     back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, push, push_pc, save_profile, status_for, NotOpened, PushSource, SaveTarget,
