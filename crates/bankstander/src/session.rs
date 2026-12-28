@@ -4038,10 +4038,14 @@ mod tests {
         shown(s).markers.into_iter().find(|m| (m.x, m.y) == (x, y)).unwrap().key
     }
 
-    /// The new bytes of Highlights file `name` a save would write, read as its "6" lines.
+    /// The new bytes of Highlights file `name` a save would write, read as its "6" lines
+    /// (null, as an emptied region is written, is none).
     fn written_lines(s: &Session, name: &str) -> Option<Vec<String>> {
         let (_, data) = s.highlight_files().into_iter().find(|(n, _)| n.as_str() == format!("Highlights/{name}"))?;
         let v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        if v["6"].is_null() {
+            return Some(Vec::new());
+        }
         Some(v["6"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect())
     }
 

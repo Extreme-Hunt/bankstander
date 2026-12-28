@@ -277,8 +277,9 @@ it doesn't, write what you saw under the item.
       there only sometimes, cache opcodes 252/253). Compare the game's line with the
       app's as in (a). *Expected:* equal, or write down how they differ.
     - (d) *An emptied region file.* Remove in the app every marker of one region, Save,
-      open the game, then close it. *Expected:* the game shows none there; write down
-      whether it deletes the file (written `{"6":[]}`) or leaves it.
+      open the game, then close it. *Expected:* the game shows none there; the app wrote
+      the file `{"6":null}`, as the game writes a region it cleared (seen on the phone);
+      write down whether the game deletes the file or leaves it.
     - (e) *A game change survives a Save.* Open the account in the app, then in the game
       tag one more NPC and close it; in the app mark a tile and Save. *Expected:* the
       game shows both: the app wrote its edit on the game's new version.

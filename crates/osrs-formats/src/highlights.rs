@@ -55,7 +55,8 @@ pub enum KeptWhy {
     TooLarge,
     /// Parts of a read file that are not shown: `lines` in its lists (under a key other
     /// than "6", of another tag kind, or not of the known shape) and `entries` that aren't
-    /// lists at all (a key whose value is text, a number, an object or null).
+    /// lists at all (a key whose value is text, a number, an object or null). A "6" that
+    /// is null is no lines: the game writes a region it has cleared as `{"6":null}`.
     OtherLines { lines: usize, entries: usize },
 }
 
@@ -105,6 +106,9 @@ impl Highlights {
         };
         let (mut other, mut entries) = (0, 0);
         for (key, value) in &keys {
+            if key == SLOT && value.is_null() {
+                continue;
+            }
             let Value::Array(lines) = value else {
                 entries += 1;
                 continue;
@@ -322,10 +326,12 @@ fn identity(file: &str, region: Option<(u8, u8)>, line: &str) -> Identity {
 /// padded options; a tile: the same floor and position). Everything else stays as it was,
 /// byte for byte: the other keys and their values, the key order, lines of other shapes
 /// under "6", the layout around the lines kept and a byte order mark. Only the "6" list's
-/// own inside is laid out anew where it is or becomes empty: an emptied list is `[]`, and
-/// lines added to a list that held none go straight between its brackets. A file not there
-/// that gets a line is made as the game writes it, `{"6":[...]}`; one emptied keeps
-/// `{"6":[]}`.
+/// own inside is laid out anew where it is or becomes empty, and lines added to a list that
+/// held none go straight between its brackets. A file not there that gets a line is made as
+/// the game writes it, `{"6":[...]}`. A "6" that is null (no lines) becomes the list of the
+/// lines added. A region file whose "6" is left with no line gets `"6":null`, as the game
+/// writes a region it cleared (`{"6":null}`); `groups_hl.json` emptied keeps `"6":[]` (the
+/// game deletes that file when it clears its last tag, which this doesn't do).
 ///
 /// Refused when an edit targets a file [`editable`] refuses, or when the edited file would
 /// be over 1 MiB (the view wouldn't read it).
@@ -353,12 +359,13 @@ pub fn apply_edits<'a>(
 
 /// Whether lines can be edited in `file` as it is on disk (`data`): refused, with what the
 /// view says of it, when the view keeps it as unknown, unparsable or too large, or when its
-/// "6" is not a list (it can't take a line). Lines it can't show don't stop edits.
+/// "6" is neither a list nor null (it can't take a line). Lines it can't show don't stop
+/// edits.
 pub fn editable(file: &str, data: &[u8]) -> Result<(), EditRefused> {
     let refused = |why| Err(EditRefused::NotEditable { file: file.to_string(), why });
     match Highlights::default().read_file(file, data) {
         Some(why @ (KeptWhy::Unknown | KeptWhy::Unparsable(_) | KeptWhy::TooLarge)) => refused(why),
-        Some(why) if object(data).is_ok_and(|keys| keys.get(SLOT).is_some_and(|v| !v.is_array())) => refused(why),
+        Some(why) if object(data).is_ok_and(|keys| keys.get(SLOT).is_some_and(|v| !v.is_array() && !v.is_null())) => refused(why),
         _ => Ok(()),
     }
 }
@@ -389,9 +396,11 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
     let scanned = || refused(KeptWhy::Unparsable("not read as it was parsed".to_string()));
     let (members, close) = members(text).ok_or_else(scanned)?;
     let six = members.iter().find(|(key, _)| key == SLOT).map(|(_, span)| span.clone());
+    // `editable` let "6" through: a list, or null (no lines).
+    let null = six.as_ref().is_some_and(|span| &text[span.clone()] == "null");
     let items = match &six {
-        Some(span) => array_items(text, span.clone()).ok_or_else(scanned)?,
-        None => Vec::new(),
+        Some(span) if !null => array_items(text, span.clone()).ok_or_else(scanned)?,
+        _ => Vec::new(),
     };
     // The lines kept, and the identities they hold.
     let mut seen = BTreeSet::new();
@@ -412,6 +421,9 @@ fn edit_file(file: &str, data: Option<&[u8]>, add: &[&str], remove: &BTreeSet<&s
         return Ok(None);
     }
     let (at, new) = match six {
+        // A region left with no line is written as the game writes one it cleared.
+        Some(span) if region.is_some() && kept.is_empty() && added.is_empty() => (span, "null".to_string()),
+        Some(span) if null => (span, json_text(&added)),
         Some(span) => (span.start + 1..span.end - 1, array_inner(text, span, &items, &kept, &added)),
         // Only adds get here: a remove from a list that isn't there changed nothing.
         None => match members.last() {
@@ -654,12 +666,31 @@ mod tests {
         let h = read(&[("groups_hl.json", &data)]);
         assert_eq!(h.tags.len(), 1);
         assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines { lines: 7, entries: 1 })]);
-        for odd in [r#"{"6":"text"}"#, r#"{"6":{"a":[]}}"#, r#"{"6":null}"#] {
+        for odd in [r#"{"6":"text"}"#, r#"{"6":{"a":[]}}"#, r#"{"6":7}"#, r#"{"0":null}"#] {
             assert_eq!(read(&[("groups_hl.json", odd)]).kept, [kept("groups_hl.json", KeptWhy::OtherLines { lines: 0, entries: 1 })], "{odd}");
         }
-        for empty in ["{}", r#"{"6":[]}"#, r#"{"0":[]}"#] {
+        for empty in ["{}", r#"{"6":[]}"#, r#"{"0":[]}"#, r#"{"6":null}"#] {
             assert_eq!(read(&[("groups_hl.json", empty)]), Highlights::default(), "{empty}");
         }
+    }
+
+    #[test]
+    fn cleared_region_is_no_markers() {
+        // The game rewrites each region file it clears as exactly this.
+        let h = read(&[("50_50_thl.json", r#"{"6":null}"#), ("51_50_thl.json", "{ \"6\" : null }"), ("52_50_thl.json", r#"{"6":["0,1,1"]}"#)]);
+        assert!(h.kept.is_empty(), "nothing not shown: {:?}", h.kept);
+        assert_eq!(h.markers.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), ["52_50_thl.json|0,1,1"]);
+        assert_eq!(editable("50_50_thl.json", br#"{"6":null}"#), Ok(()));
+        assert_eq!(editable("groups_hl.json", br#"{"6":null}"#), Ok(()));
+        // Left as it is when nothing changes in it.
+        assert_eq!(apply(&[("50_50_thl.json", r#"{"6":null}"#)], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap(), BTreeMap::new());
+        // A line added to it makes the list.
+        let got = apply(&[("50_50_thl.json", r#"{"6":null}"#)], &[edit("50_50_thl.json", "0,1,1"), edit("50_50_thl.json", "0,2,2")], &[]).unwrap();
+        assert_eq!(got, one("50_50_thl.json", r#"{"6":["0,1,1","0,2,2"]}"#));
+        let got = apply(&[("50_50_thl.json", "\u{feff}{ \"0\":1, \"6\" : null }")], &[edit("50_50_thl.json", "0,1,1")], &[]).unwrap();
+        assert_eq!(got, one("50_50_thl.json", "\u{feff}{ \"0\":1, \"6\" : [\"0,1,1\"] }"));
+        let got = apply(&[("groups_hl.json", r#"{"6":null}"#)], &[edit(GROUPS, BANKER)], &[]).unwrap();
+        assert_eq!(got, one(GROUPS, &format!(r#"{{"6":["{BANKER}"]}}"#)));
     }
 
     #[test]
@@ -881,10 +912,18 @@ mod tests {
 
     #[test]
     fn emptied_file_keeps_slot_key() {
+        // A region emptied is written as the game writes one it cleared.
         let got = apply(&[("50_50_thl.json", r#"{"6":["0,1,1"]}"#)], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
-        assert_eq!(got, one("50_50_thl.json", r#"{"6":[]}"#));
+        assert_eq!(got, one("50_50_thl.json", r#"{"6":null}"#));
         let got = apply(&[("50_50_thl.json", "{\n  \"6\": [\n    \"0,1,1\",\n    \"0,1,1\"\n  ]\n}")], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
-        assert_eq!(got, one("50_50_thl.json", "{\n  \"6\": []\n}"));
+        assert_eq!(got, one("50_50_thl.json", "{\n  \"6\": null\n}"));
+        let got = apply(&[("50_50_thl.json", r#"{"6":["0,1,1"],"0":["0,2,2"]}"#)], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
+        assert_eq!(got, one("50_50_thl.json", r#"{"6":null,"0":["0,2,2"]}"#));
+        assert_eq!(read(&[("50_50_thl.json", r#"{"6":null}"#)]), Highlights::default(), "read back as no markers");
+        // A line of another shape under "6" stays, so the list does.
+        let got = apply(&[("50_50_thl.json", r#"{"6":["0,1,1",5]}"#)], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
+        assert_eq!(got, one("50_50_thl.json", r#"{"6":[5]}"#));
+        // NPC tags emptied keep the list.
         let got = apply(&[("groups_hl.json", r#"{"0":[1],"6":["2|Banker"]}"#)], &[], &[edit(GROUPS, "2|Banker")]).unwrap();
         assert_eq!(got, one(GROUPS, r#"{"0":[1],"6":[]}"#));
     }
@@ -944,7 +983,7 @@ mod tests {
         let not_list = KeptWhy::OtherLines { lines: 0, entries: 1 };
         let refused = |file: &str, why: KeptWhy| Err(EditRefused::NotEditable { file: file.into(), why });
         assert_eq!(editable(GROUPS, br#"{"6":"text"}"#), refused(GROUPS, not_list.clone()));
-        assert_eq!(editable(GROUPS, br#"{"0":[],"\u0036":null}"#), refused(GROUPS, not_list));
+        assert_eq!(editable(GROUPS, br#"{"0":[],"\u0036":7}"#), refused(GROUPS, not_list));
         assert_eq!(editable("notes.json", b"{}"), refused("notes.json", KeptWhy::Unknown));
         assert!(matches!(editable(GROUPS, b"{"), Err(EditRefused::NotEditable { why: KeptWhy::Unparsable(_), .. })));
         assert_eq!(editable("50_50_thl.json", &[b' '; (1 << 20) + 1]), refused("50_50_thl.json", KeptWhy::TooLarge));
@@ -960,7 +999,7 @@ mod tests {
         let got = apply(&[("50_50_thl.json", data)], &[edit("50_50_thl.json", "0,2,2")], &[]).unwrap();
         assert_eq!(got, one("50_50_thl.json", "\u{feff}{\"6\":[\"0,1,1\",\"0,2,2\"]}"));
         let got = apply(&[("50_50_thl.json", data)], &[], &[edit("50_50_thl.json", "0,1,1")]).unwrap();
-        assert_eq!(got, one("50_50_thl.json", "\u{feff}{\"6\":[]}"));
+        assert_eq!(got, one("50_50_thl.json", "\u{feff}{\"6\":null}"));
     }
 
     #[test]
