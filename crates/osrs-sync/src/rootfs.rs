@@ -3593,10 +3593,13 @@ mod tests {
             ),
         );
         assert!(made.0, "{}", made.2);
-        // Links (Git Bash may copy instead of linking: then none is made).
+        // Links: Git Bash copies on `ln -s` unless told to make native ones
+        // (`winsymlinks:nativestrict`, which fails where Windows allows none). Elsewhere a
+        // link that can't be made fails the test.
         let link = |target: &str, at: &str| {
             let (t, a) = (sh_quote(&format!("{dir}/{target}")), sh_quote(&format!("{dir}/{at}")));
-            let ok = run(&shells[0], &format!("ln -s {t} {a}")).0 && run(&shells[0], &format!("[ -L {a} ]")).0;
+            let made = std::process::Command::new(&shells[0]).arg("-c").arg(format!("ln -s {t} {a}")).env("MSYS", "winsymlinks:nativestrict").output().is_ok_and(|o| o.status.success());
+            let ok = made && run(&shells[0], &format!("[ -L {a} ]")).0;
             if !ok {
                 let _ = run(&shells[0], &format!("rm -rf -- {a}"));
             }
@@ -3604,6 +3607,12 @@ mod tests {
         };
         let sub_linked = link("other/elsewhere", "other/Tst");
         let set_linked = link("set", "lnk");
+        if !(sub_linked && set_linked) {
+            if !cfg!(windows) {
+                panic!("could not make the links (sub {sub_linked}, set {set_linked})");
+            }
+            eprintln!("link cases skipped: no symlinks on this host (Windows needs Developer Mode or admin for native links)");
+        }
         let sorted = |mut v: Vec<(Entry, Vec<Entry>)>| {
             v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
             for (_, kids) in &mut v {

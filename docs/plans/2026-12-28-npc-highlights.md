@@ -154,3 +154,11 @@ same three ticks; written kinds found by name.
   both records (keys are already `RelName`), or an edited Highlights copy is taken as the app's
   own and overwritten unbacked; `record_synced` splits by record file, one failing must not skip
   the other, an empty part creates no file. Add a test where kind order and name order disagree.
+- Nothing writes an empty kind folder yet (`back_up`/`take_snapshot` take files, not "this kind
+  has none"): decide what an empty `Highlights/` means for backup and restore (a set recording
+  the kind empty, so a restore removes the game's highlight files, or no record at all).
+- `take_snapshot`'s same-as-the-newest-set check compares files only and ignores `recorded`: a
+  newest set with an empty kind folder and one without compare equal.
+- On the phone a named subfolder root can't read lists as empty (`list_set_tree` matches names
+  by pattern), so its set records the kind as complete and empty: refuse to restore a kind from
+  such a set, or add a readability check to the script, before a Folder kind ships.

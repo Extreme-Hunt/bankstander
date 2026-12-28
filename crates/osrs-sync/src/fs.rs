@@ -103,8 +103,11 @@ pub trait Fs {
     /// folder-shaped kinds), each as an entry `<sub>/<name>` beside that subfolder's own:
     /// a third level only there (a link, a file, or a folder of another name is never
     /// looked into; nor is a folder in a named one). Without names, the deep listing. On
-    /// the phone one root command. Strict like `list_entries_deep`: a named subfolder
-    /// that can't be listed is an error, never one left out.
+    /// the phone one root command. Strict like `list_entries_deep` where a listing can
+    /// fail (here, the default and `LocalFs`: a named subfolder that can't be listed is an
+    /// error). On the phone (`RootFs`) the third level is matched by name patterns, so a
+    /// named subfolder root can't read lists as empty: its set then shows that kind with
+    /// no files, and Delete… or a prune keeps the set (its folder can't be emptied).
     fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
         let mut tree = self.list_entries_deep(dir)?;
         for (e, kids) in tree.iter_mut().filter(|(e, _)| e.kind == EntryKind::Dir) {

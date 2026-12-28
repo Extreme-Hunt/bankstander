@@ -259,9 +259,13 @@ fn listing(fs: &dyn Fs, cat: &Catalog, dir: &Path) -> io::Result<Vec<(Entry, Vec
 }
 
 /// Backs up `files` (each a file's name and the bytes it has, about to be written over)
-/// into `dir`, as one set: a file whose newest backup in `dir` (the newest set holding
-/// that name) already holds its bytes is not backed up again (that backup is returned,
-/// not `made`); the others go into one new set (see [`write_set`]), recording `origin`.
+/// into `dir`, as one set: a one-file kind's file whose newest backup in `dir` (the newest
+/// set holding that name) already holds its bytes is not backed up again (that backup is
+/// returned, not `made`). A folder-shaped kind goes whole or not at all (its files given
+/// are all of it): when the newest set holding that kind ([`BackupSet::recorded`]) holds
+/// exactly these names with these bytes, none is backed up (those are returned);
+/// otherwise (a file changed, added or removed) every one is. The rest go into one new
+/// set (see [`write_set`]), recording `origin`.
 /// In the order of `files`. Fails, with nothing made, if `dir` can't be read, a name is
 /// no kind's file or given twice, or the set can't be written.
 pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(RelName, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
@@ -280,19 +284,30 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
     }
     let listed = listing(fs, cat, dir)?;
     let sets = grouped_in(cat, dir, listed.clone());
-    let mut out: Vec<Option<Backed>> = Vec::new();
-    let mut new: Vec<(RelName, &[u8])> = Vec::new();
-    for (name, data) in files {
-        // The newest backup of this file; one that can't be read is no copy.
-        let newest = sets.iter().find_map(|s| s.files.iter().find(|f| f.name == *name).map(|f| f.path.clone()));
-        match newest.filter(|p| fs.read(p).is_ok_and(|d| d == *data)) {
-            Some(path) => out.push(Some(Backed { path, made: false })),
-            None => {
-                out.push(None);
-                new.push((name.clone(), data));
+    // Each file's backup already there, if any; one that can't be read is no copy.
+    let same = |p: &Path, data: &[u8]| fs.read(p).is_ok_and(|d| d == data);
+    let mut out: Vec<Option<Backed>> = vec![None; files.len()];
+    for (i, (name, data)) in files.iter().enumerate() {
+        let Some((kind, shape)) = cat.iter().find(|(_, s)| s.owns(name)) else { continue };
+        if let Shape::One(_) = shape {
+            // A one-file kind: the newest backup of this file.
+            let newest = sets.iter().find_map(|s| s.files.iter().find(|f| f.name == *name).map(|f| f.path.clone()));
+            out[i] = newest.filter(|p| same(p, data)).map(|path| Backed { path, made: false });
+        } else if files[..i].iter().all(|(n, _)| !shape.owns(n)) {
+            // A folder-shaped kind, whole: the newest set holding it, if it holds exactly
+            // these files with these bytes.
+            let given: Vec<usize> = (i..files.len()).filter(|&j| shape.owns(&files[j].0)).collect();
+            let Some(newest) = sets.iter().find(|s| s.recorded.contains(kind)) else { continue };
+            let held: Vec<&BackupFile> = newest.files.iter().filter(|f| f.kind == *kind).collect();
+            let found: Option<Vec<PathBuf>> = given.iter().map(|&j| held.iter().find(|f| f.name == files[j].0 && same(&f.path, files[j].1)).map(|f| f.path.clone())).collect();
+            if let Some(paths) = found.filter(|_| held.len() == given.len()) {
+                for (j, path) in given.into_iter().zip(paths) {
+                    out[j] = Some(Backed { path, made: false });
+                }
             }
         }
     }
+    let new: Vec<(RelName, &[u8])> = files.iter().zip(&out).filter(|(_, b)| b.is_none()).map(|((n, d), _)| (n.clone(), *d)).collect();
     let made = if new.is_empty() { None } else { Some(write_set(fs, cat, dir, &listed, &new, now, origin)?) };
     Ok(out
         .into_iter()
@@ -402,11 +417,12 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
         if let Some((sub, _)) = rel.as_str().split_once('/') {
             let d = temp.join(sub);
             if !made.contains(&d) {
+                // Listed first: one made though its creation reports a failure goes too.
+                made.push(d.clone());
                 result = fs.create_dir(&d);
                 if result.is_err() {
                     break;
                 }
-                made.push(d);
             }
         }
         let p = rel.path_in(&temp);
@@ -537,8 +553,11 @@ pub struct BackupSet {
     pub markers: Vec<String>,
     /// Its files, in kind order ([`Kind::order`]), then by name.
     pub files: Vec<BackupFile>,
-    /// The kinds it holds, in kind order: each that has a file in it, and each
-    /// folder-shaped kind whose folder is in it (empty: that kind had no files).
+    /// The kinds it holds completely, in kind order: each one-file kind whose file is in
+    /// it, and each folder-shaped kind whose folder is in it. A set holds all of a
+    /// folder-shaped kind's files as they were, or none of them ([`back_up`] never backs
+    /// up part of one), so restoring the kind from it gives back exactly that folder (an
+    /// empty folder: the kind had no files).
     pub recorded: Vec<Kind>,
 }
 
@@ -828,6 +847,8 @@ mod tests {
         rename_lands: bool,
         /// Another writer makes this folder right after each listing.
         raced: Option<&'static str>,
+        /// Making this folder is done, then fails.
+        dir_lands: Option<&'static str>,
     }
 
     impl Fs for LandsThenFails {
@@ -851,7 +872,11 @@ mod tests {
             self.fs.create_dir_all(p)
         }
         fn create_dir(&self, p: &Path) -> io::Result<()> {
-            self.fs.create_dir(p)
+            self.fs.create_dir(p)?;
+            if self.dir_lands.is_some_and(|d| p == Path::new(d)) {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "su: timed out"));
+            }
+            Ok(())
         }
         fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
             let r = self.fs.list_entries_deep(dir);
@@ -1525,14 +1550,15 @@ mod tests {
         assert_eq!(parse_backup_path(&want[1]), None, "no kind of the app's is a folder yet");
         let again = take_snapshot_in(fs, &cat, &game, &bk, now() + chrono::Duration::hours(1), &Origin::Save).unwrap();
         assert!(again.iter().all(|b| !b.made) && again.iter().map(|b| &b.path).eq(want.iter()), "{again:?}");
-        // One file of the folder changed: only it goes in a new set, by name.
+        // One file of the folder changed: the whole kind goes in a new set (a set holds
+        // all of a folder-shaped kind's files, or none).
         fs.write(&game.join("Tst").join("b.json"), b"two").unwrap();
         let files: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"one Tst/a.json"), (rel("Tst/b.json"), b"two")];
         let backed = back_up_in(fs, &cat, &bk, &files, now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
-        assert_eq!(backed[0], Backed { path: want[1].clone(), made: false });
-        assert_eq!(backed[1], Backed { path: rel("Tst/b.json").path_in(&bk.join("2026-12-02_21-54-32Z")), made: true });
+        let next = bk.join("2026-12-02_21-54-32Z");
+        assert_eq!(backed, [Backed { path: rel("Tst/a.json").path_in(&next), made: true }, Backed { path: rel("Tst/b.json").path_in(&next), made: true }]);
         let newest = &tst_sets(fs, &cat, &bk)[0];
-        assert_eq!(newest.files.iter().map(|f| f.name.to_string()).collect::<Vec<_>>(), ["Tst/b.json"]);
+        assert_eq!(newest.files.iter().map(|f| f.name.to_string()).collect::<Vec<_>>(), ["Tst/a.json", "Tst/b.json"]);
         assert_eq!(newest.recorded, vec![tst]);
     }
 
@@ -1546,6 +1572,37 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         folder_set_case(&crate::fs::LocalFs, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `back_up` of a folder-shaped kind goes by kind: unchanged (the same names and bytes
+    /// as the newest set holding the kind) it is skipped whole, each file named in that
+    /// set; a file changed, added or removed backs up every file given of it. A one-file
+    /// kind beside it still goes by its own file.
+    #[test]
+    fn back_up_takes_a_folder_kind_whole_or_not_at_all() {
+        let cat = tst_catalog();
+        let fs = MemFs::new();
+        let bk = Path::new("/bk");
+        let at = |h: i64| now() + chrono::Duration::hours(h);
+        let folder = |h: i64| bk.join(folder_name(at(h), 1));
+        let first: Vec<(RelName, &[u8])> = vec![(rel("entryswaps.dat"), b"e1"), (rel("Tst/a.json"), b"a"), (rel("Tst/b.json"), b"b")];
+        back_up_in(&fs, &cat, bk, &first, at(0), &Origin::Save).unwrap();
+        // Unchanged kind, changed one-file kind: only entryswaps.dat is made.
+        let second: Vec<(RelName, &[u8])> = vec![(rel("entryswaps.dat"), b"e2"), (rel("Tst/a.json"), b"a"), (rel("Tst/b.json"), b"b")];
+        let got = back_up_in(&fs, &cat, bk, &second, at(1), &Origin::Save).unwrap();
+        let named = |h: i64, n: &str, made: bool| Backed { path: rel(n).path_in(&folder(h)), made };
+        assert_eq!(got, [named(1, "entryswaps.dat", true), named(0, "Tst/a.json", false), named(0, "Tst/b.json", false)]);
+        // A file removed (b.json gone): the kind is backed up whole, as it now is.
+        let third: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"a")];
+        assert_eq!(back_up_in(&fs, &cat, bk, &third, at(2), &Origin::Save).unwrap(), [named(2, "Tst/a.json", true)]);
+        // A file added: whole again.
+        let fourth: Vec<(RelName, &[u8])> = vec![(rel("Tst/a.json"), b"a"), (rel("Tst/c.json"), b"c")];
+        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, at(3), &Origin::Save).unwrap(), [named(3, "Tst/a.json", true), named(3, "Tst/c.json", true)]);
+        // And the same again: skipped whole, named in the newest set holding the kind.
+        assert_eq!(back_up_in(&fs, &cat, bk, &fourth, at(4), &Origin::Save).unwrap(), [named(3, "Tst/a.json", false), named(3, "Tst/c.json", false)]);
+        let sets = tst_sets(&fs, &cat, bk);
+        assert_eq!(sets.len(), 4);
+        assert_eq!(sets[1].files.iter().map(|f| f.name.to_string()).collect::<Vec<_>>(), ["Tst/a.json"], "the set after the removal holds the kind as it was");
     }
 
     /// A folder-shaped kind's folder in a set with none of its files in it records that
@@ -1606,6 +1663,12 @@ mod tests {
             assert_eq!(under_bk(&fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"], "{blocked}");
             assert!(fs.paths().iter().all(|p| !p.contains(".osrs-tmp")) && !fs.is_dir("/bk/.2026-12-02_19-54-32Z.osrs-tmp".as_ref()).unwrap(), "{blocked}");
         }
+        // A kind's folder made though its making failed: removed too.
+        let mem = MemFs::new();
+        tst_game(&mem, Path::new("/game"), "one");
+        let fs = LandsThenFails { fs: mem, dir_lands: Some("/bk/.2026-12-02_19-54-32Z.osrs-tmp/Tst"), ..LandsThenFails::default() };
+        assert!(take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).is_err());
+        assert!(!fs.fs.is_dir("/bk/.2026-12-02_19-54-32Z.osrs-tmp".as_ref()).unwrap(), "{:?}", fs.fs.list_dir("/bk".as_ref()));
         // A write that lands and then fails, on the nested file: nothing either.
         let mem = MemFs::new();
         tst_game(&mem, Path::new("/game"), "one");
