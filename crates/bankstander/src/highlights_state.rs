@@ -35,22 +35,40 @@ pub struct Place {
 /// A map region's side in tiles.
 const REGION: i32 = 64;
 
-/// The name of the place a marker without a near label is in: its region's centre.
-fn around(m: &TileMarker) -> String {
-    let centre = |v: i32| v.div_euclid(REGION) * REGION + REGION / 2;
-    format!("Around {}, {}", centre(m.x), centre(m.y))
+/// What a place is known by, in the order places are listed: those named by a label by
+/// name, then those named by position by their region's centre, west to east, then south
+/// to north (numbers in order, not as text).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PlaceKey {
+    Label(String),
+    Around(i32, i32),
 }
 
-/// `markers` grouped into places, sorted by name: by the nearest label where `labels` has
-/// one, else by map region.
+impl PlaceKey {
+    fn name(&self) -> String {
+        match self {
+            PlaceKey::Label(n) => n.clone(),
+            PlaceKey::Around(x, y) => format!("Around {x}, {y}"),
+        }
+    }
+}
+
+/// The place a marker without a near label is in: its region's centre.
+fn around(m: &TileMarker) -> PlaceKey {
+    let centre = |v: i32| v.div_euclid(REGION) * REGION + REGION / 2;
+    PlaceKey::Around(centre(m.x), centre(m.y))
+}
+
+/// `markers` grouped into places: by the nearest label where `labels` has one (listed by
+/// name), else by map region (named "Around x, y", listed by position).
 pub fn group_markers(markers: &[TileMarker], labels: Option<&LabelIndex>) -> Vec<Place> {
-    let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut by_key: BTreeMap<PlaceKey, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
         let near = labels.and_then(|l| l.nearest(m.x.max(0) as u32, m.y.max(0) as u32, m.plane));
-        let name = near.map_or_else(|| around(m), str::to_owned);
-        by_name.entry(name).or_default().push(i);
+        let key = near.map_or_else(|| around(m), |n| PlaceKey::Label(n.to_owned()));
+        by_key.entry(key).or_default().push(i);
     }
-    by_name.into_iter().map(|(name, markers)| Place { name, markers }).collect()
+    by_key.into_iter().map(|(key, markers)| Place { name: key.name(), markers }).collect()
 }
 
 /// The places of one Highlights read, kept while it is shown: grouped again only for
@@ -119,7 +137,11 @@ mod tests {
         let ms = [marker(0, 3203, 3205), marker(0, 2934, 3282), marker(1, 3210, 3200), marker(0, 3255, 3263)];
         let places = group_markers(&ms, None);
         let named: Vec<(&str, &[usize])> = places.iter().map(|p| (p.name.as_str(), p.markers.as_slice())).collect();
-        assert_eq!(named, [("Around 2912, 3296", &[1][..]), ("Around 3232, 3232", &[0, 2, 3][..])], "sorted by name, markers in order");
+        assert_eq!(named, [("Around 2912, 3296", &[1][..]), ("Around 3232, 3232", &[0, 2, 3][..])], "by position, markers in order");
+        // By number, not as text: x 10 016 comes after 2 912; then y.
+        let far = [marker(0, 10_000, 100), marker(0, 2934, 9000), marker(0, 2934, 3282)];
+        let names: Vec<String> = group_markers(&far, None).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Around 2912, 3296", "Around 2912, 8992", "Around 10016, 96"]);
         // A label index that knows nothing near names nothing either.
         assert_eq!(group_markers(&ms, Some(&LabelIndex)), places);
         assert!(group_markers(&[], None).is_empty());

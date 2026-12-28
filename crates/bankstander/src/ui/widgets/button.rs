@@ -291,6 +291,11 @@ pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
     resp
 }
 
+/// How wide an [`undo_button`]'s slot is, so a row can keep room for it.
+pub fn undo_width(ui: &Ui) -> f32 {
+    painted_h(theme::CONTROL_M, galley(ui, PENCIL_TEXT, font(ui, label_style()), 0.0).size().y).max(min_touch())
+}
+
 /// How big a [`close_button`] is painted.
 const CLOSE_VISUAL: f32 = 20.0;
 

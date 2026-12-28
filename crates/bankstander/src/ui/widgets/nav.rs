@@ -105,9 +105,9 @@ pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options
 }
 
 /// [`segmented_named`] whose segments say their keyboard shortcut when hovered on the
-/// desktop (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs. `fit`: the
-/// width their padding shrinks to fit in, if less than the room there is (what is beside
-/// them needs the rest); they wrap only past the room.
+/// desktop (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs. `fit`: a
+/// width their padding shrinks towards, down to the least (what is beside them needs the
+/// rest). They wrap only past the room.
 pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str], fit: Option<f32>) -> bool {
     let before = *value;
     segments(ui, value, options, name, keys, fit).is_some_and(|v| v != before)
@@ -122,7 +122,8 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
     let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
     let n = options.len().max(1) as f32;
     let room = ui.available_width();
-    let pad = ((fit.unwrap_or(room).min(room) - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
+    let usual = ((room - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
+    let pad = fit.map_or(usual, |f| ((f.min(room) - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, usual));
     let h = min_touch().max(theme::SPACE_XXL);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
     let rows = segment_rows(&widths, room);
@@ -393,7 +394,8 @@ pub fn bottom_nav_height() -> f32 {
 /// short text in the small sans (the pixel face's "Accounts" outgrows a 360 pt phone's
 /// cell) and read out by its name. The cells are of one width where every text fits that;
 /// else (six cells on a 360 or 327 pt phone) each is as wide as its text needs, never
-/// under the touch size, and they share what is left. The shown one has gold ink
+/// under the touch size (on a 320 pt phone, under it rather than a text cut), and they
+/// share what is left. The shown one has gold ink
 /// and a 2 pt gold line on top. Returns true if the value changed.
 pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
     note_chrome(ui);
@@ -445,12 +447,13 @@ pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, 
 fn nav_widths(total: f32, texts: &[f32]) -> Vec<f32> {
     let n = texts.len().max(1) as f32;
     let equal = total / n;
-    let need: Vec<f32> = texts.iter().map(|t| (t + 2.0 * NAV_PAD).max(min_touch())).collect();
-    let sum: f32 = need.iter().sum();
-    if need.iter().all(|&w| w <= equal) || sum > total {
+    let text: Vec<f32> = texts.iter().map(|t| t + 2.0 * NAV_PAD).collect();
+    let touch: Vec<f32> = text.iter().map(|w| w.max(min_touch())).collect();
+    if touch.iter().all(|&w| w <= equal) || text.iter().sum::<f32>() > total {
         return vec![equal; texts.len()];
     }
-    let more = (total - sum) / n;
+    let need = if touch.iter().sum::<f32>() <= total { touch } else { text };
+    let more = (total - need.iter().sum::<f32>()) / n;
     need.into_iter().map(|w| w + more).collect()
 }
 
@@ -473,6 +476,12 @@ mod nav_width_tests {
             for (w, t) in w.iter().zip(texts) {
                 assert!(*w >= t + 2.0 * NAV_PAD && *w >= min_touch(), "{total}: {t} fits {w}");
             }
+        }
+        // 320: the texts fit, the touch size for every cell doesn't: the texts win.
+        let w = nav_widths(320.0, &texts);
+        assert!((w.iter().sum::<f32>() - 320.0).abs() < 0.01, "{w:?}");
+        for (w, t) in w.iter().zip(texts) {
+            assert!(*w >= t + 2.0 * NAV_PAD, "320: {t} fits {w}");
         }
         assert_eq!(nav_widths(200.0, &texts), vec![200.0 / 6.0; 6], "too narrow for any fit: equal");
     }

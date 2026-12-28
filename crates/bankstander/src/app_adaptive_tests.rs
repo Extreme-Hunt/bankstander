@@ -2496,3 +2496,30 @@ fn ring_within(h: &AppHarness, hit: Rect) -> bool {
     }
     found
 }
+
+/// The screen tabs keep their places through the first edit: the room they leave is for
+/// the session bar at its widest (Undo and the change count showing or not), on a phone in
+/// landscape and on a short window, with the phone's touch sizes and without.
+#[test]
+fn an_edit_never_moves_the_tabs() {
+    for phone in [false, true] {
+        let _touch = phone.then(crate::ui::widgets::phone_touch_for_test);
+        for size in [LANDSCAPE, (760.0, 412.0)] {
+            let mut h = phone_harness(&format!("adaptive-tabs-still-{}-{phone}", size.0), size);
+            to_swaps(&mut h);
+            h.run_steps(3);
+            let names = ["Accounts", "Swaps", "Bank", "Ground items", "Highlights", "Settings"];
+            let tabs = |h: &AppHarness| names.map(|l| button_rect(h, l).x_range());
+            let before = tabs(&h);
+            let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+            crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+                p.hidden_ground_items_mut().push("Second".into());
+            });
+            for _ in 0..3 {
+                h.run_steps(1);
+                assert_eq!(tabs(&h), before, "{size:?} phone {phone}: the tabs moved with the edit");
+            }
+            assert!(h.query_by_role_and_label(Role::Button, "Undo").is_some(), "{size:?}: the edit shows");
+        }
+    }
+}

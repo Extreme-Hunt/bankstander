@@ -91,6 +91,12 @@ const ARROW: &str = " ⏷";
 
 /// The session bar's unsaved pill: the [`unsaved_pill`] look, painted [`theme::CONTROL_S`]
 /// tall in a touch-sized slot, read out as [`change_count`].
+/// How wide the change count's slot is for `n` changes (as [`changes_pill`] lays it out).
+fn pill_width(ui: &egui::Ui, n: usize) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    (ui.painter().layout_no_wrap(change_count(n), font, theme::WARNING).size().x + 2.0 * theme::SPACE_M).max(widgets::min_touch())
+}
+
 pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
     let enabled = ui.is_enabled();
     let (ink, fill, edge) = if enabled {
@@ -275,6 +281,10 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room, b.open).size().x.max(widgets::min_touch());
             let least = whole.unwrap_or_else(|| chip_w(0.0));
             crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w(f32::INFINITY), least);
+            // And at their widest (Undo and a two-digit count showing or not), which the
+            // tabs make room for, so an edit doesn't move them.
+            let most = save.rect.width() + gap + pill_width(ui, 99) + gap + widgets::undo_width(ui);
+            crate::ui::layout::note_session_bar_most(ui.ctx(), most);
             own_row = whole.is_some_and(|need| ui.available_width() - gap < need);
             if !own_row {
                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| chip_and_menu(ui, b, &mut tap));

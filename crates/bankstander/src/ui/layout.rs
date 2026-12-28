@@ -113,16 +113,40 @@ pub fn note_session_bar(ctx: &egui::Context, fixed: f32, chip: f32, least: f32) 
 /// there, and the next frame lays the bar out again). Nothing measured depends on the
 /// choice, so it never flickers.
 pub fn one_row_top_bar(ctx: &egui::Context, left: f32, gap: f32, slot: bool) -> bool {
-    top_bar_rest(ctx, gap, slot).is_some_and(|need| need <= left)
+    let Some((fixed, chip, least)) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(session_bar_id())) else { return false };
+    rest_beside_tabs(fixed, chip, least, gap, slot) <= left
 }
 
-/// What the top bar's row needs beside the tabs to be one row (see [`one_row_top_bar`]):
-/// the action's slot if `slot`, the account chip (whole, or keeping [`CHIP_MIN_W`]) and the
-/// session bar's buttons, with the gaps. `None` before the session bar was measured.
-pub fn top_bar_rest(ctx: &egui::Context, gap: f32, slot: bool) -> Option<f32> {
-    let (fixed, chip, least) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(session_bar_id()))?;
+/// What the row needs beside the tabs: the action's slot if `slot`, the account chip
+/// (whole, or keeping [`CHIP_MIN_W`]) and the session bar's buttons `buttons` wide.
+fn rest_beside_tabs(buttons: f32, chip: f32, least: f32, gap: f32, slot: bool) -> f32 {
     let slot = if slot { TOP_SLOT_W + gap } else { 0.0 };
-    Some(slot + chip.min(CHIP_MIN_W.max(least)) + gap + fixed)
+    slot + chip.min(CHIP_MIN_W.max(least)) + gap + buttons
+}
+
+/// Where the session bar keeps its buttons' width at their widest ([`note_session_bar_most`]).
+fn session_bar_most_id() -> egui::Id {
+    egui::Id::unique("layout-session-bar-most")
+}
+
+/// The session bar measured its buttons at their widest, `most`: Save, Undo and a
+/// "• 99 changes" count with their gaps, whether they show or not.
+pub fn note_session_bar_most(ctx: &egui::Context, most: f32) {
+    let id = session_bar_most_id();
+    if ctx.data(|d| d.get_temp::<f32>(id)) != Some(most) {
+        ctx.data_mut(|d| d.insert_temp(id, most));
+        ctx.request_repaint();
+    }
+}
+
+/// The width the screen tabs shrink their padding towards, in a row `row` wide, so the
+/// rest fits beside them with the session bar at its widest (and a gap to spare: the chip
+/// wraps under the buttons when the row is a hair short). It doesn't change with an
+/// edit, so an edit never moves the tabs. `None` before it was measured.
+pub fn tabs_fit(ctx: &egui::Context, row: f32, gap: f32, slot: bool) -> Option<f32> {
+    let (_, chip, least) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(session_bar_id()))?;
+    let most = ctx.data(|d| d.get_temp::<f32>(session_bar_most_id()))?;
+    Some(row - rest_beside_tabs(most, chip, least, gap, slot) - 2.0 * gap)
 }
 
 /// What a screen gets to lay itself out by.
@@ -359,7 +383,7 @@ mod tests {
         let gap = 8.0;
         // Unmeasured: two rows.
         assert!(!one_row_top_bar(&ctx, 2000.0, gap, false));
-        assert_eq!(top_bar_rest(&ctx, gap, true), None);
+        assert_eq!(tabs_fit(&ctx, 1000.0, gap, true), None);
         // A short account name needs only its own width.
         note_session_bar(&ctx, 200.0, 50.0, 50.0);
         assert!(one_row_top_bar(&ctx, 50.0 + gap + 200.0, gap, false));
@@ -370,7 +394,9 @@ mod tests {
         assert!(!one_row_top_bar(&ctx, bar - 1.0, gap, false));
         assert!(one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap, gap, true));
         assert!(!one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap - 1.0, gap, true));
-        assert_eq!(top_bar_rest(&ctx, gap, true), Some(bar + TOP_SLOT_W + gap), "what the tabs leave room for");
+        assert_eq!(tabs_fit(&ctx, 1000.0, gap, true), None, "not before the widest buttons are known");
+        note_session_bar_most(&ctx, 260.0);
+        assert_eq!(tabs_fit(&ctx, 1000.0, gap, true), Some(1000.0 - (TOP_SLOT_W + gap + CHIP_MIN_W + gap + 260.0) - 2.0 * gap), "the widest buttons, not those shown");
         // A chip whose narrowest is wider (a copy's line 2) keeps that.
         note_session_bar(&ctx, 200.0, 300.0, 170.0);
         assert!(one_row_top_bar(&ctx, 170.0 + gap + 200.0, gap, false));

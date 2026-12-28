@@ -5,7 +5,7 @@
 use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
 use crate::session::HighlightsRead;
-use crate::ui::highlights::{BUILD_MENUS, GROUND_LINE, KEPT_HEAD, NO_MARKERS, NO_TAGS, NO_TAGS_HOW};
+use crate::ui::highlights::{BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
 
@@ -154,6 +154,8 @@ fn ground_items_line_under_npc_list() {
     assert_eq!(line[0].1, theme::MUTED);
     let last = painted(&h, "Goblin (level-2)")[0].0;
     assert!(line[0].0.top() > last.bottom(), "under the list: {line:?} {last:?}");
+    let options = painted(&h, "Attack")[0].0;
+    assert!(line[0].0.top() - options.bottom() < 40.0, "right under the last row, not at the screen's foot: {line:?} {options:?}");
     let nav = h.get_by_role_and_label(Role::Button, "Highlights").rect();
     assert!(line[0].0.bottom() <= nav.top(), "above the navigation");
     to_markers(&mut h);
@@ -167,7 +169,9 @@ fn no_labels_groups_by_position_and_says_build() {
     let here = painted(&h, "Around 3232, 3232");
     let there = painted(&h, "Around 2912, 3296");
     assert_eq!((here.len(), there.len()), (1, 1), "a place per region");
-    assert!(there[0].0.top() < here[0].0.top(), "sorted by name");
+    assert!(there[0].0.top() < here[0].0.top(), "by position, west first");
+    assert!(h.query_by_role_and_label(Role::Heading, "Around 3232, 3232, 2\u{a0}tiles").is_some(), "a place is a heading");
+    assert!((here[0].0.left() - painted(&h, "3203, 3205")[0].0.left()).abs() < 0.5, "its name lined up with its markers'");
     assert!(shows(&h, "2\u{a0}tiles") && shows(&h, "1\u{a0}tile"), "each with its count");
     // Its markers under it, each with its floor.
     let (a, b) = (painted(&h, "3203, 3205")[0].0, painted(&h, "3210, 3200")[0].0);
@@ -259,6 +263,66 @@ fn kept_files_listed_muted() {
     assert!(!shows(&h, "groups_hl.json"), "the tags' file under NPC highlights only");
 }
 
+/// The NPC tags' file there but unreadable says so, never "No NPC highlights yet."; a
+/// too-large one too.
+#[test]
+fn unreadable_tags_file_never_reads_as_none() {
+    for (data, why) in [(b"{not json".to_vec(), "can't be read: "), (vec![b' '; (1 << 20) + 1], "over 1 MiB, not read")] {
+        let fs = vec![("groups_hl.json".to_string(), data)];
+        let mut h = on_highlights("hl-tags-unreadable", PHONE, read_of(&fs));
+        let line = painted(&h, TAGS_UNREADABLE);
+        assert_eq!(line.len(), 1, "said");
+        assert_eq!(line[0].1, theme::DANGER);
+        assert!(h.query_by_label_contains(&format!("groups_hl.json: {why}")).is_some(), "with why ({why})");
+        assert!(!shows(&h, NO_TAGS) && !shows(&h, NO_TAGS_HOW), "never taken for none");
+        to_markers(&mut h);
+        assert!(!shows(&h, TAGS_UNREADABLE) && shows(&h, NO_MARKERS), "only on its own tab");
+    }
+}
+
+/// A region's markers file unreadable: the readable markers shown, and the line saying
+/// some can't be read; with none readable, never "No tiles marked yet.".
+#[test]
+fn unreadable_marker_files_shown_with_readable_markers() {
+    let mut fs = files(&[], &[("50_50_thl.json", &["0,3,5"])]);
+    fs.push(("51_50_thl.json".into(), b"{not json".to_vec()));
+    let mut h = on_highlights("hl-markers-unreadable", PHONE, read_of(&fs));
+    assert!(!shows(&h, MARKERS_UNREADABLE), "not on NPC highlights");
+    to_markers(&mut h);
+    let line = painted(&h, MARKERS_UNREADABLE);
+    assert_eq!(line.len(), 1);
+    assert_eq!(line[0].1, theme::DANGER);
+    assert!(h.query_by_label_contains("51_50_thl.json: can't be read: ").is_some(), "with why");
+    assert!(shows(&h, "3203, 3205"), "the readable marker shown too");
+    // Two unreadable, none readable.
+    let fs = vec![("51_50_thl.json".to_string(), b"{".to_vec()), ("52_50_thl.json".to_string(), vec![b' '; (1 << 20) + 1])];
+    set_read(&mut h, read_of(&fs));
+    assert!(shows(&h, MARKERS_UNREADABLE));
+    assert!(h.query_by_label_contains("2\u{a0}files, each listed below with why.").is_some());
+    assert!(!shows(&h, NO_MARKERS), "never taken for none");
+}
+
+/// A row keeps its id by the marker it shows: the keyboard focus stays on the same marker
+/// when the list scrolls (not on whatever is in that place on screen).
+#[test]
+fn row_focus_follows_its_marker_when_scrolled() {
+    let lines: Vec<String> = (0..40).map(|i| format!("0,{i},1")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let mut h = on_highlights("hl-row-focus", DESKTOP, read_of(&files(&[], &[("50_50_thl.json", &lines)])));
+    to_markers(&mut h);
+    let focused = |h: &AppHarness| h.query_all_by(|n| n.is_focused()).next().map(|n| text_of(&n));
+    h.get_by_label("3205, 3201").focus();
+    h.run_steps(2);
+    assert_eq!(focused(&h).as_deref(), Some("3205, 3201"));
+    let at = h.get_by_label("3205, 3201").rect().center();
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -120.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown });
+    h.run_steps(4);
+    let moved = h.get_by_label("3205, 3201").rect().center();
+    assert!(moved.y < at.y - 20.0, "scrolled: {at:?} -> {moved:?}");
+    assert_eq!(focused(&h).as_deref(), Some("3205, 3201"), "the focus stayed on its marker");
+}
+
 #[test]
 fn no_account_placeholder() {
     let mut h = harness("hl-no-account", PHONE);
@@ -276,7 +340,7 @@ fn no_account_placeholder() {
 #[test]
 fn nav_fits_327_360_412pt() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    for w in [327.0, 360.0, 412.0] {
+    for w in [320.0, 327.0, 360.0, 412.0] {
         let mut h = on_highlights(&format!("hl-nav-fit-{w}"), vec2(w, 800.0), sample());
         let nav = crate::ui::widgets::panel_id_for_test(&h.ctx, "nav").and_then(|p| egui::PanelState::load(&h.ctx, p)).expect("the navigation").outer_rect;
         for (shown, name) in [("Accounts", "Accounts"), ("Swaps", "Swaps"), ("Bank", "Bank"), ("Ground", "Ground items"), ("Highlights", "Highlights"), ("⚙", "Settings")] {
@@ -332,6 +396,14 @@ fn tapping_a_marker_selects_it_and_back_lets_go() {
     h.run_steps(2);
     assert!(!toggled(&h, "3210, 3200"), "Escape lets it go first");
     assert_eq!(app(&h).screen, Screen::Highlights, "and stays");
+    // Another tab lets it go: Back mustn't be spent on a selection out of sight.
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    let tags = tab_label(&h, "NPC highlights");
+    press_label(&mut h, &tags);
+    h.run_steps(2);
+    assert_eq!(app(&h).highlights.selected_for_test(), None, "let go on another tab");
+    to_markers(&mut h);
     // A new read (the folder changed) drops the selection: its markers may differ.
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);

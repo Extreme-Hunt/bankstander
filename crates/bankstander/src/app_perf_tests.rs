@@ -450,6 +450,8 @@ fn five_thousand_markers_within_frame_budget() {
     let mut big = markers_shown("perf-hl-big", read);
     assert!(big.query_by_label_contains("Tile markers \u{b7} 5000").is_some());
     let groupings = app(&big).highlights.places_for_test().groupings();
+    // The times are a sanity bound only (a debug build, any machine); what the test holds
+    // the screen to are the structural checks below: one grouping, the rows in view.
     let (small_ms, big_ms) = (median_frame_ms(&mut small, 15), median_frame_ms(&mut big, 15));
     let budget = small_ms * HL_FRAME_FACTOR + HL_FRAME_SLACK_MS;
     assert!(big_ms <= budget, "a frame with 5,000 markers took {big_ms:.1} ms; with 5, {small_ms:.1} ms (budget {budget:.1} ms)");

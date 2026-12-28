@@ -918,10 +918,9 @@ impl App {
                 let size = self.room.size;
                 let reserve = size.action_on_top();
                 // The tabs' padding gives way first, so the rest still fits beside them (on a
-                // phone in landscape), with a gap to spare: the session bar wraps its chip
-                // under its buttons when it is a hair short.
+                // phone in landscape) when it can, edits or not.
                 let gap = ui.spacing().item_spacing.x;
-                let fit = layout::top_bar_rest(ui.ctx(), gap, reserve).map(|rest| ui.available_width() - rest - 2.0 * gap);
+                let fit = layout::tabs_fit(ui.ctx(), ui.available_width(), gap, reserve);
                 let keys = ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+,"];
                 if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, Screen::tab_name, &keys, fit) {
                     self.screen = screen;
