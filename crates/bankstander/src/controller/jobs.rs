@@ -301,13 +301,8 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
     accounts.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
     accounts.dedup();
     let rows = osrs_sync::status_for(fs, l, &accounts);
-    // An account has a copy when its copy folder has a file of a kind that finds one (as
-    // `osrs_sync::accounts_with_copies`): all checked in one batch.
-    let kinds: Vec<Kind> = Kind::ALL.iter().copied().filter(Kind::finds_account).collect();
-    let sets: Vec<(Shape, PathBuf)> = accounts.iter().flat_map(|a| kinds.iter().map(|k| (k.shape(), l.current_copies(a)))).collect();
-    let checked = osrs_sync::stat_sets(fs, &sets);
-    let has = |i: usize| checked[i * kinds.len()..(i + 1) * kinds.len()].iter().any(|c| c.as_ref().is_ok_and(|f| !f.is_empty()));
-    let copies = accounts.iter().enumerate().filter(|(i, _)| has(*i)).map(|(_, a)| a.clone()).collect();
+    let has = osrs_sync::has_copies(fs, l, &accounts);
+    let copies = accounts.iter().zip(has).filter(|(_, h)| *h).map(|(a, _)| a.clone()).collect();
     let last: Vec<(AccountId, Option<chrono::DateTime<chrono::Utc>>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::last_backup_at(fs, l, a))).collect();
     let backups = last.iter().filter(|(_, at)| at.is_some()).map(|(a, _)| a.clone()).collect();
     let last_backup = last.iter().filter_map(|(a, at)| Some((a.clone(), (*at)?))).collect();

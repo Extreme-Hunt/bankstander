@@ -208,17 +208,10 @@ pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(Kind, FileSet)], s
 /// then).
 pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(Kind, FileSet)> {
     let Some(base) = a.base(l) else { return Vec::new() };
-    let files = |k: Kind| -> Option<FileSet> {
-        match k.shape() {
-            Shape::One(name) => {
-                let name = RelName::new(name)?;
-                let data = fs.read(&name.path_in(&base)).ok()?;
-                Some(FileSet::from([(name, data)]))
-            }
-            shape @ Shape::Folder { .. } => osrs_sync::read_set(fs, &shape, &base).ok(),
-        }
-    };
-    Kind::ALL.iter().filter_map(|&k| Some((k, files(k)?)).filter(|(_, f)| !f.is_empty())).collect()
+    Kind::ALL
+        .iter()
+        .filter_map(|&k| Some((k, osrs_sync::read_kind(fs, &k.shape(), &base).ok()?)).filter(|(_, f)| !f.is_empty()))
+        .collect()
 }
 
 /// `a`'s backup sets as the Backups list shows them (newest first, same-state sets as one:
@@ -294,14 +287,19 @@ impl RestoreDialog {
 
     /// The kinds of the ticked files, in the set's order, each once.
     fn ticked(&self) -> Vec<Kind> {
-        let mut kinds: Vec<Kind> = Vec::new();
-        for (f, _) in self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1) {
-            if !kinds.contains(&f.kind) {
-                kinds.push(f.kind);
-            }
-        }
-        kinds
+        kinds_once(self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f.kind))
     }
+}
+
+/// `kinds` in their order, each once.
+pub(super) fn kinds_once(kinds: impl Iterator<Item = Kind>) -> Vec<Kind> {
+    let mut once: Vec<Kind> = Vec::new();
+    for k in kinds {
+        if !once.contains(&k) {
+            once.push(k);
+        }
+    }
+    once
 }
 
 /// The open Backups list: one account's backup sets, newest first.

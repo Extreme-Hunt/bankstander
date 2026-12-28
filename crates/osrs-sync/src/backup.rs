@@ -26,7 +26,7 @@
 //! one says nothing.
 
 use crate::fs::{Entry, EntryKind, Fs, ORIGIN_PREFIX, SET_COMPLETE, TMP_SUFFIX};
-use crate::kind::{FileSet, Kind, RelName, Shape};
+use crate::kind::{one_name, FileSet, Kind, RelName, Shape};
 use crate::layout::{AccountId, FileKind, Layout};
 use crate::report::log_safe;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -319,10 +319,10 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
 /// The files of `shape` in folder `base` and their bytes: a missing one (or folder) is
 /// none. A file one read each, as ever: a [`Shape::One`] is read straight away (missing
 /// when the read says so), a folder listed first ([`crate::kind::read_set`]).
-fn read_kind(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
+pub fn read_kind(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet> {
     match shape {
         Shape::One(name) => {
-            let Some(rel) = RelName::new(name) else { return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a file name: {name:?}"))) };
+            let rel = one_name(name)?;
             match fs.read(&rel.path_in(base)) {
                 Ok(d) => Ok(FileSet::from([(rel, d)])),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(FileSet::new()),

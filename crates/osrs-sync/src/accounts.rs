@@ -89,17 +89,18 @@ fn sort_accounts(v: &mut Vec<AccountId>) {
 pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let names = fs.list_dir(&l.current_dir()).unwrap_or_default();
     let keyed: Vec<AccountId> = names.iter().filter_map(|n| AccountId::from_key(n)).collect();
-    // Every copy checked in one batch.
-    let (owners, sets): (Vec<&AccountId>, Vec<_>) =
-        keyed.iter().flat_map(|a| account_kinds().map(move |k| (a, (k.shape(), l.current_copies(a))))).unzip();
-    let mut found: Vec<AccountId> = owners
-        .into_iter()
-        .zip(stat_sets(fs, &sets))
-        .filter(|(_, c)| matches!(c, Ok(files) if !files.is_empty()))
-        .map(|(a, _)| a.clone())
-        .collect();
+    let has = has_copies(fs, l, &keyed);
+    let mut found: Vec<AccountId> = keyed.into_iter().zip(has).filter(|(_, h)| *h).map(|(a, _)| a).collect();
     sort_accounts(&mut found);
     found
+}
+
+/// For each of `ids`, in order, whether its copy folder has a file of a kind that finds an
+/// account ([`Kind::finds_account`]): all checked in one batch. A check that fails is no
+/// file.
+pub fn has_copies(fs: &dyn Fs, l: &Layout, ids: &[AccountId]) -> Vec<bool> {
+    let sets: Vec<_> = ids.iter().flat_map(|a| account_kinds().map(move |k| (k.shape(), l.current_copies(a)))).collect();
+    stat_sets(fs, &sets).chunks(account_kinds().count()).map(|c| c.iter().any(|c| c.as_ref().is_ok_and(|f| !f.is_empty()))).collect()
 }
 
 /// Every account with at least one backup in `osrs_backups/<key>/` (a folder named as a

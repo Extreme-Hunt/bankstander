@@ -96,8 +96,7 @@ impl Controller {
 
     /// Starts restoring `set` into `a`'s game files as its confirm does.
     pub(crate) fn restore_for_test(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
-        let mut only: Vec<Kind> = set.files.iter().map(|f| f.kind).collect();
-        only.dedup();
+        let only = kinds_once(set.files.iter().map(|f| f.kind));
         let time = set_time(&set);
         self.start_restore(ws, a, set, only, time);
     }
