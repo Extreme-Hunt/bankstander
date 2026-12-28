@@ -6,7 +6,7 @@ use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
 use crate::map_tiles::{Fetch, MapTiles, TileKey};
 use crate::session::HighlightsRead;
-use crate::ui::map::{tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
+use crate::ui::map::{regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
 use crate::ui::highlights::{MAP_HINT, BUILD_MENUS, GROUND_LINE, KEPT_HEAD, MARKERS_UNREADABLE, NO_MARKERS, NO_TAGS, NO_TAGS_HOW, TAGS_UNREADABLE};
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
@@ -697,6 +697,13 @@ fn loading_while_pending() {
     assert!(shows(&h, LOADING_STRIP), "Loading map… while the pictures are fetched");
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP), "loading is neither offline nor no picture");
     assert!(!marker_rects(&h).is_empty(), "the markers are drawn meanwhile");
+    // No frame after frame while it waits: the workers ask for a repaint when it is done.
+    for _ in 0..3 {
+        h.run_steps(1);
+        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(delay > std::time::Duration::ZERO, "no continuous repaint while loading");
+    }
+    assert!(shows(&h, LOADING_STRIP));
     GATE.open();
     step_until_painted(&mut h, LOADING_STRIP, false);
     h.run_steps(2);
@@ -709,6 +716,22 @@ fn loading_while_pending() {
 fn floor_switch_counts() {
     // Around 3232, 3232: two on the ground, one on floor 1; another place has one on floor 2.
     let read = read_of(&files(&[], &[("50_50_thl.json", &["0,3,5", "0,4,5", "1,10,0"]), ("45_51_thl.json", &["2,54,18"])]));
+    // At 360 pt and at 327 (360 dp at 110 %), with the phone's touch size: the four
+    // floors fit, their names and counts inside their cells.
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    for w in [327.0, 360.0] {
+        let mut h = on_map(&format!("hl-map-floors-fit-{w}"), vec2(w, 800.0), read.clone(), picture);
+        press_label(&mut h, "3203, 3205");
+        h.run_steps(2);
+        let out = super::layout_tests::overflows(&h, "map page");
+        assert!(out.is_empty(), "{w}: {}", out.join("\n"));
+        for (label, shown) in [("Floor 2, none here", "Floor 2"), ("Floor 3, none here", "none here")] {
+            let cell = h.get_by_role_and_label(Role::RadioButton, label).rect();
+            assert!(cell.right() <= w + 0.5, "{w}: {label} on screen: {cell:?}");
+            assert!(painted(&h, shown).iter().any(|p| cell.contains_rect(p.0)), "{w}: {shown:?} inside {label}'s cell");
+        }
+    }
+    drop(_phone);
     let mut h = on_map("hl-map-floors", PHONE, read, picture);
     press_label(&mut h, "3203, 3205");
     h.run_steps(2);
@@ -722,6 +745,51 @@ fn floor_switch_counts() {
     let v = view(&h);
     assert_eq!((v.plane, v.centre), (1, centre), "the floor changes, the centre stays");
     assert!(h.get_by_role_and_label(Role::RadioButton, "Floor 1, 1 here").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+}
+
+/// Only the floor shown is fetched, and only the regions in view.
+#[test]
+fn only_shown_floor_and_visible_regions_fetched() {
+    static ASKED: std::sync::Mutex<Vec<TileKey>> = std::sync::Mutex::new(Vec::new());
+    fn counted(k: TileKey) -> Result<Vec<u8>, IconError> {
+        ASKED.lock().unwrap().push(k);
+        picture(k)
+    }
+    let mut h = on_map("hl-map-asked", PHONE, sample(), counted);
+    assert!(ASKED.lock().unwrap().is_empty(), "nothing before a map shows");
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h)).into_iter().collect();
+    let asked: std::collections::BTreeSet<(u8, u8, u8)> = ASKED.lock().unwrap().iter().map(|k| (k.floor, k.rx, k.ry)).collect();
+    let expected: std::collections::BTreeSet<(u8, u8, u8)> = in_view.iter().map(|&(x, y)| (0, x, y)).collect();
+    assert_eq!(asked, expected, "the ground floor's regions in view, each once");
+    assert!(in_view.len() <= 20);
+    press_label(&mut h, "Floor 1, 1 here");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    let floors: std::collections::BTreeSet<u8> = ASKED.lock().unwrap().iter().map(|k| k.floor).collect();
+    assert_eq!(floors, [0, 1].into(), "floor 1 once shown; never floors 2 or 3");
+}
+
+/// The folder read again while the map page shows: the page closes (its marker may be
+/// gone), back to the list.
+#[test]
+fn new_read_closes_map_page() {
+    let mut h = on_map("hl-map-reread", PHONE, sample(), crate::map_tiles::no_network);
+    press_label(&mut h, "3210, 3200");
+    h.run_steps(2);
+    assert!(map_shown(&h));
+    // Its marker removed in the game.
+    set_read(&mut h, read_of(&files(&[], &[("45_51_thl.json", &["0,54,18"])])));
+    h.run_steps(2);
+    assert!(!map_shown(&h), "the page closed");
+    assert_eq!(app(&h).highlights.selected_for_test(), None);
+    assert!(h.query_by_label("2934, 3282").is_some(), "the list shows the new read");
+    // Nothing left at all: still the list, its empty state.
+    press_label(&mut h, "2934, 3282");
+    h.run_steps(2);
+    set_read(&mut h, read_of(&[]));
+    h.run_steps(2);
+    assert!(!map_shown(&h) && shows(&h, NO_MARKERS));
 }
 
 // ---- Screenshots -----------------------------------------------------------------

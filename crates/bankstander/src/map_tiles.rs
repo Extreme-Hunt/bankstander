@@ -66,7 +66,6 @@ pub(crate) fn no_network(_: TileKey) -> Result<Vec<u8>, IconError> {
 /// What the map can draw for a tile.
 #[derive(Clone)]
 pub enum TileState {
-    #[cfg_attr(not(test), allow(dead_code))] // the map (Task 4.5) draws it
     Ready(egui::TextureHandle),
     /// Being read, fetched or decoded.
     Loading,
@@ -238,7 +237,6 @@ impl MapTiles {
     /// What there is to draw for `key` this frame. Never blocks: a tile not loaded is
     /// queued (read from the cache, else fetched) and is [`TileState::Loading`]
     /// meanwhile, or still [`TileState::Offline`] while one that failed is tried again.
-    #[cfg_attr(not(test), allow(dead_code))] // the map (Task 4.5) draws from it
     pub fn get(&mut self, ctx: &egui::Context, key: TileKey) -> TileState {
         self.collect(ctx);
         let frame = self.frame;
@@ -273,8 +271,9 @@ impl MapTiles {
         }
     }
 
-    /// Whether tiles are still loading (the map asks for a repaint meanwhile).
-    #[cfg_attr(not(test), allow(dead_code))] // the map (Task 4.5) asks
+    /// Whether tiles are still loading (tests: the map needs no repaints of its own, the
+    /// workers ask for one when a tile is done).
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         !self.pending.is_empty()
     }

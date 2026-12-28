@@ -19,8 +19,15 @@ use crate::ui::{theme, widgets};
 
 /// A region's side, in tiles.
 const REGION: f32 = 64.0;
-/// The regions per side of the world (a region's coordinates are a byte).
-const REGIONS: f32 = 256.0;
+/// The regions the map shows, west to east, and south to north ([`RY`]): a box around the
+/// game's map squares, so that panning over the endless sea around them fetches no 404s.
+/// The surface lies within about x 1100 to 4000 and y 2400 to 4200 (regions 17 to 62 and
+/// 37 to 65); the underground and instanced areas are stacked north of it, up to about
+/// y 12 600 (region 196). The box (from the review of Task 4.5) leaves a region or more to
+/// spare each side and room for the southern islands; a marker outside it is centred as
+/// near as the box allows.
+const RX: std::ops::RangeInclusive<u8> = 15..=70;
+const RY: std::ops::RangeInclusive<u8> = 19..=196;
 /// The closest zoom, in points per tile.
 pub(crate) const MAX_PPT: f32 = 48.0;
 /// The farthest zoom, unless the map is so large that more than [`MAX_REGIONS`] regions
@@ -40,6 +47,8 @@ const ZOOM_STEP: f32 = 1.5;
 const PAN_STEP: f32 = 64.0;
 /// The ± buttons' side.
 const ZOOM_BUTTON: f32 = 44.0;
+/// A map less high than this has no legend.
+const LEGEND_FROM_H: f32 = 220.0;
 
 /// Over the map while a region in view can't be fetched.
 pub(crate) const OFFLINE_STRIP: &str = "Map pictures can't be fetched (offline): your markers on a grid.";
@@ -81,6 +90,7 @@ impl MapView {
     pub fn centre_on(&mut self, marker: &TileMarker) {
         self.centre = pos2(marker.x as f32 + 0.5, marker.y as f32 + 0.5);
         self.plane = marker.plane.min(FLOORS as u8 - 1);
+        keep_in_world(self);
     }
 }
 
@@ -177,9 +187,11 @@ pub fn pan(view: &mut MapView, delta: Vec2) {
     keep_in_world(view);
 }
 
+/// Keeps the map's centre over the regions it shows ([`RX`], [`RY`]).
 fn keep_in_world(view: &mut MapView) {
-    let side = REGION * REGIONS;
-    view.centre = pos2(view.centre.x.clamp(0.0, side), view.centre.y.clamp(0.0, side));
+    let edge = |r: &std::ops::RangeInclusive<u8>| (f32::from(*r.start()) * REGION, (f32::from(*r.end()) + 1.0) * REGION);
+    let ((x0, x1), (y0, y1)) = (edge(&RX), edge(&RY));
+    view.centre = pos2(view.centre.x.clamp(x0, x1), view.centre.y.clamp(y0, y1));
 }
 
 /// The world rect in view: west, south, east, north edges.
@@ -188,16 +200,16 @@ fn world_in_view(view: &MapView, rect: Rect) -> Rect {
 }
 
 /// The regions in view, west to east, south to north.
-fn regions_in_view(view: &MapView, rect: Rect) -> Vec<(u8, u8)> {
+pub(crate) fn regions_in_view(view: &MapView, rect: Rect) -> Vec<(u8, u8)> {
     let w = world_in_view(view, rect);
-    let span = |a: f32, b: f32| {
-        let first = (a / REGION).floor().max(0.0) as i32;
-        let last = ((b / REGION).ceil() as i32 - 1).min(REGIONS as i32 - 1);
+    let span = |a: f32, b: f32, shown: &std::ops::RangeInclusive<u8>| {
+        let first = ((a / REGION).floor() as i32).max(i32::from(*shown.start()));
+        let last = ((b / REGION).ceil() as i32 - 1).min(i32::from(*shown.end()));
         first..=last
     };
     let mut out = Vec::new();
-    for ry in span(w.min.y, w.max.y) {
-        for rx in span(w.min.x, w.max.x) {
+    for ry in span(w.min.y, w.max.y, &RY) {
+        for rx in span(w.min.x, w.max.x, &RX) {
             out.push((rx as u8, ry as u8));
         }
     }
@@ -224,6 +236,7 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMar
     view.ppt = view.ppt.clamp(least_ppt(rect.size()), MAX_PPT);
     let mut out = MapOut::default();
     input(ui, view, rect, &resp, &mut out);
+    widgets::focus_ring(ui, &resp, rect.shrink(2.0));
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, PLAIN);
@@ -252,9 +265,7 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMar
         grid(&painter, view, rect, at, picture);
     }
     draw_marks(&painter, view, rect, marks);
-    if tiles.busy() || waiting.loading {
-        ui.ctx().request_repaint();
-    }
+    // Loading needs no repaints of its own: the workers ask for one when a picture is done.
     if waiting.offline {
         // Asked again once the offline wait is over, without other input: the pictures
         // come back when the network does.
@@ -333,13 +344,15 @@ fn grid(painter: &egui::Painter, view: &MapView, rect: Rect, at: Rect, picture: 
     }
     let step = every * view.ppt;
     let first = |from: f32, edge: f32| from + ((edge - from) / step).ceil().max(0.0) * step;
+    // A region draws its west and north edges, never its east and south ones: those are
+    // the next region's (else the lines between regions are drawn twice).
     let mut x = first(at.left(), shown.left());
-    while x <= shown.right() {
+    while x < at.right() - 0.5 && x <= shown.right() {
         painter.vline(x, shown.y_range(), stroke);
         x += step;
     }
     let mut y = first(at.top(), shown.top());
-    while y <= shown.bottom() {
+    while y < at.bottom() - 0.5 && y <= shown.bottom() {
         painter.hline(shown.x_range(), y, stroke);
         y += step;
     }
@@ -394,7 +407,8 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
             zoom(view, rect, rect.center(), factor);
         }
     }
-    if let Some(t) = out.hovered {
+    // The pointer's tile is for a mouse: a finger hides what it would point at.
+    if let Some(t) = out.hovered.filter(|_| !ui.input(|i| i.any_touches())) {
         let text = format!("{}, {}", t.x, t.y);
         let g = ui.painter().layout_no_wrap(text, TextStyle::Small.resolve(ui.style()), theme::TEXT);
         let pad = vec2(theme::SPACE_S, theme::SPACE_XS);
@@ -406,7 +420,7 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
         .into_iter()
         .filter_map(|(on, s)| on.then_some(s))
         .collect();
-    let top = Rect::from_min_max(inner.min, pos2(in_rect.left().max(inner.left() + 1.0) + ZOOM_BUTTON, in_rect.top() - theme::SPACE_XS));
+    let top = Rect::from_min_max(inner.min, pos2(inner.right(), (in_rect.top() - theme::SPACE_XS).max(inner.top())));
     ui.scope_builder(UiBuilder::new().max_rect(top), |ui| {
         ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
         for s in strips {
@@ -415,7 +429,10 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
                 ui.label(RichText::new(s).text_style(TextStyle::Small).color(theme::TEXT));
             });
         }
-        legend(ui, view, marks);
+        // A short map (a phone in landscape) keeps its room for the map and the strips.
+        if rect.height() >= LEGEND_FROM_H {
+            legend(ui, view, marks);
+        }
     });
 }
 
@@ -537,6 +554,22 @@ mod tests {
         assert!(t.contains(c + vec2(-35.0, 35.0)) && (t.width() - 20.0).abs() < 1e-3);
     }
 
+    /// A region's picture is drawn north up: its top edge is the region's north edge,
+    /// world y ry × 64 + 64, and its bottom edge y ry × 64.
+    #[test]
+    fn region_picture_top_is_its_north_edge() {
+        let r = rect();
+        let view = MapView { centre: pos2(3232.0, 3232.0), plane: 0, ppt: 4.0 };
+        let (rx, ry) = (50.0, 50.0);
+        let at = tile_rect(&view, r, rx * REGION, ry * REGION, REGION);
+        assert!((at.top() - to_screen(&view, r, pos2(rx * 64.0, ry * 64.0 + 64.0)).y).abs() < 0.02);
+        assert!((at.bottom() - to_screen(&view, r, pos2(rx * 64.0, ry * 64.0)).y).abs() < 0.02);
+        assert!((at.left() - to_screen(&view, r, pos2(rx * 64.0, 0.0)).x).abs() < 0.02);
+        assert!((at.height() - 256.0).abs() < 0.02 && (at.width() - 256.0).abs() < 0.02);
+        // The centre (3232, 3232) is region (50, 50)'s middle.
+        assert!(close(at.center(), r.center()));
+    }
+
     #[test]
     fn zoom_keeps_point_under_cursor() {
         let r = rect();
@@ -582,10 +615,15 @@ mod tests {
                 assert!(!fits(size, least * 0.98), "{size:?}: {least} is the farthest that fits");
             }
         }
-        // The world's edge: regions are never asked for outside it.
-        let mut edge = MapView { centre: pos2(1.0, 1.0), plane: 0, ppt: LEAST_PPT };
-        pan(&mut edge, vec2(5000.0, -5000.0));
-        assert_eq!(edge.centre, pos2(0.0, 0.0));
-        assert!(regions_in_view(&edge, r).iter().all(|&(x, y)| x < 3 && y < 3));
+        // The map's edge: the centre stays over the regions shown, and none past them is
+        // asked for (the sea beyond has no pictures).
+        let mut edge = MapView { centre: pos2(1000.0, 1300.0), plane: 0, ppt: LEAST_PPT };
+        pan(&mut edge, vec2(50_000.0, 50_000.0));
+        assert_eq!(edge.centre, pos2(15.0 * 64.0, 197.0 * 64.0), "west and north");
+        let shown = regions_in_view(&edge, r);
+        assert!(!shown.is_empty() && shown.iter().all(|&(x, y)| x >= 15 && y <= 196), "{shown:?}");
+        pan(&mut edge, vec2(-50_000.0, -50_000.0));
+        assert_eq!(edge.centre, pos2(71.0 * 64.0, 19.0 * 64.0), "east and south");
+        assert!(regions_in_view(&edge, r).iter().all(|&(x, y)| x <= 70 && y >= 19));
     }
 }
