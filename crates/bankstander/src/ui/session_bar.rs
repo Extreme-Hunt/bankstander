@@ -249,8 +249,9 @@ fn whole_w(ui: &egui::Ui, label: &ChipLabel) -> Option<f32> {
 /// `[account ⏷ / profile]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
 /// the room left. The count shows only when there are changes, Undo only when there is an
 /// edit to undo. A copy's or a folder's chip that can't read whole beside them (beside
-/// Undo on a phone), or a game account's that can't fit even its narrowest (at 288 pt),
-/// has a full-width row of its own under them, cut only when even that is too narrow.
+/// Undo on a phone), or a game account's that can't fit its narrowest beside them at
+/// their widest (Undo and a two-digit count showing, shown or not), has a full-width row
+/// of its own under them, cut only when even that is too narrow.
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
     let gap = ui.spacing().item_spacing.x;
@@ -261,6 +262,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         let h = chip_slot_h(ui);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
             widgets::disabled_look(ui);
+            let row_w = ui.available_width();
             let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
             let save = match b.blocker {
                 Some(why) => save.on_disabled_hover_text(why),
@@ -285,14 +287,16 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             // tabs make room for, so an edit doesn't move them.
             let most = save.rect.width() + gap + pill_width(ui, 99) + gap + widgets::undo_width(ui);
             crate::ui::layout::note_session_bar_most(ui.ctx(), most);
-            // A row of its own when the chip at its narrowest (a copy's or folder's whole, a
-            // game account's line 2) doesn't fit beside the buttons showing: never laid over
-            // Undo (at 288 pt a game account's chip was).
-            // (A game account's chip may take the spacing before the buttons, as it always
-            // could, but no more.)
+            // A row of its own when the chip doesn't fit beside the buttons: a copy's or a
+            // folder's, read whole, beside those showing (it takes a row once an edit brings
+            // Undo, rather than one always: its whole is long); a game account's, at its
+            // narrowest (its profile), beside them at their widest, as the tabs reserve
+            // them, so an edit never moves it, nor the screen under the bar, and it is
+            // never laid over Undo (at 288 pt it was). It may take the spacing before
+            // them, as it always could.
             own_row = match whole {
                 Some(need) => ui.available_width() - gap < need,
-                None => ui.available_width() + gap < least,
+                None => row_w - most < least,
             };
             if !own_row {
                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| chip_and_menu(ui, b, &mut tap));

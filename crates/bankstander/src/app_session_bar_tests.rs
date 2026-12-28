@@ -2402,8 +2402,9 @@ fn phone_360(tag: &str, pct: u16, fs: Arc<MemFs>, l: Layout) -> AppHarness {
     h
 }
 
-/// The open Test Main's chip beside Undo and one change: the profile whole, the name whole
-/// or cut with "…", and nothing overlapping.
+/// The open Test Main's chip with Undo and one change showing: the profile whole, the name
+/// whole or cut with "…", and beside them or on a row of its own under them, never over
+/// them.
 fn assert_profile_whole(h: &AppHarness) {
     let (name, place) = chip_lines(h, "Test Main · Personal");
     assert_eq!(place, "Personal");
@@ -2411,8 +2412,19 @@ fn assert_profile_whole(h: &AppHarness) {
     assert!(name == "Test Main" || name.ends_with('\u{2026}'), "{name:?}");
     let chip = button_rect(h, "Test Main · Personal");
     let (count, undo) = (button_rect(h, "• 1 change"), button_rect(h, "Undo"));
-    assert!(chip.left() >= -0.5 && chip.right() <= undo.left().min(count.left()) + 0.5, "{chip:?} {undo:?}");
+    let beside = chip.right() <= undo.left().min(count.left()) + 0.5;
+    let under = chip.top() >= undo.bottom() - 0.5;
+    assert!(chip.left() >= -0.5 && (beside || under), "{chip:?} {undo:?}");
     assert!(chip.height() <= crate::ui::theme::TOUCH + 0.5, "{chip:?}");
+}
+
+/// Where the open Test Main's chip is, before and after an edit: the same place (the
+/// top bar decides its row against its buttons at their widest, so an edit never moves
+/// the chip, nor the screen under the bar).
+fn chip_stays_on_an_edit(h: &mut AppHarness) {
+    let before = button_rect(h, "Test Main · Personal");
+    edit(h);
+    assert_eq!(button_rect(h, "Test Main · Personal"), before, "the chip stays put on an edit");
 }
 
 /// 125 % picked on a 360 dp phone is fitted to the largest step it offers, 110 % (327 pt);
@@ -2424,8 +2436,8 @@ fn profile_line_is_never_cut_at_360_125() {
     let mut h = phone_360("chip-360-125", 125, fs, l);
     assert_eq!(h.ctx.zoom_factor(), 1.1);
     open_main_game(&mut h);
-    edit(&mut h);
     show(&mut h, Screen::Bank);
+    chip_stays_on_an_edit(&mut h);
     assert_profile_whole(&h);
     h.set_size(vec2(crate::ui::layout::MIN_SCALED_WIDTH, 700.0));
     h.run_steps(3);

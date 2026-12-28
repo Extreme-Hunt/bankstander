@@ -1652,18 +1652,19 @@ fn move_undo_in_the_marker_bar() {
 
 /// The map never moves under the finger: a Mark (its Undo line in place of the hint), its
 /// Undo, Move… begun and the move (its Undo line in the marker's bar) leave the map where
-/// it was, on a phone and at 288 pt. (An edit made first: a session's first edit brings
-/// the top bar's Undo, beside which a folder's chip takes a row of its own, by the top
-/// bar's fit rule, on every screen.)
+/// it was, on a phone and at 288 pt, from a session with no edit: the first edit (the
+/// top bar's Undo and count) moves nothing either, the account's chip placed for them.
 #[test]
 fn map_stays_put_under_the_finger() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    for (tag, size) in [("hl-still-phone", PHONE), ("hl-still-288", vec2(288.0, 640.0))] {
-        let mut h = on_map(tag, size, sample(), crate::map_tiles::no_network);
-        let cross = h.get_all_by_role(Role::Button).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Remove "))).unwrap().rect().center();
-        super::bank_tests::tap(&mut h, cross, egui::PointerButton::Primary);
-        h.run_steps(2);
-        assert_eq!(changes(&h), 1, "{tag}: an edit first");
+    for (tag, size) in [("hl-still-phone", (PHONE.x, PHONE.y)), ("hl-still-288", (288.0, 640.0))] {
+        let mut h = super::layout_tests::phone_harness(tag, size);
+        set_read(&mut h, sample());
+        h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+        h.run_steps(3);
+        use_tiles(&mut h, tag, crate::map_tiles::no_network);
+        to_markers(&mut h);
+        assert!(h.query_by_role_and_label(Role::Button, "Undo").is_none(), "{tag}: no edit yet (the top bar shows no Undo)");
         press_button(&mut h, MARK_A_TILE);
         h.run_steps(2);
         let dy = OPEN_PPT * 2.0;

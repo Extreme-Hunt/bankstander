@@ -25,7 +25,8 @@ How the app works, in detail. What it is and how to install it is in the
   "Folder · not the live game". Where that can't be read whole beside Undo (a phone),
   the chip has a full-width row of its own under the bar's buttons (still too narrow:
   the account goes first, then the profile); so has an account's own chip on a screen
-  too narrow for even its profile beside Undo. The bar's menu then starts with **Back to
+  too narrow for even its profile beside Undo and a count, from the start, so an edit
+  never moves it. The bar's menu then starts with **Back to
   the live game**,
   which opens the account itself (a folder that is no account's closes), asking first
   about unsaved changes.
