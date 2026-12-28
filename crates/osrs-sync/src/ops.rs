@@ -3908,4 +3908,259 @@ pub(crate) mod tests {
         assert_eq!(rep.op_failures(), 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n");
     }
+
+    /// Report texts, pinned byte for byte before the operations moved to `Kind` (Task 2.4).
+    mod golden {
+        use super::*;
+        use crate::restore::{restore_kinds_to_game, restore_to_game};
+
+        /// Every line of `r` (`+` fine, `-` failed) and its counters, or why it was refused;
+        /// a path's `\\` (a Windows host's) as `/`, so the text is the same on every host.
+        fn told(r: Result<Report, Refused>) -> String {
+            let text = match r {
+                Err(why) => format!("refused: {why}\n"),
+                Ok(rep) => {
+                    let mut s: String = rep.lines.iter().map(|x| format!("{} {}\n", if x.ok { '+' } else { '-' }, x.text)).collect();
+                    s.push_str(&format!("failures {} prune {} record {}\n", rep.failures, rep.prune_failures, rep.record_failures));
+                    s
+                }
+            };
+            text.replace('\\', "/")
+        }
+
+        fn minutes(n: i64) -> DateTime<Utc> {
+            now() + chrono::Duration::minutes(n)
+        }
+
+        fn none() -> Versions {
+            Versions::default()
+        }
+
+        /// A pull: copied, unchanged, skipped, mid-write and damaged files, an edited copy
+        /// backed up first, a file that can't be read.
+        #[test]
+        fn pull_reports_read_as_before() {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "cur");
+            let mut got = String::new();
+            for acct in [a(), b(), c()] {
+                got += &told(pull_account(&fs, &l, &acct, now()));
+            }
+            // Again: nothing changed.
+            got += &told(pull_account(&fs, &l, &a(), minutes(1)));
+            // a: its copy of entryswaps.dat edited, the game's changed; entryswapsalt.dat gone
+            // from the game. b: preferences2.dat cut short (game running, then closed). c:
+            // entryswaps.dat can't be read.
+            fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited copy\n");
+            fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
+            fs.remove(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
+            got += &told(pull_account(&fs, &l, &a(), minutes(2)));
+            fs.put(&game_file(&l, &b(), FileKind::Preferences2), &short_prefs("game", &b()));
+            fs.put(&game_file(&l, &b(), FileKind::EntrySwapsAlt), b"1\nno newline");
+            fs.set_running(true);
+            got += &told(pull_account(&fs, &l, &b(), minutes(3)));
+            fs.set_running(false);
+            got += &told(pull_account(&fs, &l, &b(), minutes(4)));
+            fs.fail_reads_under(&game_file(&l, &c(), FileKind::EntrySwaps));
+            got += &told(pull_account(&fs, &l, &c(), minutes(5)));
+            let want = concat!(
+                "+ u0-5555555555555555555: entryswaps.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: entryswapsalt.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: preferences2.dat -> current/u0-5555555555555555555/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ u0-1234567890123456789: entryswaps.dat -> current/u0-1234567890123456789/\n",
+                "+ u0-1234567890123456789: entryswapsalt.dat -> current/u0-1234567890123456789/\n",
+                "+ u0-1234567890123456789: preferences2.dat -> current/u0-1234567890123456789/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ u10-12222222222222222222: entryswaps.dat -> current/u10-12222222222222222222/\n",
+                "+ u10-12222222222222222222: entryswapsalt.dat -> current/u10-12222222222222222222/\n",
+                "+ u10-12222222222222222222: preferences2.dat -> current/u10-12222222222222222222/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Unchanged: entryswaps.dat in current/u0-5555555555555555555/\n",
+                "+ Unchanged: entryswapsalt.dat in current/u0-5555555555555555555/\n",
+                "+ Unchanged: preferences2.dat in current/u0-5555555555555555555/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-02-00Z/entryswaps.dat\n",
+                "+ u0-5555555555555555555: entryswaps.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: no entryswapsalt.dat (skipped)\n",
+                "+ Unchanged: preferences2.dat in current/u0-5555555555555555555/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Unchanged: entryswaps.dat in current/u0-1234567890123456789/\n",
+                "- u0-1234567890123456789: entryswapsalt.dat not copied: the game file looked mid-write (it is cut short: it does not end in a newline). Try again after closing the game.\n",
+                "- u0-1234567890123456789: preferences2.dat not copied: the game file looked mid-write (it is cut short: file truncated at offset 6345). Try again after closing the game.\n",
+                "failures 2 prune 0 record 0\n",
+                "+ Unchanged: entryswaps.dat in current/u0-1234567890123456789/\n",
+                "+ u0-1234567890123456789: entryswapsalt.dat -> current/u0-1234567890123456789/\n",
+                "- u0-1234567890123456789: preferences2.dat not copied: the game file is damaged (it is cut short: file truncated at offset 6345). Your copy is kept as it was.\n",
+                "failures 1 prune 0 record 0\n",
+                "- Could not read /data/user/10/com.jagex.oldscape.android/files/Old School Runescape/users/12222222222222222222/entryswaps.dat: MemFs: stat blocked\n",
+                "+ Unchanged: entryswapsalt.dat in current/u10-12222222222222222222/\n",
+                "+ Unchanged: preferences2.dat in current/u10-12222222222222222222/\n",
+                "failures 1 prune 0 record 0\n",
+            );
+            assert_eq!(got, want, "\n{got}");
+        }
+
+        /// Pushes: each to itself and from one account, new files, skipped ones, a missing
+        /// copy, a version refused, a damaged copy, the PC.
+        #[test]
+        fn push_reports_read_as_before() {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "cur");
+            let mut got = String::new();
+            for acct in [a(), b(), c()] {
+                got += &told(pull_account(&fs, &l, &acct, now()));
+            }
+            // a's game lacks entryswapsalt.dat, its copy has it: created. b's game lacks
+            // entryswapsalt.dat and so does its copy: skipped. c's copy lacks entryswaps.dat,
+            // its game has it: a failed line.
+            fs.remove(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
+            fs.remove(&game_file(&l, &b(), FileKind::EntrySwapsAlt));
+            fs.remove(&cur_file(&l, &b(), FileKind::EntrySwapsAlt));
+            fs.remove(&cur_file(&l, &c(), FileKind::EntrySwaps));
+            fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nmine\n");
+            got += &told(push(&fs, &l, &PushSource::Each, &[a(), b(), c()], &FileKind::ALL, minutes(1), &none()));
+            // From a to b and c, one kind and all; c's game entryswaps.dat in version 2.
+            fs.put(&game_file(&l, &c(), FileKind::EntrySwaps), b"2\ntheirs\n");
+            got += &told(push(&fs, &l, &PushSource::From(a()), &[b(), c()], &FileKind::ALL, minutes(2), &none()));
+            got += &told(push(&fs, &l, &PushSource::From(a()), &[b()], &[FileKind::EntrySwaps], minutes(3), &none()));
+            // A damaged copy stops its target.
+            fs.put(&cur_file(&l, &b(), FileKind::EntrySwaps), b"x\n");
+            got += &told(push(&fs, &l, &PushSource::Each, &[b()], &FileKind::ALL, minutes(4), &none()));
+            // The PC, from a phone account; a target that isn't there.
+            got += &told(push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], &FileKind::ALL, minutes(5), &none()));
+            got += &told(push(&fs, &l, &PushSource::Each, &[AccountId::new(Place::U0, "99")], &FileKind::ALL, minutes(6), &none()));
+            let want = concat!(
+                "+ u0-5555555555555555555: entryswaps.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: entryswapsalt.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: preferences2.dat -> current/u0-5555555555555555555/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ u0-1234567890123456789: entryswaps.dat -> current/u0-1234567890123456789/\n",
+                "+ u0-1234567890123456789: entryswapsalt.dat -> current/u0-1234567890123456789/\n",
+                "+ u0-1234567890123456789: preferences2.dat -> current/u0-1234567890123456789/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ u10-12222222222222222222: entryswaps.dat -> current/u10-12222222222222222222/\n",
+                "+ u10-12222222222222222222: entryswapsalt.dat -> current/u10-12222222222222222222/\n",
+                "+ u10-12222222222222222222: preferences2.dat -> current/u10-12222222222222222222/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/preferences2.dat\n",
+                "+ u0-5555555555555555555's settings -> u0-5555555555555555555: entryswaps.dat\n",
+                "+ u0-5555555555555555555's settings -> u0-5555555555555555555: entryswapsalt.dat (new file)\n",
+                "+ Unchanged: preferences2.dat in u0-5555555555555555555 client\n",
+                "+ Unchanged: entryswaps.dat in u0-1234567890123456789 client\n",
+                "+ u0-1234567890123456789: no entryswapsalt.dat (skipped)\n",
+                "+ Unchanged: preferences2.dat in u0-1234567890123456789 client\n",
+                "- u10-12222222222222222222: entryswaps.dat not copied: there is no copy /storage/emulated/0/Documents/bankstander/current/u10-12222222222222222222/entryswaps.dat to copy from, so the game's own is kept\n",
+                "+ Unchanged: entryswapsalt.dat in u10-12222222222222222222 client\n",
+                "+ Unchanged: preferences2.dat in u10-12222222222222222222 client\n",
+                "failures 1 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-1234567890123456789/2026-12-03_10-02-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-1234567890123456789/2026-12-03_10-02-00Z/preferences2.dat\n",
+                "+ u0-5555555555555555555's settings -> u0-1234567890123456789: entryswaps.dat\n",
+                "+ u0-5555555555555555555's settings -> u0-1234567890123456789: entryswapsalt.dat (new file)\n",
+                "+ Unchanged: preferences2.dat in u0-1234567890123456789 client\n",
+                "- u10-12222222222222222222: entryswaps.dat not copied: the game's is version 2, not accepted for editing yet\n",
+                "+ Backup: osrs_backups/u10-12222222222222222222/2026-12-03_10-02-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u10-12222222222222222222/2026-12-03_10-02-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u10-12222222222222222222/2026-12-03_10-02-00Z/preferences2.dat\n",
+                "+ u0-5555555555555555555's settings -> u10-12222222222222222222: entryswapsalt.dat\n",
+                "+ Unchanged: preferences2.dat in u10-12222222222222222222 client\n",
+                "failures 1 prune 0 record 0\n",
+                "+ Unchanged: entryswaps.dat in u0-1234567890123456789 client\n",
+                "failures 0 prune 0 record 0\n",
+                "- u0-1234567890123456789: nothing copied: the copy /storage/emulated/0/Documents/bankstander/current/u0-1234567890123456789/entryswaps.dat looks damaged (its first line is not a version number)\n",
+                "failures 1 prune 0 record 0\n",
+                "+ Backup: osrs_backups/pc-5555555555555555555/2026-12-03_10-05-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/pc-5555555555555555555/2026-12-03_10-05-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/pc-5555555555555555555/2026-12-03_10-05-00Z/preferences2.dat\n",
+                "+ u0-5555555555555555555's settings -> pc-5555555555555555555: entryswaps.dat\n",
+                "+ u0-5555555555555555555's settings -> pc-5555555555555555555: entryswapsalt.dat\n",
+                "+ Unchanged: preferences2.dat in pc-5555555555555555555 client\n",
+                "failures 0 prune 0 record 0\n",
+                "refused: Account u0-99 is not in the game on this device; log in with it once first\n",
+            );
+            assert_eq!(got, want, "\n{got}");
+        }
+
+        /// Restores: a whole set, one kind of it, an old set of one file, a damaged backup,
+        /// a version refused; and a save to the game.
+        #[test]
+        fn restore_reports_read_as_before() {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "cur");
+            let mut got = String::new();
+            got += &told(pull_account(&fs, &l, &a(), now()));
+            got += &told(back_up_now(&fs, &l, &a(), minutes(1)));
+            for k in FileKind::ALL {
+                fs.put(&game_file(&l, &a(), k), &bytes("later", &a(), k));
+            }
+            let sets = crate::backup::list_backups(&fs, &l, &a());
+            let set = sets[0].clone();
+            got += &told(restore_to_game(&fs, &l, &a(), &set, minutes(2), &none()));
+            fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nagain\n");
+            got += &told(restore_kinds_to_game(&fs, &l, &a(), &set, &[FileKind::EntrySwaps], minutes(3), &none()));
+            got += &told(restore_kinds_to_game(&fs, &l, &a(), &set, &[], minutes(4), &none()));
+            // An old set holding entryswapsalt.dat alone.
+            let old = l.backup_dir_for(&a()).join("2026-11-01_10-00-00Z");
+            fs.put(&norm(&old.join("entryswapsalt.dat")), b"1\nold alt\n");
+            fs.put(&norm(&old.join(crate::fs::SET_COMPLETE)), b"");
+            let old_set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.dir == old).unwrap();
+            got += &told(restore_to_game(&fs, &l, &a(), &old_set, minutes(5), &none()));
+            // A damaged backup, then a game file in version 2.
+            fs.put(&norm(&old.join("entryswapsalt.dat")), b"");
+            got += &told(restore_to_game(&fs, &l, &a(), &old_set, minutes(6), &none()));
+            fs.put(&norm(&old.join("entryswapsalt.dat")), b"1\nold alt\n");
+            fs.put(&game_file(&l, &a(), FileKind::EntrySwapsAlt), b"2\nnewer\n");
+            got += &told(restore_to_game(&fs, &l, &a(), &old_set, minutes(7), &none()));
+            // A save to the game: one file changed, one the same.
+            let saves = [(FileKind::EntrySwaps, b"1\nsaved\n".to_vec()), (FileKind::Preferences2, fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap())];
+            got += &told(save_profile(&fs, &l, &SaveTarget::Game(a()), &saves, minutes(8), &none()));
+            let want = concat!(
+                "+ u0-5555555555555555555: entryswaps.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: entryswapsalt.dat -> current/u0-5555555555555555555/\n",
+                "+ u0-5555555555555555555: preferences2.dat -> current/u0-5555555555555555555/\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/preferences2.dat\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-02-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-02-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-02-00Z/preferences2.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat -> u0-5555555555555555555: entryswaps.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat -> current/u0-5555555555555555555/entryswaps.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswapsalt.dat -> u0-5555555555555555555: entryswapsalt.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswapsalt.dat -> current/u0-5555555555555555555/entryswapsalt.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/preferences2.dat -> u0-5555555555555555555: preferences2.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/preferences2.dat -> current/u0-5555555555555555555/preferences2.dat\n",
+                "failures 0 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-03-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-03-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-03-00Z/preferences2.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat -> u0-5555555555555555555: entryswaps.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-12-03_10-01-00Z/entryswaps.dat -> current/u0-5555555555555555555/entryswaps.dat\n",
+                "failures 0 prune 0 record 0\n",
+                "refused: No file of the backup set was chosen; nothing restored\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-05-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-05-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-05-00Z/preferences2.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-11-01_10-00-00Z/entryswapsalt.dat -> u0-5555555555555555555: entryswapsalt.dat\n",
+                "+ osrs_backups/u0-5555555555555555555/2026-11-01_10-00-00Z/entryswapsalt.dat -> current/u0-5555555555555555555/entryswapsalt.dat\n",
+                "failures 0 prune 0 record 0\n",
+                "- /storage/emulated/0/Documents/bankstander/osrs_backups/u0-5555555555555555555/2026-11-01_10-00-00Z/entryswapsalt.dat looks damaged (it is empty); nothing restored\n",
+                "failures 1 prune 0 record 0\n",
+                "- The game's /data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/5555555555555555555/entryswapsalt.dat is version 2, not accepted for editing yet; nothing restored\n",
+                "failures 1 prune 0 record 0\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-08-00Z/entryswaps.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-08-00Z/entryswapsalt.dat\n",
+                "+ Backup: osrs_backups/u0-5555555555555555555/2026-12-03_10-08-00Z/preferences2.dat\n",
+                "+ edited entryswaps.dat -> u0-5555555555555555555: entryswaps.dat\n",
+                "+ edited entryswaps.dat -> current/u0-5555555555555555555/entryswaps.dat\n",
+                "+ Unchanged: preferences2.dat\n",
+                "failures 0 prune 0 record 0\n",
+            );
+            assert_eq!(got, want, "\n{got}");
+        }
+    }
 }
