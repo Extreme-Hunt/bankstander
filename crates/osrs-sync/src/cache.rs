@@ -162,6 +162,34 @@ impl Memo {
         true
     }
 
+    /// Whether `p` is surely missing: checked so, or not in its folder's listing.
+    fn known_missing(&self, p: &Path) -> bool {
+        matches!(self.info.get(p), Some(None)) || self.listed_missing(p)
+    }
+
+    /// The set tree of `dir` with the subfolders `sub` (see `Fs::list_set_tree`), when
+    /// every folder it takes is listed here: `dir`, each folder in it, and each of those
+    /// folders' subfolders named in `sub`.
+    fn set_tree(&self, dir: &Path, sub: &[&str]) -> Option<Vec<(Entry, Vec<Entry>)>> {
+        let top = self.entries.get(dir)?;
+        let mut tree = Vec::with_capacity(top.len());
+        for e in top {
+            let mut kids = Vec::new();
+            if e.kind == EntryKind::Dir {
+                let folder = dir.join(&e.name);
+                kids = self.entries.get(&folder)?.clone();
+                let named: Vec<String> = kids.iter().filter(|k| k.kind == EntryKind::Dir && sub.contains(&k.name.as_str())).map(|k| k.name.clone()).collect();
+                for s in named {
+                    for k in self.entries.get(&folder.join(&s))? {
+                        kids.push(Entry { name: format!("{s}/{}", k.name), ..k.clone() });
+                    }
+                }
+            }
+            tree.push((e.clone(), kids));
+        }
+        Some(tree)
+    }
+
     /// Forgets everything strictly below `p`.
     fn forget_below(&mut self, p: &Path) {
         let below = |k: &PathBuf| k != p && k.starts_with(p);
@@ -411,15 +439,19 @@ impl<F: Fs> Fs for CachedFs<F> {
             .collect()
     }
 
-    /// Only the folders this job hasn't listed yet are asked, in one batch, and
-    /// remembered as `list_entries` remembers them.
+    /// Only the folders this job hasn't listed yet (nor knows are missing) are asked, in
+    /// one batch, and remembered as `list_entries` remembers them.
     fn list_entries_many(&self, dirs: &[PathBuf]) -> Vec<io::Result<Vec<Entry>>> {
-        let mut known: Vec<Option<Vec<Entry>>> = Vec::with_capacity(dirs.len());
+        let mut known: Vec<Option<io::Result<Vec<Entry>>>> = Vec::with_capacity(dirs.len());
         let mut ask = Vec::new();
         {
             let m = self.memo();
             for d in dirs {
-                let k = m.entries.get(d).cloned();
+                let k = match m.entries.get(d) {
+                    Some(e) => Some(Ok(e.clone())),
+                    None if m.known_missing(d) => Some(Err(Self::not_found(d))),
+                    None => None,
+                };
                 if k.is_none() {
                     ask.push(d.clone());
                 }
@@ -431,11 +463,17 @@ impl<F: Fs> Fs for CachedFs<F> {
         dirs.iter()
             .zip(known)
             .map(|(d, k)| match k {
-                Some(e) => Ok(e),
+                Some(r) => r,
                 None => {
                     let r = asked.next().unwrap_or_else(|| Err(io::Error::other("no answer")));
-                    if let Ok(e) = &r {
-                        m.entries.insert(d.clone(), e.clone());
+                    match &r {
+                        Ok(e) => {
+                            m.entries.insert(d.clone(), e.clone());
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            m.info.insert(d.clone(), None);
+                        }
+                        Err(_) => {}
                     }
                     r
                 }
@@ -512,13 +550,31 @@ impl<F: Fs> Fs for CachedFs<F> {
         Ok(l)
     }
 
+    /// A folder this job listed, or knows is missing (checked so, a listing that said so,
+    /// or not in its folder's listing), from memory; a missing one is `NotFound`, as the
+    /// listing said (surely missing, never a listing that failed).
     fn list_entries(&self, p: &Path) -> io::Result<Vec<Entry>> {
-        if let Some(e) = self.memo().entries.get(p) {
-            return Ok(e.clone());
+        {
+            let m = self.memo();
+            if let Some(e) = m.entries.get(p) {
+                return Ok(e.clone());
+            }
+            if m.known_missing(p) {
+                return Err(Self::not_found(p));
+            }
         }
-        let e = self.inner.list_entries(p)?;
-        self.memo().entries.insert(p.to_path_buf(), e.clone());
-        Ok(e)
+        match self.inner.list_entries(p) {
+            Ok(e) => {
+                self.memo().entries.insert(p.to_path_buf(), e.clone());
+                Ok(e)
+            }
+            Err(e) => {
+                if e.kind() == io::ErrorKind::NotFound {
+                    self.memo().info.insert(p.to_path_buf(), None);
+                }
+                Err(e)
+            }
+        }
     }
 
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
@@ -568,13 +624,33 @@ impl<F: Fs> Fs for CachedFs<F> {
         Ok(deep)
     }
 
-    /// Without names, the deep listing (remembered); with names, asked in one call each
-    /// time (on the phone one root command, not one per subfolder), and not remembered.
+    /// Without names, the deep listing (remembered); with names, answered from memory
+    /// when this job has listed every folder it takes (as the deep listing is), else asked
+    /// in one call (on the phone one root command, not one per subfolder) and remembered
+    /// folder by folder: `dir`, each folder in it, and each named subfolder in those.
     fn list_set_tree(&self, dir: &Path, sub: &[&str]) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
         if sub.is_empty() {
             return self.list_entries_deep(dir);
         }
-        self.inner.list_set_tree(dir, sub)
+        {
+            let m = self.memo();
+            if let Some(known) = m.set_tree(dir, sub) {
+                return Ok(known);
+            }
+        }
+        let tree = self.inner.list_set_tree(dir, sub)?;
+        let mut m = self.memo();
+        m.entries.insert(dir.to_path_buf(), tree.iter().map(|(e, _)| e.clone()).collect());
+        for (e, kids) in tree.iter().filter(|(e, _)| e.kind == EntryKind::Dir) {
+            let folder = dir.join(&e.name);
+            m.entries.insert(folder.clone(), kids.iter().filter(|k| !k.name.contains('/')).cloned().collect());
+            for s in kids.iter().filter(|k| k.kind == EntryKind::Dir && sub.contains(&k.name.as_str())) {
+                let prefix = format!("{}/", s.name);
+                let inner: Vec<Entry> = kids.iter().filter_map(|k| k.name.strip_prefix(&prefix).map(|n| Entry { name: n.to_string(), ..k.clone() })).collect();
+                m.entries.insert(folder.join(&s.name), inner);
+            }
+        }
+        Ok(tree)
     }
 
     /// What was known of `from` is now `to`'s; a rename that fails forgets both.
@@ -725,19 +801,44 @@ mod tests {
 
     /// A set tree with named subfolders is asked of the filesystem underneath in one call
     /// (on the phone one root command), never built from listings one by one; without
-    /// names it is the deep listing, remembered as ever.
+    /// names it is the deep listing, remembered as ever. Once asked, the set tree is
+    /// remembered folder by folder too: asked again (a backup's listing, then the prune's)
+    /// it is answered from memory, the same, and so is its deep listing; what the job
+    /// writes in it is kept in line.
     #[test]
     fn a_set_tree_is_one_call_below() {
         let (c, fs) = setup();
         c.inner.put("/d/sub/Tst/c.json", b"1234");
-        let tree = fs.list_set_tree(Path::new("/d"), &["Tst"]).unwrap();
-        let kids: Vec<String> = tree.into_iter().find(|(e, _)| e.name == "sub").map(|(_, k)| k.into_iter().map(|k| k.name).collect()).unwrap_or_default();
-        assert!(kids.contains(&"Tst/c.json".to_string()), "{kids:?}");
-        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_set_tree", 1)]));
-        c.reset();
         fs.list_set_tree(Path::new("/d"), &[]).unwrap();
         fs.list_set_tree(Path::new("/d"), &[]).unwrap();
         assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_entries_deep", 1)]));
+        c.reset();
+        let tree = fs.list_set_tree(Path::new("/d"), &["Tst"]).unwrap();
+        let kids: Vec<String> = tree.iter().find(|(e, _)| e.name == "sub").map(|(_, k)| k.iter().map(|k| k.name.clone()).collect()).unwrap_or_default();
+        assert!(kids.contains(&"Tst/c.json".to_string()), "{kids:?}");
+        assert_eq!(c.calls(), std::collections::BTreeMap::from([("list_set_tree", 1)]));
+        c.reset();
+        let sorted = |mut t: Vec<(Entry, Vec<Entry>)>| {
+            t.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+            t.iter_mut().for_each(|(_, k)| k.sort_by(|a, b| a.name.cmp(&b.name)));
+            t
+        };
+        assert_eq!(sorted(fs.list_set_tree(Path::new("/d"), &["Tst"]).unwrap()), sorted(tree));
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        fs.write(Path::new("/d/sub/Tst/d.json"), b"5").unwrap();
+        c.reset();
+        let again = fs.list_set_tree(Path::new("/d"), &["Tst"]).unwrap();
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+        assert_eq!(sorted(again), sorted(c.inner.list_set_tree(Path::new("/d"), &["Tst"]).unwrap()), "the job's write in it seen");
+        // A folder listed as missing is remembered so.
+        c.reset();
+        for _ in 0..2 {
+            assert_eq!(fs.list_entries(Path::new("/x/none")).unwrap_err().kind(), io::ErrorKind::NotFound);
+            assert_eq!(fs.list_entries_many(&[PathBuf::from("/x/none")]).pop().unwrap().unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+        assert_eq!(c.total(), 1, "{:?}", c.calls());
+        fs.create_dir_all(Path::new("/x/none")).unwrap();
+        assert_eq!(fs.list_entries(Path::new("/x/none")).unwrap(), Vec::<Entry>::new(), "made since: there, empty");
     }
 
     /// What the job writes, makes or removes is what it reads after, without asking.
