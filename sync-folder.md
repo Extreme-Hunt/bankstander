@@ -1,6 +1,6 @@
 # The sync folder
 
-The folder Bankstander keeps beside the game's own files: backups of `entryswaps.dat` / `entryswapsalt.dat` (menu entry swaps) and `preferences2.dat` (bank tags, client preferences) for each Jagex account on the Android user profiles and the PC client.
+The folder Bankstander keeps beside the game's own files: backups of `entryswaps.dat` / `entryswapsalt.dat` (menu entry swaps), `preferences2.dat` (bank tags, client preferences) and the `Highlights/` folder (NPC highlights and tile markers) for each Jagex account on the Android user profiles and the PC client.
 
 **Use the Bankstander app** (see `README.md`): it edits the game's own files for every Jagex account it finds, backs each file up before every save, and can copy one account's settings to others.
 
@@ -16,10 +16,12 @@ bankstander/
 ├── settings.txt      every setting: removed accounts, Keep backups, each device's own (see docs/manual.md)
 ├── current/          snapshots the app keeps in step with the game's files (not shown in the app)
 │   └── <place>-<id>/     entryswaps.dat  entryswapsalt.dat  preferences2.dat
-│       └── synced.txt    record: file hashes after the last Save, Restore or Copy settings
+│       ├── Highlights/   the game's Highlights files (groups_hl.json, <rx>_<ry>_thl.json, …)
+│       ├── synced.txt    record: file hashes after the last Save, Restore or Copy settings
+│       └── synced-highlights.txt   the same record for the Highlights files
 └── osrs_backups/     timestamped old versions, safe to prune; Backups… restores them
     └── <place>-<id>/
-        └── <YYYY-MM-DD_HH-MM-SSZ>[_N]/   one backup set: entryswaps.dat  entryswapsalt.dat  preferences2.dat (those it backed up)
+        └── <YYYY-MM-DD_HH-MM-SSZ>[_N]/   one backup set: entryswaps.dat  entryswapsalt.dat  preferences2.dat (those it backed up), Highlights/ (all of it, or empty for none)
 ```
 
 ## Paths
@@ -43,3 +45,4 @@ bankstander/
 - A snapshot is never deleted by a save: if a file is missing from an account's game folder, its old copy in `current/` stays
 - Bank tags are local-only (stored in `preferences2.dat`); the app does not sync them between devices, only copies them between accounts on the same device when you ask
 - This folder holds account names and bank tags, and any app with storage access can read and change it; a changed copy is still format- and version-checked before the app writes it into the game
+- Highlights travel as one folder: Copy, push and pull mirror it (files the source lacks are removed from the target, after a backup; a source with none is skipped), a backup set holds it whole (an empty `Highlights/` records "none"; a set without the folder, made by an earlier version, didn't back highlights up and restoring it leaves them alone), and Restore puts it back exactly. Only `.json`, `.hl`, `.thl`, `.lhl` and `.ohl` files there are carried; anything else in the folder is left alone. The game rewrites these files on close: the app compares their content, not their bytes. Use the same Bankstander version on both devices.
