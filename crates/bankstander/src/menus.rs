@@ -178,8 +178,8 @@ pub fn rebuild(
         CachesJson::NotModified => return Err(failed("the server said nothing changed to a request for the whole list".into())),
     };
     let mut index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
-    if index.labels().is_none() {
-        if let Some(old) = saved.filter(|s| s.cache_id == index.cache_id).and_then(MenuIndex::labels) {
+    if place_names(&index).is_none() {
+        if let Some(old) = saved.filter(|s| s.cache_id == index.cache_id).and_then(place_names) {
             index = index.with_labels(Some(old.to_vec()));
         }
     }
@@ -192,6 +192,11 @@ pub fn rebuild(
 fn describe(ix: &MenuIndex) -> String {
     let build = ix.build.map(|b| format!(" (build {b})")).unwrap_or_default();
     format!("cache {}{build}: {}, {}", ix.cache_id, count_label(ix.item_count(), "item"), count_label(ix.npc_count(), "NPC"))
+}
+
+/// The place names of `ix`, if it has any: an empty list is none (it names nothing).
+pub fn place_names(ix: &MenuIndex) -> Option<&[osrs_menus::MapLabel]> {
+    ix.labels().filter(|l| !l.is_empty())
 }
 
 /// The Results line for menus built without place names (none could be read, and the
@@ -234,7 +239,7 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
             if ix.skipped > 0 {
                 rep.ok(format!("{} definitions could not be read and were left out.", ix.skipped));
             }
-            if ix.labels().is_none() {
+            if place_names(ix).is_none() {
                 rep.ok(NO_PLACE_NAMES.to_string());
             }
         }
@@ -439,6 +444,13 @@ mod tests {
         let job = MenusJob { forced: true, result: r };
         let (_, rep) = report(&job, true).unwrap();
         assert_eq!((rep.lines.last().map(|l| l.text.as_str()), rep.failures), (Some(NO_PLACE_NAMES), 0));
+        // A build with an empty list has none: the saved names are kept, else it's said.
+        let empty = index(2778).with_labels(Some(Vec::new()));
+        let r = rebuild(&dir, now, Some(&saved), |_: &Validators| changed(2778), |_| Ok(empty.clone()));
+        assert_eq!(r, Ok(Refreshed::Built(saved.clone())), "an empty list doesn't replace the names");
+        let r = rebuild(&dir, now, None, |_: &Validators| changed(2778), |_| Ok(empty.clone()));
+        let (_, rep) = report(&MenusJob { forced: true, result: r }, true).unwrap();
+        assert_eq!(rep.lines.last().map(|l| l.text.as_str()), Some(NO_PLACE_NAMES));
         // Nothing saved had names: said too.
         let r = rebuild(&dir, now, Some(&index(2778)), |_: &Validators| changed(2778), |_| Ok(index(2778)));
         assert_eq!(r, Ok(Refreshed::Built(index(2778))));

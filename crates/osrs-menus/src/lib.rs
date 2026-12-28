@@ -465,7 +465,8 @@ fn fetch_labels(config: &RefTable, src: &impl CacheSource) -> Result<Vec<MapLabe
 /// The labels of config group 35 (`areas`, its bytes `area_bytes`) and index 19 group 1
 /// (`composite`, its bytes `composite_bytes`): every icon whose element has a name. Each
 /// composite file must read to its exact end; an element that fails to decode is left
-/// out (its icons name nothing).
+/// out (its icons name nothing). No label at all is a failure: the data wasn't what it
+/// seemed (every element dropped, say), and an index without labels says so.
 pub fn decode_labels(areas: &GroupInfo, area_bytes: &[u8], composite: &GroupInfo, composite_bytes: &[u8]) -> Result<Vec<MapLabel>, MenuError> {
     let mut named: BTreeMap<u32, (String, u8)> = BTreeMap::new();
     for (&id, b) in areas.files.iter().zip(split_group(area_bytes, areas.files.len())?) {
@@ -482,6 +483,9 @@ pub fn decode_labels(areas: &GroupInfo, area_bytes: &[u8], composite: &GroupInfo
                 labels.push(MapLabel { name: name.clone(), x: icon.x, y: icon.y, plane: icon.plane, size: *size });
             }
         }
+    }
+    if labels.is_empty() {
+        return Err(format_err("the world map has no place names"));
     }
     Ok(labels)
 }
@@ -925,6 +929,15 @@ mod tests {
         let mut src = labelled_cache();
         src.tables.remove(&WORLDMAP);
         no_labels(src, "no world map index");
+        // Every element dropped (an opcode this version doesn't know in each): no labels.
+        let mut src = labelled_cache();
+        let odd: Vec<Vec<u8>> = [0, 1, 2, 3, 40_000].iter().map(|_| Def::new().op(3).s("Testville").op(99).done()).collect();
+        src.groups.insert((CONFIG, AREAS), group(&odd.iter().map(Vec::as_slice).collect::<Vec<_>>(), 1));
+        no_labels(src, "every element dropped");
+        // Icons, but none of a named element.
+        let mut src = labelled_cache();
+        src.groups.insert((WORLDMAP, WORLDMAP_COMPOSITE), group(&[&compositemap(0, 0, &[(None, 0, 1, 1)]), &compositemap(0, 0, &[(Some(2), 0, 1, 1)])], 1));
+        no_labels(src, "no named icon");
     }
 
     #[test]

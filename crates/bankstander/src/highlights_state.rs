@@ -102,7 +102,7 @@ impl PlaceKey {
     }
 
     /// Its name. `shared`: another place has the same label name, so the label's
-    /// position tells them apart ("Upper level (near 3200, 9600)"); `stacked`: one with
+    /// position tells them apart ("Test cellar (near 3200, 9600)"); `stacked`: one with
     /// the same name and position too (another floor), so its floor is added.
     fn name(&self, shared: bool, stacked: bool) -> String {
         match self {
@@ -310,18 +310,18 @@ mod tests {
 
     #[test]
     fn same_name_far_apart_two_places_told_apart() {
-        let ix = LabelIndex::new(&[label("Upper level", 0, 3200, 9600, 0), label("Upper level", 0, 2600, 9500, 0), label("Testville", 0, 3200, 3200, 0)]);
+        let ix = LabelIndex::new(&[label("Test cellar", 0, 3200, 9600, 0), label("Test cellar", 0, 2600, 9500, 0), label("Testville", 0, 3200, 3200, 0)]);
         let ms = [marker(0, 3205, 9605), marker(0, 2601, 9501), marker(0, 3199, 9599), marker(0, 3201, 3201)];
         let named: Vec<(String, Vec<usize>)> = group_markers(&ms, Some(&ix)).into_iter().map(|p| (p.name, p.markers)).collect();
-        let want = [("Testville", vec![3]), ("Upper level (near 2600, 9500)", vec![1]), ("Upper level (near 3200, 9600)", vec![0, 2])];
+        let want = [("Test cellar (near 2600, 9500)", vec![1]), ("Test cellar (near 3200, 9600)", vec![0, 2]), ("Testville", vec![3])];
         assert_eq!(named, want.map(|(n, m)| (n.to_string(), m)), "two places, each with its label's position; a unique name plain");
         // The same name at the same place on two floors: the floor tells them apart.
-        let ix = LabelIndex::new(&[label("Upper level", 0, 3200, 9600, 0), label("Upper level", 1, 3200, 9600, 0)]);
+        let ix = LabelIndex::new(&[label("Test cellar", 0, 3200, 9600, 0), label("Test cellar", 1, 3200, 9600, 0)]);
         let names: Vec<String> = group_markers(&[marker(0, 3200, 9600), marker(1, 3200, 9600)], Some(&ix)).into_iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Upper level (near 3200, 9600, Ground)", "Upper level (near 3200, 9600, Floor 1)"]);
+        assert_eq!(names, ["Test cellar (near 3200, 9600, Ground)", "Test cellar (near 3200, 9600, Floor 1)"]);
         // Only one of them with markers near: plain.
         let names: Vec<String> = group_markers(&ms[..1], Some(&ix)).into_iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Upper level"]);
+        assert_eq!(names, ["Test cellar"]);
     }
 
     #[test]

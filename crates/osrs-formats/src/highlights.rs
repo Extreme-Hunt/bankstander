@@ -50,9 +50,10 @@ pub enum KeptWhy {
     Unparsable(String),
     /// Over 1 MiB: not parsed.
     TooLarge,
-    /// This many lines of a read file that are not shown: under a key other than "6", of
-    /// another tag kind, or not of the known shape.
-    OtherLines(usize),
+    /// Parts of a read file that are not shown: `lines` in its lists (under a key other
+    /// than "6", of another tag kind, or not of the known shape) and `entries` that aren't
+    /// lists at all (a key whose value is text, a number, an object or null).
+    OtherLines { lines: usize, entries: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,10 +100,10 @@ impl Highlights {
             Ok(keys) => keys,
             Err(why) => return Some(KeptWhy::Unparsable(why)),
         };
-        let mut other = 0;
+        let (mut other, mut entries) = (0, 0);
         for (key, value) in &keys {
             let Value::Array(lines) = value else {
-                other += 1;
+                entries += 1;
                 continue;
             };
             if key != SLOT {
@@ -117,7 +118,7 @@ impl Highlights {
                 other += usize::from(!shown);
             }
         }
-        (other > 0).then_some(KeptWhy::OtherLines(other))
+        (other + entries > 0).then_some(KeptWhy::OtherLines { lines: other, entries })
     }
 }
 
@@ -262,9 +263,9 @@ mod tests {
         .to_string();
         let h = read(&[("groups_hl.json", &data)]);
         assert_eq!(h.tags.len(), 1);
-        assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines(8))]);
+        assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines { lines: 7, entries: 1 })]);
         for odd in [r#"{"6":"text"}"#, r#"{"6":{"a":[]}}"#, r#"{"6":null}"#] {
-            assert_eq!(read(&[("groups_hl.json", odd)]).kept, [kept("groups_hl.json", KeptWhy::OtherLines(1))], "{odd}");
+            assert_eq!(read(&[("groups_hl.json", odd)]).kept, [kept("groups_hl.json", KeptWhy::OtherLines { lines: 0, entries: 1 })], "{odd}");
         }
         for empty in ["{}", r#"{"6":[]}"#, r#"{"0":[]}"#] {
             assert_eq!(read(&[("groups_hl.json", empty)]), Highlights::default(), "{empty}");
@@ -295,7 +296,7 @@ mod tests {
         let data = r#"{"6":["0,63,63","4,0,0","0,64,0","0,0,64","0,1","0,1,2,3","0,+1,2","0, 1,2","0,-1,2","","a,b,c",5],"1":["0,0,0"]}"#;
         let h = read(&[("50_50_thl.json", data)]);
         assert_eq!(h.markers.len(), 1);
-        assert_eq!(h.kept, [kept("50_50_thl.json", KeptWhy::OtherLines(12))]);
+        assert_eq!(h.kept, [kept("50_50_thl.json", KeptWhy::OtherLines { lines: 12, entries: 0 })]);
     }
 
     #[test]
@@ -339,7 +340,7 @@ mod tests {
         assert_eq!(h.tags[0].options, vec![""; 10]);
         assert_eq!(h.tags[0].line, "2|Banker");
         assert_eq!(h.tags[1].options, ["", "Attack", "", "", "", "", "", "", "", ""]);
-        assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines(1))]);
+        assert_eq!(h.kept, [kept("groups_hl.json", KeptWhy::OtherLines { lines: 1, entries: 0 })]);
     }
 
     #[test]

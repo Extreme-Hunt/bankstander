@@ -66,12 +66,12 @@ struct Queue<K> {
 impl<K: Copy + Eq + Hash> Queue<K> {
     /// The job to run next: of those wanted in the newest frame, the first asked.
     /// Jobs no frame has wanted in [`STALE_FRAMES`] are taken out into `dropped`.
-    fn take(&mut self, dropped: &mut Vec<K>) -> Option<(K, Waiting)> {
+    fn take(&mut self, dropped: &mut Vec<(K, egui::Context)>) -> Option<(K, Waiting)> {
         let now = self.now;
         self.waiting.retain(|&key, w| {
             let fresh = now.saturating_sub(w.wanted) <= STALE_FRAMES;
             if !fresh {
-                dropped.push(key);
+                dropped.push((key, w.ctx.clone()));
             }
             fresh
         });
@@ -145,10 +145,12 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                         };
                     }
                 };
-                for key in dropped {
+                for (key, ctx) in dropped {
                     if done_tx.send((key, Done::Dropped)).is_err() {
                         return;
                     }
+                    // The frame learns it isn't loading any more (and may ask again).
+                    ctx.request_repaint();
                 }
                 let Some((key, w)) = next else { continue };
                 // A panic (a bad PNG in the decoder, say) fails this job only: the

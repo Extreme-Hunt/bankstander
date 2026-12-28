@@ -296,7 +296,7 @@ impl MenusState {
             return None;
         };
         if !self.labels.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, ix)) {
-            self.labels = Some((ix.clone(), ix.labels().map(|l| Arc::new(LabelIndex::new(l)))));
+            self.labels = Some((ix.clone(), menus::place_names(ix).map(|l| Arc::new(LabelIndex::new(l)))));
         }
         self.labels.as_ref().and_then(|(_, l)| l.as_ref())
     }

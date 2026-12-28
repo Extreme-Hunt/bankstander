@@ -303,6 +303,20 @@ fn labels_going_mid_visit_keep_names_and_line() {
     assert!(shows(&h, "Around 3232, 3232") && shows(&h, NO_LABELS));
 }
 
+/// A tab switch is an entry: the frame that shows Tile markers after the tap already has
+/// its places and line as grouped then, never the last grouping's line.
+#[test]
+fn tab_switch_shows_no_stale_line() {
+    let mut h = on_highlights("hl-tab-stale", PHONE, sample_with_far_marker());
+    // The visit began without menus (on NPC highlights); they come with labels meanwhile.
+    h.state_mut().as_mut().unwrap().menus.index = Some(menus_with_labels());
+    h.run_steps(2);
+    let label = tab_label(&h, "Tile markers");
+    press_label(&mut h, &label);
+    assert!(shows(&h, "Testville"), "the tap's frame shows Tile markers, named by the labels");
+    assert!(!shows(&h, BUILD_MENUS) && !shows(&h, NO_LABELS), "with no stale line");
+}
+
 #[test]
 fn labels_arriving_mid_visit_dont_regroup() {
     let mut h = on_highlights("hl-labels-mid", PHONE, sample_with_far_marker());
@@ -398,12 +412,48 @@ fn kept_files_listed_muted() {
     assert!(!shows(&h, "51_50_thl.json"), "a markers file under Tile markers only");
     let head = painted(&h, KEPT_HEAD)[0].0;
     assert!(head.top() > painted(&h, "Banker")[0].0.bottom(), "under the list");
+    let ground = painted(&h, GROUND_LINE)[0].0;
+    assert!(head.top() > ground.bottom() && head.top() - ground.bottom() < 24.0, "right under the ground items' line, no blank row: {ground:?} {head:?}");
     to_markers(&mut h);
     for t in ["50_50_thl.json", "51_50_thl.json", "52_50_thl.json", "over 1 MiB, not read", "notes.txt"] {
         assert!(muted(&h, t), "{t:?} listed muted");
     }
     assert!(h.query_by_label_contains("51_50_thl.json, can't be read: ").is_some(), "read out with why");
     assert!(!shows(&h, "groups_hl.json"), "the tags' file under NPC highlights only");
+}
+
+/// A file whose lines are all of a shape this version can't show is never "none yet": a
+/// warning line says how much is kept, on each tab, alongside what is shown too.
+#[test]
+fn unshown_lines_never_read_as_none_both_tabs() {
+    let tags = |h: &AppHarness, t: &str| painted(h, t).first().is_some_and(|p| p.1 == theme::WARNING);
+    let fs = vec![("groups_hl.json".to_string(), br#"{"6":"text"}"#.to_vec()), ("50_50_thl.json".to_string(), br#"{"6":["0,3,5,1","0,1,2,3"]}"#.to_vec())];
+    let mut h = on_highlights("hl-unshown", PHONE, read_of(&fs));
+    assert!(tags(&h, "groups_hl.json has an entry this version can't show; it's kept as it is."), "an entry, not a line");
+    assert!(!shows(&h, NO_TAGS) && !shows(&h, NO_TAGS_HOW), "not none yet");
+    assert!(shows(&h, "an entry not shown"), "the kept row says the same");
+    to_markers(&mut h);
+    assert!(tags(&h, "2\u{a0}tile marker lines this version can't show are kept as they are."));
+    assert!(!shows(&h, NO_MARKERS));
+    drop(h);
+    // Alongside what is shown; lines and entries both.
+    let fs = vec![
+        ("groups_hl.json".to_string(), serde_json::json!({ "6": [BANKER, "bad"], "3": "x" }).to_string().into_bytes()),
+        ("50_50_thl.json".to_string(), br#"{"6":["0,3,5","9,9"]}"#.to_vec()),
+        ("51_50_thl.json".to_string(), br#"{"6":"x"}"#.to_vec()),
+    ];
+    let mut h = on_highlights("hl-unshown-mixed", PHONE, read_of(&fs));
+    assert!(tags(&h, "groups_hl.json has 1\u{a0}line and an entry this version can't show; they're kept as they are."));
+    assert!(shows(&h, "Banker"));
+    to_markers(&mut h);
+    assert!(tags(&h, "1\u{a0}tile marker line and an entry this version can't show are kept as they are."));
+    assert!(shows(&h, "3203, 3205"));
+    drop(h);
+    let fs = vec![("51_50_thl.json".to_string(), br#"{"6":"x"}"#.to_vec())];
+    let mut h = on_highlights("hl-unshown-entry", PHONE, read_of(&fs));
+    to_markers(&mut h);
+    assert!(tags(&h, "A tile marker entry this version can't show is kept as it is."));
+    assert!(!shows(&h, NO_MARKERS));
 }
 
 /// The NPC tags' file there but unreadable says so, never "No NPC highlights yet."; a
@@ -845,6 +895,8 @@ fn loading_while_pending() {
     }
     assert!(shows(&h, LOADING_STRIP));
     GATE.open();
+    // The workers ask for the repaint themselves: no frame is run until they have.
+    crate::test_support::wait_until("a repaint asked for once the picture is in", || h.ctx.has_requested_repaint());
     step_until_painted(&mut h, LOADING_STRIP, false);
     h.run_steps(2);
     let r = map_rect(&h);
@@ -957,7 +1009,7 @@ fn far_marker_centres_and_pan_stays_clamped() {
 /// A fuller folder for the review PNGs: six tags, markers in three regions, a kept file.
 fn shot_read() -> Arc<HighlightsRead> {
     let mut fs = files(
-        &["2|Anti-Santa|Talk-to|||||||||", BANKER, BANKER_BARE, GOBLIN, "2|Grand Exchange Clerk|Talk-to|Exchange|History|Sets||||||", "2|Rod Fishing spot|Lure|Bait||||||||"],
+        &["2|Testwick Elf|Talk-to|||||||||", BANKER, BANKER_BARE, GOBLIN, "2|Testmarket Clerk|Talk-to|Exchange|History|Sets||||||", "2|Testpond spot|Lure|Bait||||||||"],
         &[("45_51_thl.json", &["0,54,18", "0,55,18", "1,53,25"]), ("48_50_thl.json", &["0,20,51"]), ("50_50_thl.json", &["0,3,5", "1,10,0"])],
     );
     fs.push(("notes.txt".into(), b"mine".to_vec()));

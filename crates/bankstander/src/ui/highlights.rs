@@ -107,6 +107,8 @@ enum Row {
     KeptHead,
     /// The line saying where the highlighted ground items are (under the NPC list).
     GroundLine,
+    /// That line over the kept files' heading, in one row.
+    GroundAndKeptHead,
     /// A kept file (index into the kept).
     Kept(usize),
 }
@@ -208,8 +210,6 @@ impl HighlightsView {
     fn list(&mut self, ui: &mut Ui, read: &Arc<HighlightsRead>, h: &Highlights, menus_built: bool, labels: Option<&Arc<LabelIndex>>, mut entering: bool) -> Option<usize> {
         let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         let sides = Margin { top: 0, ..margin };
-        // Grouped before the line about place names is drawn, which reads how.
-        self.places.places(read, labels, entering);
         let counts = [format!("{TAGS_TAB} \u{b7} {}", h.tags.len()), format!("{MARKERS_TAB} \u{b7} {}", h.markers.len())];
         layout::readable(ui, READABLE_W, |ui| {
             Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -221,6 +221,9 @@ impl HighlightsView {
                     entering = true;
                     self.built_on_entry = menus_built;
                 }
+                // Grouped (after a tab switch, as on entry) before the line about place
+                // names is drawn, which says how this frame's places were made.
+                self.places.places(read, labels, entering);
                 ui.add_space(theme::SPACE_S);
                 let hint = match self.tab {
                     Tab::Tags => "Search NPC highlights",
@@ -231,6 +234,9 @@ impl HighlightsView {
                     r.request_focus();
                 }
                 unreadable_line(ui, self.tab, h);
+                if let Some(text) = not_shown_line(self.tab, h) {
+                    ui.label(RichText::new(text).color(theme::WARNING));
+                }
                 // As the places shown were grouped (the labels there on entry).
                 if self.tab == Tab::Markers && !self.places.grouped_with_labels() && !h.markers.is_empty() {
                     widgets::muted(ui, if self.built_on_entry { NO_LABELS } else { BUILD_MENUS });
@@ -253,12 +259,16 @@ impl HighlightsView {
             }
         }
         let empty = rows.is_empty();
-        if self.tab == Tab::Tags {
-            rows.push(Row::GroundLine);
-        }
         let kept: Vec<usize> = (0..h.kept.len()).filter(|&i| kept_on(self.tab, &h.kept[i].file)).collect();
+        // Under the NPC list the ground items' line and the kept files' heading share a
+        // row, so no blank row parts them.
+        match (self.tab, kept.is_empty()) {
+            (Tab::Tags, true) => rows.push(Row::GroundLine),
+            (Tab::Tags, false) => rows.push(Row::GroundAndKeptHead),
+            (Tab::Markers, false) => rows.push(Row::KeptHead),
+            (Tab::Markers, true) => {}
+        }
         if !kept.is_empty() {
-            rows.push(Row::KeptHead);
             rows.extend(kept.into_iter().map(Row::Kept));
         }
         if empty {
@@ -289,6 +299,11 @@ impl HighlightsView {
                             }
                             Row::GroundLine => ground_line(ui, row_h),
                             Row::KeptHead => kept_heading(ui, row_h),
+                            Row::GroundAndKeptHead => {
+                                let top = (row_h / 2.0).round();
+                                ground_line(ui, top);
+                                kept_heading(ui, row_h - top);
+                            }
                             Row::Kept(k) => {
                                 let kept = &h.kept[k];
                                 two_line_row(ui, egui::Id::unique(("hl-kept", tab, k)), row_h, &kept.file, theme::MUTED, &kept_why(&kept.why), Sense::hover(), false, false);
@@ -377,9 +392,59 @@ fn unreadable_line(ui: &mut Ui, tab: Tab, h: &Highlights) {
     widgets::muted(ui, why);
 }
 
+/// "3 lines", "an entry", "1 line and 2 entries": `lines` lines (each a `line`) and
+/// `entries` values that aren't lists (each an `entry`, a noun ending in "entry").
+fn lines_and_entries(lines: usize, entries: usize, line: &str, entry: &str) -> String {
+    let mut parts = Vec::new();
+    if lines > 0 {
+        parts.push(count_label(lines, line));
+    }
+    match entries {
+        0 => {}
+        1 => parts.push(format!("{} {entry}", if entry.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })),
+        // "entry" -> "entries" (count_label adds the s).
+        n => parts.push(count_label(n, entry.strip_suffix('y').map_or(entry.to_string(), |e| format!("{e}ie")).as_str())),
+    }
+    parts.join(" and ")
+}
+
+/// What of `tab`'s own files this version can't show (kept as it is), as a warning line,
+/// if anything: never taken for nothing there.
+fn not_shown_line(tab: Tab, h: &Highlights) -> Option<String> {
+    let (mut lines, mut entries) = (0, 0);
+    for k in &h.kept {
+        let own = match tab {
+            Tab::Tags => k.file == GROUPS_FILE,
+            Tab::Markers => region_of(&k.file).is_some(),
+        };
+        if let (true, KeptWhy::OtherLines { lines: l, entries: e }) = (own, &k.why) {
+            lines += l;
+            entries += e;
+        }
+    }
+    if lines + entries == 0 {
+        return None;
+    }
+    let one = lines + entries == 1;
+    Some(match tab {
+        Tab::Tags => {
+            let kept = if one { "it's kept as it is" } else { "they're kept as they are" };
+            format!("{GROUPS_FILE} has {} this version can't show; {kept}.", lines_and_entries(lines, entries, "line", "entry"))
+        }
+        Tab::Markers => {
+            let entry = if lines == 0 { "tile marker entry" } else { "entry" };
+            let what = lines_and_entries(lines, entries, "tile marker line", entry);
+            let mut chars = what.chars();
+            let what: String = chars.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(chars).collect();
+            let kept = if one { "is kept as it is" } else { "are kept as they are" };
+            format!("{what} this version can't show {kept}.")
+        }
+    })
+}
+
 /// Nothing in `tab`'s list shown: nothing there yet, or nothing matching the search
-/// `filter` (whose text stays). Nothing there with its file unreadable is said above, so
-/// nothing more is said here.
+/// `filter` (whose text stays). Nothing there with its file unreadable, or with lines this
+/// version can't show, is said above, so nothing more is said here.
 fn empty_state(ui: &mut Ui, tab: Tab, filter: &str, h: &Highlights) {
     let typed = filter.trim();
     let (none, text) = match tab {
@@ -390,7 +455,7 @@ fn empty_state(ui: &mut Ui, tab: Tab, filter: &str, h: &Highlights) {
         ui.label(RichText::new(text).color(theme::MUTED));
         return;
     }
-    if !unreadable_files(tab, h).is_empty() {
+    if !unreadable_files(tab, h).is_empty() || not_shown_line(tab, h).is_some() {
         return;
     }
     match tab {
@@ -421,7 +486,7 @@ fn kept_why(why: &KeptWhy) -> String {
         KeptWhy::Unknown => "not a file the app reads".to_string(),
         KeptWhy::Unparsable(e) => format!("can't be read: {e}"),
         KeptWhy::TooLarge => "over 1 MiB, not read".to_string(),
-        KeptWhy::OtherLines(n) => format!("{} not shown", count_label(*n, "line")),
+        KeptWhy::OtherLines { lines, entries } => format!("{} not shown", lines_and_entries(*lines, *entries, "line", "entry")),
     }
 }
 
