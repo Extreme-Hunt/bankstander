@@ -2575,6 +2575,26 @@ fn copy_dialog_has_four_ticks() {
     assert!(backed.iter().any(|b| b.ends_with("/Highlights/60_60_thl.json")), "after a backup that holds it: {backed:#?}");
 }
 
+/// A Copy with Highlights unticked never reads the source's Highlights: a damaged
+/// `groups_hl.json` there doesn't stop it, the swaps are copied, and the source's copy of
+/// its Highlights is left as it was.
+#[test]
+fn copy_without_highlights_ignores_a_damaged_source_highlights() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    fs.put(&format!("{}/Highlights/groups_hl.json", norm(&main.base(&l).unwrap())), br#"{"6":["2|Man"#);
+    let mut h = phone_on("copy-unticked-highlights", fs.clone(), l.clone());
+    open_copy(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, "Highlights");
+    assert!(!checkbox_ticked(&h, "Highlights"));
+    copy_next(&mut h, &["Test Alt · Work"]);
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Copied to 1 account").is_some(), "the copy went through");
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)), fs.get(&game_file(&l, &main, FileKind::EntrySwaps)), "the swaps are copied");
+    assert!(fs.paths().iter().all(|p| !p.contains("/current/") || !p.contains("/Highlights/")), "the source's Highlights not pulled");
+}
+
 #[test]
 fn copy_refused_before_confirm_while_running() {
     let (fs, l) = accounts_fs();

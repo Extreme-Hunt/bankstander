@@ -482,7 +482,9 @@ pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<
     if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
         return Err(Refused::GameRunning);
     }
-    let mut rep = if from_copy { Report::default() } else { osrs_sync::pull_account(fs, l, &from, at)? };
+    // Only the kinds copied are pulled (the three files always): an unticked Highlights is
+    // never read.
+    let mut rep = if from_copy { Report::default() } else { osrs_sync::pull_account_kinds(fs, l, &from, &kinds, at)? };
     if rep.op_failures() > 0 {
         return Ok(rep);
     }

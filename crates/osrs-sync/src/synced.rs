@@ -8,7 +8,9 @@
 //! One line per file: `<file name> <game hash> <copy hash>` (the name relative to the
 //! account folder, only the names its [`RecordFile`] accepts), each hash 16 hex digits, or
 //! `-` for a copy hash not known (a push from another account's copy to an account
-//! without a line for that file). A record that is missing, can't be read or has any
+//! without a line for that file), and in `synced-highlights.txt` only, `-` for a game hash
+//! of a file gone from the game (a push or restore removed it; its copy hash is kept, so
+//! an edited copy is still told). A record that is missing, can't be read or has any
 //! line it doesn't understand counts as no record: nothing is warned about. A record that
 //! can't be read is never written over: a run keeps it and says so. A damaged one (read,
 //! but not understood) is moved aside by the next run that records, as
@@ -91,10 +93,11 @@ impl Found {
     }
 }
 
-/// One file's line: the hashes after its last sync (`copy`: `None` when not known).
+/// One file's line: the hashes after its last sync (`game`: `None` when a push or
+/// restore removed the game file; `copy`: `None` when not known).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Synced {
-    pub game: u64,
+    pub game: Option<u64>,
     pub copy: Option<u64>,
 }
 
@@ -109,14 +112,17 @@ pub(crate) struct RecordFile {
     pub name: &'static str,
     pub accepts: fn(&RelName) -> bool,
     pub about: &'static str,
+    /// Its lines may say a game file is gone (`-` for its game hash); `synced.txt`'s never
+    /// do, so an older version still understands it.
+    pub game_gone: bool,
 }
 
 /// `synced.txt`: the lines of the three game files, and of no other name, so a version
 /// that knows only these always understands it.
-pub(crate) const SYNCED: RecordFile = RecordFile { name: SYNCED_FILE, accepts: |r| Kind::owning(r).is_some_and(|k| k.single().is_some()), about: "" };
+pub(crate) const SYNCED: RecordFile = RecordFile { name: SYNCED_FILE, accepts: |r| Kind::owning(r).is_some_and(|k| k.single().is_some()), about: "", game_gone: false };
 
 /// `synced-highlights.txt`: the lines of the Highlights folder's files, and of no other.
-pub(crate) const SYNCED_HIGHLIGHTS: RecordFile = RecordFile { name: "synced-highlights.txt", accepts: |r| Kind::Highlights.shape().owns(r), about: "Highlights " };
+pub(crate) const SYNCED_HIGHLIGHTS: RecordFile = RecordFile { name: "synced-highlights.txt", accepts: |r| Kind::Highlights.shape().owns(r), about: "Highlights ", game_gone: true };
 
 /// Every record file, in the order a run writes them.
 pub(crate) const RECORD_FILES: [&RecordFile; 2] = [&SYNCED, &SYNCED_HIGHLIGHTS];
@@ -205,7 +211,8 @@ pub(crate) fn parse(rf: &RecordFile, text: &[u8]) -> Option<Record> {
         }
         let name = RelName::new(name).filter(rf.accepts)?;
         let copy = if copy == "-" { None } else { Some(hash(copy)?) };
-        if r.insert(name, Synced { game: hash(game)?, copy }).is_some() {
+        let game = if game == "-" && rf.game_gone { None } else { Some(hash(game)?) };
+        if r.insert(name, Synced { game, copy }).is_some() {
             return None;
         }
     }
@@ -220,8 +227,9 @@ pub(crate) fn format(rf: &RecordFile, r: &Record) -> String {
     lines.sort_by_key(|(n, _)| (Kind::owning(n).map_or(Kind::ALL.len(), |k| k.order()), *n));
     let mut out = String::new();
     for (name, s) in lines {
-        let copy = s.copy.map_or_else(|| "-".to_string(), |c| format!("{c:016x}"));
-        out.push_str(&format!("{name} {:016x} {copy}\n", s.game));
+        let hex = |h: Option<u64>| h.map_or_else(|| "-".to_string(), |h| format!("{h:016x}"));
+        debug_assert!(s.game.is_some() || rf.game_gone, "{} can't say a game file is gone", rf.name);
+        out.push_str(&format!("{name} {} {}\n", hex(s.game), hex(s.copy)));
     }
     out
 }
@@ -321,10 +329,10 @@ mod tests {
         let l = Layout::android_default();
         let a = AccountId::fixture(crate::layout::Place::U0);
         let mut r = Record::new();
-        r.insert(rel("Highlights/groups_hl.json"), Synced { game: 3, copy: Some(3) });
-        r.insert(RelName::of(FileKind::EntrySwaps), Synced { game: 1, copy: None });
-        r.insert(rel("Highlights/50_50_thl.json"), Synced { game: 4, copy: Some(5) });
-        r.insert(RelName::of(FileKind::Preferences2), Synced { game: 2, copy: Some(2) });
+        r.insert(rel("Highlights/groups_hl.json"), Synced { game: Some(3), copy: Some(3) });
+        r.insert(RelName::of(FileKind::EntrySwaps), Synced { game: Some(1), copy: None });
+        r.insert(rel("Highlights/50_50_thl.json"), Synced { game: Some(4), copy: Some(5) });
+        r.insert(RelName::of(FileKind::Preferences2), Synced { game: Some(2), copy: Some(2) });
         let names: Vec<RelName> = r.keys().cloned().collect();
         assert!(read_merged(&fs, &l, &a, &names).is_empty(), "no record at all");
         fs.mkdir(&l.current_copies(&a).to_string_lossy().replace('\\', "/"));
@@ -354,8 +362,8 @@ mod tests {
     #[test]
     fn record_round_trips() {
         let mut r = Record::new();
-        r.insert(RelName::of(FileKind::Preferences2), Synced { game: 1, copy: None });
-        r.insert(RelName::of(FileKind::EntrySwaps), Synced { game: 0xabc, copy: Some(u64::MAX) });
+        r.insert(RelName::of(FileKind::Preferences2), Synced { game: Some(1), copy: None });
+        r.insert(RelName::of(FileKind::EntrySwaps), Synced { game: Some(0xabc), copy: Some(u64::MAX) });
         let text = format(&SYNCED, &r);
         assert_eq!(text, "entryswaps.dat 0000000000000abc ffffffffffffffff\npreferences2.dat 0000000000000001 -\n");
         assert_eq!(parse(&SYNCED, text.as_bytes()), Some(r));
@@ -415,7 +423,7 @@ mod tests {
     }
 
     /// A record file of named files beside the game files, as a later kind's would be.
-    const NAMED: RecordFile = RecordFile { name: "named.txt", accepts: |r| r.as_str().starts_with("Tst/") || (SYNCED.accepts)(r), about: "" };
+    const NAMED: RecordFile = RecordFile { name: "named.txt", accepts: |r| r.as_str().starts_with("Tst/") || (SYNCED.accepts)(r), about: "", game_gone: false };
 
     #[test]
     fn a_record_of_named_files_by_kind_then_name() {
@@ -424,8 +432,8 @@ mod tests {
                     Tst/a.json 0000000000000001 0000000000000001\n\
                     entryswaps.dat 0000000000000004 -\n";
         let r = parse(&NAMED, text.as_bytes()).expect("its own names parse");
-        assert_eq!(r.get(&RelName::new("Tst/a.json").unwrap()), Some(&Synced { game: 1, copy: Some(1) }));
-        assert_eq!(r.get(&RelName::new("Tst/b.json").unwrap()), Some(&Synced { game: 2, copy: None }));
+        assert_eq!(r.get(&RelName::new("Tst/a.json").unwrap()), Some(&Synced { game: Some(1), copy: Some(1) }));
+        assert_eq!(r.get(&RelName::new("Tst/b.json").unwrap()), Some(&Synced { game: Some(2), copy: None }));
         assert_eq!(
             format(&NAMED, &r),
             "entryswaps.dat 0000000000000004 -\n\

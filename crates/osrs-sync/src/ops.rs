@@ -509,38 +509,46 @@ type SyncedNow = (RelName, u64, Option<u64>);
 /// gets none (no folder is made for it). A record that can't be written is a failed
 /// line, but not a failure of the run (see `Report::fail_record`).
 fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], gone: &[RelName], rep: &mut Report) {
-    if done.is_empty() && gone.is_empty() {
+    record_synced_with(fs, l, a, done, gone, &[], rep);
+}
+
+/// [`record_synced`], and each file of `game_gone`, whose game file this run removed but
+/// not its copy (a Copy from another account, a restore whose copy removal failed), keeps
+/// its line with its game said gone and its copy hash as it was: a later check never takes
+/// its absence for a change in the game, and an edited copy is still told.
+fn record_synced_with(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], gone: &[RelName], game_gone: &[RelName], rep: &mut Report) {
+    if done.is_empty() && gone.is_empty() && game_gone.is_empty() {
         return;
     }
-    debug_assert!(done.iter().map(|(n, _, _)| n).chain(gone).all(|n| record_file_for(n).is_some()), "a synced file no record holds");
+    debug_assert!(done.iter().map(|(n, _, _)| n).chain(gone).chain(game_gone).all(|n| record_file_for(n).is_some()), "a synced file no record holds");
+    debug_assert!(game_gone.iter().all(|n| record_file_for(n).is_some_and(|rf| rf.game_gone)), "a game file gone that its record can't say");
     match fs.is_dir(&l.current_copies(a)) {
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => return rep.fail_record(format!("Could not record the sync state of {}: {}", a.key(), why(&e))),
     }
-    let parts: Vec<(&RecordFile, Vec<&SyncedNow>, Vec<&RelName>)> = RECORD_FILES
+    let of = |rf: &RecordFile, names: &'_ [RelName]| -> Vec<RelName> { names.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).cloned().collect() };
+    let parts: Vec<(&RecordFile, Vec<&SyncedNow>, Vec<RelName>, Vec<RelName>)> = RECORD_FILES
         .into_iter()
         .map(|rf| {
             let part: Vec<&SyncedNow> = done.iter().filter(|(n, _, _)| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
-            let removed: Vec<&RelName> = gone.iter().filter(|n| record_file_for(n).is_some_and(|f| f.name == rf.name)).collect();
-            (rf, part, removed)
+            (rf, part, of(rf, gone), of(rf, game_gone))
         })
-        .filter(|(_, part, removed)| !part.is_empty() || !removed.is_empty())
+        .filter(|(_, part, removed, game_gone)| !part.is_empty() || !removed.is_empty() || !game_gone.is_empty())
         .collect();
     // The records it changes, read in one batch.
     let rfs: Vec<&RecordFile> = parts.iter().map(|(rf, ..)| *rf).collect();
-    for ((rf, part, removed), read) in parts.iter().zip(crate::synced::read_strict_many(fs, &rfs, l, a)) {
-        record_part(fs, l, a, rf, read, part, removed, rep);
+    for ((rf, part, removed, game_gone), read) in parts.iter().zip(crate::synced::read_strict_many(fs, &rfs, l, a)) {
+        record_part(fs, l, a, rf, read, part, removed, game_gone, rep);
     }
 }
 
-/// [`record_synced`] of one record file `rf`: its lines `part`, the lines of `gone`
-/// dropped (a file in both keeps this run's line). Written only when it gets this run's
-/// lines, loses some, or was damaged (then started afresh).
-/// Brings `a`'s record `rf`, as `read` (see `synced::read_strict`), in line with `part` and
-/// `gone`.
+/// [`record_synced_with`] of one record file `rf`, as `read` (see `synced::read_strict`):
+/// its lines `part`, the lines of `gone` dropped (a file in both keeps this run's line),
+/// those of `game_gone` with their game said gone. Written only when it gets this run's
+/// lines, loses or changes some, or was damaged (then started afresh).
 #[allow(clippy::too_many_arguments)]
-fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, read: io::Result<crate::synced::Record>, part: &[&SyncedNow], gone: &[&RelName], rep: &mut Report) {
+fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, read: io::Result<crate::synced::Record>, part: &[&SyncedNow], gone: &[RelName], game_gone: &[RelName], rep: &mut Report) {
     let failed = |rep: &mut Report, e: &io::Error| rep.fail_record(format!("Could not record the {}sync state of {}: {}", rf.about, a.key(), why(e)));
     // A record that can't be read is not written over with this run's lines alone: the
     // other files' lines would be lost. A damaged one (read, but not understood) is moved
@@ -565,13 +573,18 @@ fn record_part(fs: &dyn Fs, l: &Layout, a: &AccountId, rf: &RecordFile, read: io
     };
     // Each line as it was: a copy hash not known (`None`) is kept from it.
     let was = record.clone();
-    record.retain(|n, _| !gone.contains(&n));
-    if part.is_empty() && record.len() == was.len() && !fresh {
-        return;
+    record.retain(|n, _| !gone.contains(n));
+    for n in game_gone {
+        if let Some(line) = record.get_mut(n) {
+            line.game = None;
+        }
     }
     for (name, game, copy) in part {
         let copy = copy.or_else(|| was.get(name).and_then(|s| s.copy));
-        record.insert(name.clone(), crate::synced::Synced { game: *game, copy });
+        record.insert(name.clone(), crate::synced::Synced { game: Some(*game), copy });
+    }
+    if part.is_empty() && record == was && !fresh {
+        return;
     }
     if let Err(e) = crate::synced::write(fs, rf, l, a, &record) {
         failed(rep, &e);
@@ -864,7 +877,7 @@ fn list_folders_once(fs: &dyn Fs, kinds: &[Kind], bases: &[PathBuf]) {
 /// (a failed check counts as running). A folder kind's copy mirrors the game's folder
 /// exactly, all or nothing (see `pull_folder`). The sync record is brought in line
 /// with the files it now has as pulled (see `record_synced`).
-fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running: &mut Option<bool>, rep: &mut Report) {
+fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, kinds: &[Kind], now: DateTime<Utc>, running: &mut Option<bool>, rep: &mut Report) {
     let Some(base) = a.base(l) else { return };
     if !ensure_current(fs, l, a, rep) {
         return;
@@ -872,7 +885,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
     let backup_dir = l.backup_dir_for(a);
-    list_folders_once(fs, Kind::ALL, &[base.clone(), l.current_copies(a)]);
+    list_folders_once(fs, kinds, &[base.clone(), l.current_copies(a)]);
     // Each one-file kind's file in the game folder, there or not.
     let mut files: Vec<(Kind, RelName)> = Vec::new();
     for &kind in Kind::ALL.iter().filter(|k| k.single().is_some()) {
@@ -883,7 +896,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     }
     let names: Vec<RelName> = files.iter().map(|(_, n)| n.clone()).collect();
     // A pull is the first step of a Copy from `a` (its copy refreshed before it is copied).
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, Kind::ALL, Origin::CopyFrom(a.clone()));
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &names, kinds, Origin::CopyFrom(a.clone()));
     for (kind, name) in files {
         let (src, dst) = (name.path_in(&base), l.current_rel(a, &name));
         if !game_has(fs, a, &name, &src, rep) {
@@ -921,7 +934,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
         }
     }
     let mut gone: Vec<RelName> = Vec::new();
-    for &kind in Kind::ALL.iter().filter(|k| k.single().is_none()) {
+    for &kind in kinds.iter().filter(|k| k.single().is_none()) {
         pull_folder(fs, l, a, kind, &base, &mut edits, running, now, rep, &mut done, &mut gone);
     }
     record_synced(fs, l, a, &done, &gone, rep);
@@ -1018,6 +1031,13 @@ fn pull_folder(
 /// (`UnknownAccount`); an unreadable removed list, or accounts that couldn't be listed
 /// where it would be, is a failed line. Backup retention runs afterwards.
 pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -> Result<Report, Refused> {
+    pull_account_kinds(fs, l, a, Kind::ALL, now)
+}
+
+/// [`pull_account`] of the kinds a Copy carries: the three game files always (as a Copy
+/// always refreshed them), a folder kind only among `kinds`, so one the Copy leaves out
+/// (unticked) is neither read nor its copy touched, and can't fail it.
+pub fn pull_account_kinds(fs: &dyn Fs, l: &Layout, a: &AccountId, kinds: &[Kind], now: DateTime<Utc>) -> Result<Report, Refused> {
     let mut rep = Report::default();
     if !fs.root_ok() {
         return Err(Refused::NoRoot);
@@ -1034,7 +1054,8 @@ pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) 
         rep.fail(why);
         return Ok(rep);
     }
-    pull_one(fs, l, a, now, &mut None, &mut rep);
+    let kinds: Vec<Kind> = Kind::ALL.iter().copied().filter(|k| k.single().is_some() || kinds.contains(k)).collect();
+    pull_one(fs, l, a, &kinds, now, &mut None, &mut rep);
     crate::retention::after(fs, l, &mut rep);
     Ok(rep)
 }
@@ -1200,18 +1221,16 @@ fn push_to(
         }
         // Each folder kind carried whole: the game files of it the copy lacks go, once
         // backed up; from the account's own copy, their lines go too (neither the game nor
-        // the copy has them now).
-        let mut gone: Vec<RelName> = Vec::new();
+        // the copy has them now); from another account's, their lines say the game file is
+        // gone (the target's copy of it is untouched).
+        let (mut gone, mut game_gone): (Vec<RelName>, Vec<RelName>) = (Vec::new(), Vec::new());
         for (kind, game) in mirrors.into_iter().filter(|(k, _)| !failed.contains(k)) {
             let extra: Vec<RelName> = game.into_iter().filter(|g| !carried.iter().any(|(k, n)| *k == kind && n == g)).collect();
             let at = |n: &RelName| End::Game { account: t.clone(), name: n.clone() };
-            let mut removed = Vec::new();
-            remove_kind_files(fs, &base, &extra, &at, Before::Snapshot(&mut snap), now, &l.sync_dir, &mut rep, &mut removed);
-            if from == t {
-                gone.extend(removed);
-            }
+            let removed = if from == t { &mut gone } else { &mut game_gone };
+            remove_kind_files(fs, &base, &extra, &at, Before::Snapshot(&mut snap), now, &l.sync_dir, &mut rep, removed);
         }
-        record_synced(fs, l, t, &done, &gone, &mut rep);
+        record_synced_with(fs, l, t, &done, &gone, &game_gone, &mut rep);
     }
     Ok(rep)
 }
@@ -1543,10 +1562,12 @@ fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, sr
     for &kind in crate::kind::FOLDER_KINDS {
         let carried: Vec<(&RelName, &Vec<u8>)> = data.iter().filter(|(k, ..)| *k == kind).filter_map(|(_, n, _, d)| d.as_ref().map(|d| (n, d))).collect();
         let shape = kind.shape();
-        let mut synced: Vec<(&RelName, u64)> = record.iter().filter(|(n, _)| shape.owns(n)).map(|(n, s)| (n, s.game)).collect();
-        if carried.is_empty() || synced.is_empty() {
+        // Never synced: no line of the kind. A line whose game file a run removed is not
+        // the game's (its absence is no change).
+        if carried.is_empty() || !record.keys().any(|n| shape.owns(n)) {
             continue;
         }
+        let mut synced: Vec<(&RelName, u64)> = record.iter().filter(|(n, _)| shape.owns(n)).filter_map(|(n, s)| Some((n, s.game?))).collect();
         synced.sort();
         let game = match read_set(fs, &shape, &base) {
             Ok(g) => g,
@@ -1565,7 +1586,7 @@ fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, sr
         let Some(was) = record.get(&name) else { continue };
         let Some(data) = data else { continue };
         let Ok(Some(game)) = read_checked(fs, &name.path_in(&base), t, kind, found) else { continue };
-        if sync_hash(&name, &game) == was.game {
+        if Some(sync_hash(&name, &game)) == was.game {
             continue;
         }
         if !same_content(&name, &data, &game) {
@@ -1787,11 +1808,13 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     // Each exact kind: the game files of it `files` lack go, once backed up, then its
     // copy files `files` lack (an account with copies).
     let mut gone: Vec<RelName> = Vec::new();
+    // The game files removed: their lines say so, unless their copy goes too (`gone`).
+    let mut game_gone: Vec<RelName> = Vec::new();
     let cur = l.current_copies(a);
     for (kind, game) in mirrors.into_iter().filter(|(k, _)| !game_failed.contains(k)) {
         let extra: Vec<RelName> = game.into_iter().filter(|g| !names.contains(g)).collect();
         let at = |n: &RelName| End::Game { account: a.clone(), name: n.clone() };
-        if !remove_kind_files(fs, &base, &extra, &at, Before::Snapshot(&mut snap), now, &l.sync_dir, rep, &mut Vec::new()) || copy_failed.contains(&kind) {
+        if !remove_kind_files(fs, &base, &extra, &at, Before::Snapshot(&mut snap), now, &l.sync_dir, rep, &mut game_gone) || copy_failed.contains(&kind) {
             continue;
         }
         let shape = kind.shape();
@@ -1822,7 +1845,8 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
         let at = |n: &RelName| End::Copy { account: a.clone(), path: l.current_rel(a, n) };
         remove_kind_files(fs, &cur, &extra, &at, before, now, &l.sync_dir, rep, &mut gone);
     }
-    record_synced(fs, l, a, &done, &gone, rep);
+    game_gone.retain(|n| !gone.contains(n));
+    record_synced_with(fs, l, a, &done, &gone, &game_gone, rep);
     Ok(())
 }
 
@@ -4425,7 +4449,7 @@ pub(crate) mod tests {
             seed_current(&fs, &l, "old");
             fs.put(&game_file(&l, &a(), k), b"1\nBank,Withdraw-1");
             let mut rep = Report::default();
-            pull_one(&fs, &l, &a(), now(), &mut Some(running), &mut rep);
+            pull_one(&fs, &l, &a(), Kind::ALL, now(), &mut Some(running), &mut rep);
             if running {
                 assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
                 assert!(fail_texts(&rep)[0].contains("it is cut short"), "{:#?}", rep.lines);
@@ -5619,6 +5643,52 @@ pub(crate) mod tests {
             assert_eq!(game_set(&fs, &l, &b()), set_of(&[(GROUPS, X)]));
             let record = hl_record_of(&fs, &l, &b()).unwrap();
             assert!(record.contains(GROUPS) && !record.contains(THL), "{record}");
+        }
+
+        /// A Copy A -> B that removes a game file of B's leaves B's record saying that file
+        /// is gone from the game (its copy hash kept): a later change in A's Highlights is
+        /// no "changed in the game since the last copy" on the next Copy into B.
+        #[test]
+        fn a_copy_that_removed_a_file_warns_of_nothing_after() {
+            let (fs, l) = seeded();
+            fs.put(&game_hl(&l, &a(), GROUPS), X);
+            fs.put(&game_hl(&l, &b(), GROUPS), Z);
+            fs.put(&game_hl(&l, &b(), THL), Y);
+            pull_account(&fs, &l, &b(), now()).unwrap();
+            let rep = copy(&fs, &l, &a(), &[b()]).unwrap();
+            assert_eq!(rep.failures, 0, "{:#?}", texts(&rep));
+            assert_eq!(game_set(&fs, &l, &b()), set_of(&[(GROUPS, X)]));
+            let record = hl_record_of(&fs, &l, &b()).unwrap();
+            assert!(record.contains(&format!("Highlights/{THL} - ")), "gone from the game, its copy hash kept: {record}");
+            // A plays and changes its highlights; the next Copy into B.
+            fs.put(&game_hl(&l, &a(), GROUPS), Y);
+            let found = copy_conflicts(&fs, &l, &a(), &[b()], Kind::ALL, &crate::Versions::default(), false).unwrap();
+            assert!(found.conflicts.is_empty(), "{found:?}");
+            // B's game gets the removed file back (played since): that is a change.
+            fs.put(&game_hl(&l, &b(), THL), Z);
+            let found = copy_conflicts(&fs, &l, &a(), &[b()], Kind::ALL, &crate::Versions::default(), false).unwrap();
+            assert_eq!(found.conflicts.len(), 1, "{found:?}");
+        }
+
+        /// A restore whose copy removal fails after the game file went: the record says
+        /// the game file is gone (the copy's hash kept), never what it was.
+        #[test]
+        fn a_restore_whose_copy_removal_failed_records_the_game_file_gone() {
+            let (fs, l) = seeded();
+            fs.put(&game_hl(&l, &a(), GROUPS), X);
+            pull_account(&fs, &l, &a(), now()).unwrap();
+            back_up_now(&fs, &l, &a(), now()).unwrap();
+            let set = newest_set(&fs, &l, &a());
+            fs.put(&game_hl(&l, &a(), THL), Y);
+            pull_account(&fs, &l, &a(), now()).unwrap();
+            fs.fail_writes_under(&format!("{}/Highlights/{THL}", norm(&l.current_copies(&a()))));
+            let rep = restore(&fs, &l, &a(), &set).unwrap();
+            fs.clear_failures();
+            assert!(rep.failures > 0, "{:#?}", texts(&rep));
+            assert_eq!(game_set(&fs, &l, &a()), set_of(&[(GROUPS, X)]));
+            assert_eq!(copy_set(&fs, &l, &a()), set_of(&[(GROUPS, X), (THL, Y)]), "the copy's removal failed");
+            let record = hl_record_of(&fs, &l, &a()).unwrap();
+            assert!(record.contains(&format!("Highlights/{THL} - {:016x}", crate::synced::sync_hash(&hl(THL), Y))), "{record}");
         }
 
         /// An edited Highlights copy is backed up, the kind whole, before a pull replaces it.

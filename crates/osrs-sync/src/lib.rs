@@ -29,7 +29,7 @@ pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs, ORIGIN_PREFI
 pub use kind::{highlight_file, highlights_damage, names_in, read_set, stat_sets, FileSet, Kind, RelName, Shape};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
-    back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, push, push_pc, save_profile, status_for, NotOpened, PushSource, SaveTarget,
+    back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, pull_account_kinds, push, push_pc, save_profile, status_for, NotOpened, PushSource, SaveTarget,
     StatusRow,
 };
 pub use report::{log_safe, rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
