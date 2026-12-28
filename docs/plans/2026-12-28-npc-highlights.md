@@ -178,3 +178,12 @@ same three ticks; written kinds found by name.
   compare by the game folder's names. A push writes the copy's files but never removes a game
   file the copy lacks (see `remove_game_file` above). A pull's line for a file in a folder
   names the folder (`current/<key>/Highlights/`).
+- The app on a folder kind (from Task 2.5): the Restore dialog ticks files but restores
+  kinds, so ticking some of a folder kind's files restores all of them: tick a folder kind
+  as one, or restore by name. `written_kinds` finds a kind by the written file's whole name
+  for the game folder, but `End::Copy`/`End::File` name only the last part and
+  `wrote_line_to` takes only files directly in an opened folder, so a folder kind's files
+  saved to an opened folder are found by neither. The Backups list's row height counts one
+  line per kind, not per file. The copy confirm lists a folder kind as its folder
+  (`Highlights/`) and `copy_words` needs its words. `game_files_now` reads a folder kind
+  through `read_set` (one root command per file: `Fs::read_many` above).
