@@ -652,8 +652,28 @@ impl Controller {
     /// The conflict dialog about the first file of `resolve`: the game changed it, and it
     /// has unsaved edits (listed by area); what both changed, and what each answer does.
     pub(super) fn conflict_confirm(&mut self, ws: &Option<Workspace>, resolve: Resolve) {
-        let (Some(w), Some(Conflict { kind, clashes, gone, versions })) = (ws.as_ref(), resolve.left.first()) else { return };
-        let kind = *kind;
+        let (Some(w), Some(Conflict { kind, clashes, gone, versions, kept })) = (ws.as_ref(), resolve.left.first()) else { return };
+        // Highlights edits the game's version can't take are never saved over it: only
+        // the game's.
+        let Kind::File(kind) = *kind else {
+            let (it, these) = if kept.len() == 1 { ("it", "this file") } else { ("them", "these files") };
+            let mut lines = vec!["Your unsaved changes in it:".to_string()];
+            lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.kind() == Kind::Highlights).map(|(a, n)| format!("  {}: {n}", a.label())));
+            lines.push(format!("The game's version can't be read to put your changes on {it}, and yours is not saved over {it}."));
+            lines.push(format!("Use the game's: your changes to {these} are dropped."));
+            self.prompts.confirm = Some(Confirm {
+                title: format!("The game changed {} since you opened it", kept.join(", ")),
+                lines,
+                folded: Vec::new(),
+                button: "Use the game's",
+                action: Action::Conflict { keep: false, resolve },
+                alt: None,
+                can_confirm: true,
+                danger: false,
+                red_alt: false,
+            });
+            return;
+        };
         // Edits made in one version are never written over another: only the game's.
         if let Some((mine, theirs)) = versions {
             let mut lines = vec![format!("The game's file is version {theirs} now; yours is version {mine}.")];

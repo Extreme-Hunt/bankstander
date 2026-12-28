@@ -270,6 +270,46 @@ fn hl_apply(base: &FileSet, edits: &HlEdits) -> Result<BTreeMap<String, Vec<u8>>
     osrs_formats::apply_edits(base.iter().map(|(n, d)| (bare(n), d.as_slice())), &edits.add, &edits.remove)
 }
 
+/// The lines the view reads in `file` as `data` holds it (none when it is missing): its
+/// tags, or its tile markers.
+fn hl_lines(file: &str, data: Option<&[u8]>) -> BTreeSet<String> {
+    let Some(data) = data else { return BTreeSet::new() };
+    let h = Highlights::from_files([(file, data)]);
+    h.tags.into_iter().map(|t| t.line).chain(h.markers.into_iter().map(|m| m.line)).collect()
+}
+
+/// `edits`, made over `old`, made over `new` instead: each file of `files` or edited
+/// gets the lines that make it read as `old` with `edits` shows it (lines it lacks
+/// added, lines it has that the edited file lacks removed), whatever `new` holds of it.
+/// So after a save wrote some files (`new`: the files as written), what the user sees
+/// stays, and what is unsaved is exactly what the files written don't hold yet: an edit
+/// made after the save's snapshot stays, even one taking back what the save wrote (the
+/// netted edits alone can't say that). A file whose edits don't apply to `old` keeps
+/// them as they are. A move stays paired while both its lines are still edits.
+fn hl_retarget(old: &FileSet, edits: &HlEdits, new: &FileSet, files: &BTreeSet<String>) -> HlEdits {
+    let mut out = HlEdits::default();
+    let touched: BTreeSet<String> = files.iter().cloned().chain(edits.files().into_iter().map(str::to_string)).collect();
+    for f in touched {
+        let own = edits.of_file(&f);
+        let Some(rel) = hl_rel(&f) else { continue };
+        let want = match hl_apply(old, &own) {
+            Ok(mut changed) => changed.remove(&f).or_else(|| old.get(&rel).cloned()),
+            Err(_) => {
+                out.add.extend(own.add);
+                out.remove.extend(own.remove);
+                out.moved.extend(own.moved);
+                continue;
+            }
+        };
+        let (want, now) = (hl_lines(&f, want.as_deref()), hl_lines(&f, new.get(&rel).map(Vec::as_slice)));
+        let at = |line: &String| LineEdit { file: f.clone(), line: line.clone() };
+        out.add.extend(want.difference(&now).map(at));
+        out.remove.extend(now.difference(&want).map(at));
+    }
+    out.moved = edits.moved.iter().filter(|(a, o)| out.add.contains(*a) && out.remove.contains(*o)).map(|(a, o)| (a.clone(), o.clone())).collect();
+    out
+}
+
 /// The Highlights as the session shows them, worked out once per change of its base or
 /// edits.
 #[derive(Debug, Clone)]
@@ -399,6 +439,11 @@ pub struct Session {
     /// load and when the folder is read anew dropping them (`reload_highlights`), the same
     /// across a rebase (see `keep_history_from`).
     hl_reading: u64,
+    /// The Highlights files whose base a rebase kept as it was, because the edits no
+    /// longer apply to the game's version (see [`Session::rebase_highlights`]): while
+    /// edits of one remain, its edited bytes are never saved (they would put the old
+    /// base back over the game's).
+    hl_kept: BTreeSet<String>,
 }
 
 /// A three-way merge of a file's edits with the file on disk now (see
@@ -674,6 +719,7 @@ impl Session {
             hl_edits: HlEdits::default(),
             hl_view: OnceLock::new(),
             hl_reading: revision,
+            hl_kept: BTreeSet::new(),
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -713,6 +759,7 @@ impl Session {
             // Worked out first, so both show the same view (`highlights`).
             hl_view: OnceLock::from(self.hl_state().clone()),
             hl_reading: self.hl_reading,
+            hl_kept: self.hl_kept.clone(),
         }
     }
 
@@ -754,9 +801,12 @@ impl Session {
     /// baseline and original: one that still reads as saved is no longer unsaved; one
     /// edited since stays unsaved against the saved bytes, so even an edit back to the
     /// bytes from before the save is written. A file the read-back couldn't parse is
-    /// left as it was. The Highlights edits stay as they are, counted as before: a save
-    /// doesn't write them yet.
-    pub fn adopt_saved(&mut self, saved: &Session) {
+    /// left as it was. The Highlights take the read-back's files as their base, with the
+    /// edits made over it so that each Highlights file the save wrote (`hl_written`, by
+    /// the names the carrying code gives them) or that is edited reads as it does here
+    /// (see [`Self::carried_highlights`]): an edit made since the snapshot stays unsaved,
+    /// one taking back what the save wrote included.
+    pub fn adopt_saved(&mut self, saved: &Session, hl_written: &[RelName]) {
         for k in FileKind::ALL {
             let (Some(Ok(_)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
             self.baseline.insert(k, theirs.clone());
@@ -765,11 +815,14 @@ impl Session {
                 None => self.original.remove(&k),
             };
         }
+        (self.hl_base, self.hl_read, self.hl_edits, self.hl_kept) = Self::carried_highlights(self, saved, hl_written);
+        self.hl_view = OnceLock::new();
         self.dirty = OnceLock::new();
         self.clear_undo();
         // What was counted is saved now. A file edited since is still unsaved, but the
         // edits since can't be told apart: each area it differs in counts as one.
-        self.counts.retain(|a, _| a.kind() == Kind::Highlights);
+        self.counts.clear();
+        self.count_highlight_areas();
         for k in self.dirty().into_iter().filter_map(|k| k.single()) {
             let areas = match (k, self.prefs.ok(), saved.prefs.ok()) {
                 (FileKind::Preferences2, Some(mine), Some(theirs)) => prefs_areas(mine, theirs),
@@ -1349,7 +1402,10 @@ impl Session {
         let edited: Vec<String> = self.hl_edits.files().into_iter().map(str::to_string).collect();
         let mut kept = Vec::new();
         match read {
-            HighlightsRead::Unreadable(_) if !edited.is_empty() => return edited,
+            HighlightsRead::Unreadable(_) if !edited.is_empty() => {
+                self.hl_kept = edited.iter().cloned().collect();
+                return edited;
+            }
             HighlightsRead::Unreadable(_) => {
                 self.hl_base = FileSet::new();
                 self.hl_read = Arc::new(read);
@@ -1372,6 +1428,7 @@ impl Session {
                 self.hl_base = base;
             }
         }
+        self.hl_kept = kept.iter().cloned().collect();
         self.prune_highlight_edits();
         let undo: VecDeque<Step> = self.undo.iter().filter(|s| self.step_applies(s)).cloned().collect();
         let redo: Vec<Step> = self.redo.iter().filter(|s| self.step_applies(s)).cloned().collect();
@@ -1390,6 +1447,7 @@ impl Session {
     /// undo steps and counts (a restore of it): a new revision.
     pub fn reload_highlights(&mut self, read: HighlightsRead, files: FileSet) {
         self.hl_reading = next_revision();
+        self.hl_kept.clear();
         self.hl_base = files;
         self.hl_read = Arc::new(read);
         self.hl_edits = HlEdits::default();
@@ -1402,6 +1460,102 @@ impl Session {
         }
         self.snack = None;
         self.bump();
+    }
+
+    /// The Highlights files whose edits can't be saved: the game changed them since they
+    /// were read, and the edits no longer apply to its version (it no longer reads, say),
+    /// so a rebase kept their old base (see [`Self::rebase_highlights`]). By their own
+    /// names. Save offers only "Use the game's" for them ([`Self::drop_highlight_edits`]).
+    pub fn highlights_kept(&self) -> Vec<String> {
+        let edited = self.hl_edits.files();
+        self.hl_kept.iter().filter(|f| edited.contains(f.as_str())).cloned().collect()
+    }
+
+    /// "Use the game's" for the Highlights files `files` (their own names): their edits
+    /// go, from the undo and redo steps too, so the next rebase takes the game's version
+    /// of them. A new revision.
+    pub fn drop_highlight_edits(&mut self, files: &[String]) {
+        let strip = |e: &mut HlEdits| {
+            e.add.retain(|x| !files.contains(&x.file));
+            e.remove.retain(|x| !files.contains(&x.file));
+            e.moved.retain(|a, _| !files.contains(&a.file));
+        };
+        strip(&mut self.hl_edits);
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Model::Highlights(e) = &mut s.model {
+                strip(e);
+            }
+        }
+        self.hl_kept.retain(|f| !files.contains(f));
+        self.hl_view = OnceLock::new();
+        self.snack = None;
+        self.bump();
+    }
+
+    /// A save that failed on other files wrote `written` (Highlights files, by the names
+    /// the carrying code gives them, and their bytes): they are the base of those files
+    /// now, and the edits (and those of the undo and redo steps) are made over it, so
+    /// each file still reads as edited, and what was written is never written again nor
+    /// lost (see [`hl_retarget`]). Not an edit: the revision and what is shown stay.
+    pub fn note_written_highlights(&mut self, written: &[(RelName, Vec<u8>)]) {
+        if written.is_empty() || !matches!(*self.hl_read, HighlightsRead::Read(_)) {
+            return;
+        }
+        let mut base = self.hl_base.clone();
+        base.extend(written.iter().cloned());
+        let files: BTreeSet<String> = written.iter().map(|(n, _)| bare(n).to_string()).collect();
+        let old = std::mem::replace(&mut self.hl_base, base);
+        self.hl_edits = hl_retarget(&old, &self.hl_edits, &self.hl_base, &files);
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Model::Highlights(e) = &mut s.model {
+                *e = hl_retarget(&old, e, &self.hl_base, &files);
+            }
+        }
+        self.hl_read = Arc::new(read_of(&self.hl_base));
+        self.hl_kept.retain(|f| !files.contains(f));
+        self.hl_view = OnceLock::new();
+        self.dirty = OnceLock::new();
+    }
+
+    /// The Highlights as read in `new` (this source read back after a save that wrote
+    /// `written`, by the names the carrying code gives them), with `old`'s edits made over
+    /// it: its base, what it reads as, the edits and the files kept (see `hl_kept`). Each
+    /// file written or edited ends up reading as `old` showed it (see [`hl_retarget`]),
+    /// so an edit made after the save's snapshot (even one taking back what the save
+    /// wrote) stays unsaved. A read-back that can't be read keeps `old`'s base and edits,
+    /// the edited files kept (they are saved only once read again).
+    fn carried_highlights(old: &Session, new: &Session, written: &[RelName]) -> (FileSet, Arc<HighlightsRead>, HlEdits, BTreeSet<String>) {
+        let files: BTreeSet<String> = written.iter().map(|n| bare(n).to_string()).collect();
+        match &*new.hl_read {
+            HighlightsRead::Unreadable(_) if !old.hl_edits.is_empty() => {
+                let kept = old.hl_edits.files().into_iter().map(str::to_string).collect();
+                (old.hl_base.clone(), old.hl_read.clone(), old.hl_edits.clone(), kept)
+            }
+            _ => (new.hl_base.clone(), new.hl_read.clone(), hl_retarget(&old.hl_base, &old.hl_edits, &new.hl_base, &files), new.hl_kept.clone()),
+        }
+    }
+
+    /// `old`'s Highlights edits carried onto this session, `old`'s source read back after
+    /// a save that wrote `written` (see [`Self::carried_highlights`]): none when the save
+    /// wrote them all. Those left are unsaved, one change per area.
+    pub fn carry_highlight_edits(&mut self, old: &Session, written: &[RelName]) {
+        if old.hl_edits.is_empty() || old.source != self.source {
+            return;
+        }
+        (self.hl_base, self.hl_read, self.hl_edits, self.hl_kept) = Self::carried_highlights(old, self, written);
+        self.hl_view = OnceLock::new();
+        self.dirty = OnceLock::new();
+        self.count_highlight_areas();
+    }
+
+    /// Each Highlights area with unsaved edits counts one (what was counted before can't
+    /// be told apart now); the others none.
+    fn count_highlight_areas(&mut self) {
+        self.counts.retain(|a, _| a.kind() != Kind::Highlights);
+        for a in self.areas_unsaved().into_iter().filter(|a| a.kind() == Kind::Highlights) {
+            self.counts.insert(a, 1);
+        }
+        self.dirty = OnceLock::new();
     }
 
     /// The Highlights shown and the files the edits change, worked out once per change of
@@ -1735,9 +1889,11 @@ impl Session {
         Ok(out)
     }
 
-    /// Writes the changed files to `source` (see `save_profile`; a game target also
-    /// updates `current/`, and saving into the PC client's folder is refused while the
-    /// game runs). Locked and missing files are never written.
+    /// Writes the changed files and the Highlights files the edits change to `source`
+    /// (see `save_profile`; a game target also updates `current/`, and saving into the PC
+    /// client's folder is refused while the game runs). Locked and missing files are never
+    /// written, nor any Highlights file while one is kept (see [`Self::highlights_kept`]):
+    /// a failed line says so.
     pub fn save(&self, fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
         let files = match self.encode() {
             Ok(f) => f,
@@ -1749,7 +1905,14 @@ impl Session {
                 return Ok(rep);
             }
         };
-        let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now, &self.versions)? };
+        // Highlights files whose base was kept (the game's version no longer takes the
+        // edits) are never written: that would put the old base back over the game's.
+        let kept = self.highlights_kept();
+        let highlights = if kept.is_empty() { self.highlight_files() } else { Vec::new() };
+        let mut rep = if files.is_empty() && highlights.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, &highlights, now, &self.versions)? };
+        if !kept.is_empty() {
+            rep.fail(format!("Highlights not saved: the game changed {} since it was read, and your changes can't be put on its version", kept.join(", ")));
+        }
         for kind in FileKind::ALL {
             let name = kind.file_name();
             let text = if files.iter().any(|(k, _)| *k == kind) {
@@ -1770,8 +1933,8 @@ impl Session {
     }
 }
 
-/// The Highlights edits the screens make (Task 5.6) and what a save writes of them (Task
-/// 5.4): until those use them, only the tests do.
+/// The Highlights edits the screens make (Task 5.6) and what a save writes of them: until
+/// the screens use them, only the tests make edits.
 #[cfg_attr(not(test), allow(dead_code))]
 impl Session {
     /// Whether the Highlights can be edited, folder-wide: not when the folder couldn't be
@@ -2334,7 +2497,7 @@ mod tests {
         s.swaps_mut().unwrap().upsert(SwapLine::from_csv("Zz later,Eat"));
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
         let saved = Session::load(&fs, &l, src);
-        s.adopt_saved(&saved);
+        s.adopt_saved(&saved, &[]);
         assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::EntrySwaps)]);
         assert_eq!(s.encode().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![FileKind::EntrySwaps]);
         assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Saved"));
@@ -2351,7 +2514,7 @@ mod tests {
         let snapshot = s.clone();
         s.prefs_mut().unwrap().hidden_ground_items_mut().push("Later".into());
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
-        s.adopt_saved(&Session::load(&fs, &l, src.clone()));
+        s.adopt_saved(&Session::load(&fs, &l, src.clone()), &[]);
         assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "edited since the snapshot");
         // Back to the bytes from before the save.
         let items = s.prefs_mut().unwrap().hidden_ground_items_mut();
@@ -2602,7 +2765,7 @@ mod tests {
         edit_swaps(&mut s, "Zz one");
         s.save(&fs, &l, now()).unwrap();
         let back = Session::load(&fs, &l, game());
-        s.adopt_saved(&back);
+        s.adopt_saved(&back, &[]);
         assert_eq!(s.changes(), 0);
     }
 
@@ -2780,7 +2943,7 @@ mod tests {
         assert!(!both(&s), "reload of any file");
         dirty_both(&mut s);
         assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
-        s.adopt_saved(&Session::load(&fs, &l, game()));
+        s.adopt_saved(&Session::load(&fs, &l, game()), &[]);
         assert!(!both(&s), "save");
         assert!(!both(&Session::load(&fs, &l, game())), "load");
     }
@@ -2847,7 +3010,7 @@ mod tests {
         let snapshot = s.clone();
         edit_ground(&mut s, "Zz later");
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
-        s.adopt_saved(&Session::load(&fs, &l, game()));
+        s.adopt_saved(&Session::load(&fs, &l, game()), &[]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
     }
 
@@ -2903,7 +3066,7 @@ mod tests {
         let snapshot = s.clone();
         edit_bank(&mut s, "Zz later");
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
-        s.adopt_saved(&Session::load(&fs, &l, game()));
+        s.adopt_saved(&Session::load(&fs, &l, game()), &[]);
         assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1)]);
     }
 
@@ -2916,7 +3079,7 @@ mod tests {
         edit_bank(&mut s, "Zz later");
         edit_ground(&mut s, "Zz later");
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
-        s.adopt_saved(&Session::load(&fs, &l, game()));
+        s.adopt_saved(&Session::load(&fs, &l, game()), &[]);
         assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1), (Area::GroundItems, 1)]);
         assert_eq!(s.dirty(), vec![osrs_sync::Kind::File(FileKind::Preferences2)], "the swaps are saved");
     }
@@ -3964,6 +4127,91 @@ mod tests {
         assert_eq!(s.redo(), Some(Kind::Highlights));
         assert_eq!(tag_lines(&s), [ELF], "and after the redo");
         assert_eq!(marked(&s), [(2934, 3282, 0)]);
+    }
+
+    /// A save writes the Highlights edits alone (no file edited): its report has no
+    /// failure, and the folder read again shows them, nothing unsaved.
+    #[test]
+    fn save_writes_highlight_edits_alone() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert_eq!(rep.op_failures(), 0, "{:#?}", rep.lines);
+        let back = Session::load(&fs, &l, game());
+        assert_eq!(tag_lines(&back), [ELF, CLERK]);
+        assert!(back.dirty().is_empty());
+    }
+
+    /// The edits after a save that wrote the snapshot's: what the session shows stays,
+    /// and is unsaved exactly where the files written differ from it. A tag the save
+    /// wrote and untagged meanwhile is a remove now (the netted edits alone would say
+    /// nothing); a tile marked meanwhile an add.
+    #[test]
+    fn adopt_saved_keeps_edits_made_after_the_snapshot() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let snap = s.snapshot();
+        assert_eq!(s.untag(CLERK), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        assert_eq!(snap.save(&fs, &l, now()).unwrap().op_failures(), 0);
+        let saved = Session::load(&fs, &l, game());
+        s.adopt_saved(&saved, &[hl_rel(HL_TAGS).unwrap()]);
+        assert_eq!(tag_lines(&s), [ELF], "shown as before");
+        assert_eq!(marked(&s), [(2934, 3282, 0)]);
+        assert_eq!(written_lines(&s, "groups_hl.json").unwrap(), [ELF], "the untag is unsaved");
+        assert_eq!(written_lines(&s, "45_51_thl.json").unwrap(), ["0,54,18"]);
+        assert_eq!(s.changes_by_area(), [(Area::NpcHighlights, 1), (Area::TileMarkers, 1)]);
+        assert!(!s.can_undo(), "a save's history goes");
+        // Only a tile marked after the snapshot: the tag written is no edit any more.
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let snap = s.snapshot();
+        snap.save(&fs, &l, now()).unwrap();
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        s.adopt_saved(&Session::load(&fs, &l, game()), &[hl_rel(HL_TAGS).unwrap()]);
+        assert_eq!(s.areas_unsaved(), [Area::TileMarkers], "the tag saved");
+    }
+
+    /// A file whose edits a rebase couldn't apply (the game made it unparsable) keeps its
+    /// old base, and a save never writes it: a failed line, the game's file as it is.
+    /// "Use the game's" drops its edits, and the save goes on without it.
+    #[test]
+    fn save_never_writes_a_kept_file() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        fs.put(&game_highlight(&l, "groups_hl.json"), b"{");
+        assert_eq!(rebase_from(&mut s, &fs, &l), ["groups_hl.json"]);
+        assert_eq!(s.highlights_kept(), ["groups_hl.json"]);
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).unwrap(), b"{", "never written over");
+        assert_eq!(fs.get(&game_highlight(&l, "45_51_thl.json")), None, "nothing of the Highlights written");
+        s.drop_highlight_edits(&s.highlights_kept());
+        assert!(rebase_from(&mut s, &fs, &l).is_empty());
+        assert!(s.highlights_kept().is_empty());
+        assert_eq!(s.areas_unsaved(), [Area::TileMarkers]);
+        assert_eq!(s.save(&fs, &l, now()).unwrap().op_failures(), 0);
+        assert_eq!(fs.get(&game_highlight(&l, "groups_hl.json")).unwrap(), b"{");
+        assert!(fs.get(&game_highlight(&l, "45_51_thl.json")).is_some());
+    }
+
+    /// Edits a save didn't write are carried onto the session read back, unsaved; those
+    /// it wrote are not.
+    #[test]
+    fn carry_keeps_edits_not_written() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF]))]);
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        assert_eq!(s.mark_tile(2934, 3282, 0), Ok(true));
+        // Only the tags file written (as a save that left the other out would).
+        let groups = s.highlight_files().into_iter().find(|(n, _)| bare(n) == HL_TAGS).unwrap();
+        fs.put(&game_highlight(&l, HL_TAGS), &groups.1);
+        let mut back = Session::load(&fs, &l, game());
+        back.carry_highlight_edits(&s, std::slice::from_ref(&groups.0));
+        assert_eq!(tag_lines(&back), [ELF, CLERK]);
+        assert_eq!(marked(&back), [(2934, 3282, 0)]);
+        assert_eq!(back.areas_unsaved(), [Area::TileMarkers]);
+        assert_eq!(back.changes(), 1);
     }
 
     /// Two lines of one entry untagged, then the entry tagged again: its own line comes

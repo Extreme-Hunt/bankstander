@@ -84,7 +84,7 @@ impl Controller {
             Job::Ran(run, reread) => self.on_ran(ws, out, run, reread),
             Job::Copied { run, reread, n } => self.on_copied(ws, out, run, reread, n),
             Job::Deleted(run, a) => self.on_deleted(ws, out, run, a),
-            Job::Saved(saved) => self.on_saved(ws, out, saved),
+            Job::Saved(saved) => self.on_saved(ws, out, *saved),
             Job::Opened { ws: new, revision, title, edit } => self.on_opened(ws, out, *new, revision, title, edit),
             Job::Fonts(run, built) => self.on_fonts(out, run, built),
             Job::BackupsListed { account, folder, sets: Ok(sets) } => {
@@ -364,24 +364,43 @@ impl Controller {
     /// A finished save (and the copy after it, "Save and copy"); "Save first" goes on with
     /// what it was for.
     pub(super) fn on_saved(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, saved: Saved) -> bool {
-        let Saved { mut run, reloaded, copied, revision, source, at, then, written } = saved;
+        let Saved { mut run, reloaded, copied, revision, source, at, then, written, hl_base } = saved;
         let then = then.filter(|_| reloaded.is_some());
         out.toasts.push(self.save_toast(&run, &source, at));
-        // A save that failed on some files: those it wrote are what is on disk now,
-        // so the next check doesn't take them for the game's changes.
-        if let Some(w) = ws.as_mut().filter(|w| w.session.source == source) {
-            for (kind, bytes) in written {
-                w.session.note_written(kind, bytes);
-            }
+        // Edited since the save began (on another screen): taken before the rebase below,
+        // which may give a new revision.
+        let edited_meanwhile = ws.as_ref().is_some_and(|w| w.session.revision() != revision);
+        // The Highlights the save's edits were made over (its check may have rebased
+        // them on the game's changes): the open session's are rebased on them too, so
+        // what it shows over the files written is what the save started from.
+        if let (Some(w), Some((read, files))) = (ws.as_mut().filter(|w| w.session.source == source), hl_base) {
+            w.session.rebase_highlights(read, files);
         }
-        if let Some(new) = reloaded {
+        // The Highlights files it wrote, by name: what a session edited meanwhile, or one
+        // left with edits, is made over (see `Session::adopt_saved`).
+        let hl_written: Vec<RelName> = written.iter().map(|(n, _)| n.clone()).filter(|n| Kind::owning(n) == Some(Kind::Highlights)).collect();
+        // A save that failed on some files: those it wrote are what is on disk now,
+        // so the next check doesn't take them for the game's changes, and no Highlights
+        // edit it wrote is written again or lost.
+        if let Some(w) = ws.as_mut().filter(|w| w.session.source == source && reloaded.is_none()) {
+            let mut highlights = Vec::new();
+            for (name, bytes) in written {
+                match Kind::owning(&name) {
+                    Some(Kind::File(kind)) => w.session.note_written(kind, bytes),
+                    Some(Kind::Highlights) => highlights.push((name, bytes)),
+                    None => {}
+                }
+            }
+            w.session.note_written_highlights(&highlights);
+        }
+        if let Some(mut new) = reloaded {
             self.saved_at.retain(|(s, _)| *s != source);
             self.saved_at.push((source.clone(), revision));
             match ws.as_mut() {
                 // Edited while it saved (on another screen): the edits stay, and
                 // only the files edited since the snapshot are still unsaved.
-                Some(w) if w.session.revision() != revision => {
-                    w.session.adopt_saved(&new.session);
+                Some(w) if edited_meanwhile => {
+                    w.session.adopt_saved(&new.session, &hl_written);
                     if !w.session.dirty().is_empty() {
                         // Its draft holds the hashes of the files before the save.
                         self.drafts.refresh();
@@ -392,6 +411,11 @@ impl Controller {
                     }
                 }
                 _ => {
+                    // Highlights edits the save didn't write (none, when it wrote them all)
+                    // stay unsaved over the read-back.
+                    if let Some(w) = ws.as_ref() {
+                        new.session.carry_highlight_edits(&w.session, &hl_written);
+                    }
                     if let Some(note) = self.replace(ws, *new, out) {
                         fail_in(&mut run, note);
                     }

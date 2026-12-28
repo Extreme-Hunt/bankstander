@@ -1645,26 +1645,36 @@ fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, sr
     }
 }
 
-/// Writes the edited `files` to `target`, backing up each file it overwrites; a file that
-/// already holds its bytes is left alone ("Unchanged"). A game target also brings its
-/// copy in `current/<key>/` in line, and each file whose game file and copy both end up
-/// holding the saved bytes gets its sync record line (see `synced`); a save to a folder
-/// leaves the record alone. Refused, with nothing written, without root
-/// (`NoRoot`) and while the game runs (`GameRunning`) for a game target or a folder that
-/// is a PC client account folder (see `Layout::is_pc_account_dir`). A file is never
-/// written in a version `ok` doesn't allow, nor over a file now in another version (see
-/// `VersionRule::Keep`): checked at the write, whatever happened since the editor's own
-/// check, and the line says why. Backup retention prunes afterwards (see
-/// `retention::after`).
+/// Writes the edited `files` and the edited Highlights files `highlights` (each named
+/// `Highlights/<file>`; only those the edits touch) to `target`, backing up what it
+/// overwrites; a file that already holds its bytes is left alone ("Unchanged"; a
+/// Highlights file holding the same lines in another order too). A game target backs up
+/// every game file of the account first, as one set, makes a missing `Highlights/` as the
+/// game would (`Fs::create_game_dir`), brings its copy in `current/<key>/` in line, and
+/// each file whose game file and copy both end up holding the saved bytes gets its sync
+/// record line (`synced.txt`, or the Highlights record for a Highlights file); see
+/// `write_to_game`. A save to a folder backs up the files it overwrites as one set, the
+/// folder's whole Highlights set with them when it writes a Highlights file (a restore of
+/// that set puts back exactly the files there were), makes a missing `Highlights/`
+/// (`Fs::create_game_dir` in a folder the game writes, see
+/// `SaveTarget::needs_game_closed`), and leaves the record alone. Refused, with nothing
+/// written, without root (`NoRoot`) and while the game runs (`GameRunning`) for a game
+/// target or a folder that is a PC client account folder (see
+/// `Layout::is_pc_account_dir`). A file is never written in a version `ok` doesn't
+/// allow, nor over a file now in another version (see `VersionRule::Keep`): checked at
+/// the write, whatever happened since the editor's own check, and the line says why.
+/// Backup retention prunes afterwards (see `retention::after`).
 pub fn save_profile(
     fs: &dyn Fs,
     l: &Layout,
     target: &SaveTarget,
     files: &[(FileKind, Vec<u8>)],
+    highlights: &[(RelName, Vec<u8>)],
     now: DateTime<Utc>,
     ok: &Versions,
 ) -> Result<Report, Refused> {
-    with_retention(fs, l, save_files(fs, l, target, files, now, ok))
+    debug_assert!(highlights.iter().all(|(n, _)| folder_kind_of(n) == Some(Kind::Highlights)), "not a Highlights file");
+    with_retention(fs, l, save_files(fs, l, target, files, highlights, now, ok))
 }
 
 /// [`save_profile`]'s writes.
@@ -1673,6 +1683,7 @@ fn save_files(
     l: &Layout,
     target: &SaveTarget,
     files: &[(FileKind, Vec<u8>)],
+    highlights: &[(RelName, Vec<u8>)],
     now: DateTime<Utc>,
     ok: &Versions,
 ) -> Result<Report, Refused> {
@@ -1680,24 +1691,45 @@ fn save_files(
     match target {
         SaveTarget::Folder { dir, backup_dir } => {
             // The PC client writes its account folders on exit, over anything saved there.
-            if target.needs_game_closed(l) {
+            let game_rules = target.needs_game_closed(l);
+            if game_rules {
                 ensure_closed(fs)?;
             }
             // Each file to write, and what it overwrites: those backed up as one set first.
             let mut writes: Vec<(&Vec<u8>, PathBuf, String)> = Vec::new();
-            let mut over: Vec<(FileKind, Vec<u8>)> = Vec::new();
-            for (kind, data) in files {
-                let name = kind.file_name().to_string();
-                let dst = dir.join(&name);
-                let Some(disk) = checked_disk(fs, &dst, &RelName::of(*kind), data, VersionRule::Keep(ok), &mut rep, "") else { continue };
-                if disk.as_deref() == Some(data.as_slice()) {
+            let mut over: Vec<(RelName, Vec<u8>)> = Vec::new();
+            let all = files.iter().map(|(k, d)| (RelName::of(*k), d)).chain(highlights.iter().map(|(n, d)| (n.clone(), d)));
+            for (name, data) in all {
+                let dst = name.path_in(dir);
+                let Some(disk) = checked_disk(fs, &dst, &name, data, VersionRule::Keep(ok), &mut rep, "") else { continue };
+                if disk.as_deref().is_some_and(|d| same_content(&name, d, data)) {
                     rep.ok(format!("Unchanged: {name}"));
                     continue;
                 }
-                over.extend(disk.map(|d| (*kind, d)));
-                writes.push((data, dst, name));
+                over.extend(disk.map(|d| (name.clone(), d)));
+                writes.push((data, dst, name.to_string()));
             }
-            let set: Vec<(RelName, &[u8])> = over.iter().map(|(k, d)| (RelName::of(*k), d.as_slice())).collect();
+            // A Highlights file written: the folder's whole set is backed up, so a restore
+            // of it (exact for a folder kind) puts back every file there was.
+            let hl_shape = Kind::Highlights.shape();
+            let hl_dir = match &hl_shape {
+                Shape::Folder { dir: sub, .. } => dir.join(sub),
+                Shape::One(_) => dir.clone(),
+            };
+            let writes_hl = writes.iter().any(|(_, dst, _)| dst.parent() == Some(hl_dir.as_path()));
+            if writes_hl {
+                match read_set(fs, &hl_shape, dir) {
+                    Ok(set) => {
+                        over.retain(|(n, _)| folder_kind_of(n) != Some(Kind::Highlights));
+                        over.extend(set);
+                    }
+                    Err(e) => {
+                        rep.fail(format!("Could not read {} to back it up, so none was written: {}", shown(&hl_dir), why(&e)));
+                        return Ok(rep);
+                    }
+                }
+            }
+            let set: Vec<(RelName, &[u8])> = over.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
             match crate::backup::back_up(fs, backup_dir, &set, now, &Origin::Save) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
                 Err(e) => {
@@ -1705,13 +1737,27 @@ fn save_files(
                     return Ok(rep);
                 }
             }
+            // Its Highlights folder, made after the backup when missing: as the game makes
+            // it in a folder the game writes.
+            let mut hl_ready = true;
+            if writes_hl && !matches!(fs.is_dir(&hl_dir), Ok(true)) {
+                let made = if game_rules { fs.create_game_dir(&hl_dir) } else { fs.create_dir_all(&hl_dir) };
+                if let Err(e) = made {
+                    rep.fail(format!("{} could not be made: {}", shown(&hl_dir), why(&e)));
+                    hl_ready = false;
+                }
+            }
             for (data, dst, name) in writes {
+                if !hl_ready && dst.parent() == Some(hl_dir.as_path()) {
+                    continue;
+                }
                 write_target(fs, End::Edited(name), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, Before::Nothing, now, &mut rep);
             }
         }
         SaveTarget::Game(a) => {
-            let files: Vec<GameFile> = files.iter().map(|(k, d)| (RelName::of(*k), End::Edited(k.file_name().into()), d.as_slice())).collect();
-            write_to_game(fs, l, a, &files, &[], now, VersionRule::Keep(ok), &Origin::Save, &mut rep)?;
+            let mut game: Vec<GameFile> = files.iter().map(|(k, d)| (RelName::of(*k), End::Edited(k.file_name().into()), d.as_slice())).collect();
+            game.extend(highlights.iter().map(|(n, d)| (n.clone(), End::Edited(n.to_string()), d.as_slice())));
+            write_to_game(fs, l, a, &game, &[], now, VersionRule::Keep(ok), &Origin::Save, &mut rep)?;
         }
     }
     Ok(rep)
@@ -2069,7 +2115,7 @@ pub(crate) mod tests {
         assert!(matches!(SaveTarget::folder_in(&elsewhere, l.clone()).0, SaveTarget::Folder { .. }), "not the client's");
         let k = FileKind::EntrySwaps;
         let saved = b"1\nsaved\n".to_vec();
-        let rep = save_profile(&fs, &tl, &t, &[(k, saved.clone())], now(), &Versions::default()).unwrap();
+        let rep = save_profile(&fs, &tl, &t, &[(k, saved.clone())], &[], now(), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let sets = crate::backup::list_backups(&fs, &l, &pc_a());
         assert_eq!(sets.len(), 1);
@@ -2279,12 +2325,12 @@ pub(crate) mod tests {
     fn a_game_folder_gone_says_to_log_in_once() {
         let (fs, l) = seeded();
         fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], &[], now(), &crate::Versions::default()).unwrap();
         let dir = shown(&a().base(&l).unwrap());
         assert_eq!(fail_texts(&rep), [format!("{}: entryswaps.dat not written: its folder {dir} is gone from the game; log in with it once first", a().key())]);
         // A folder that isn't an account's says only what happened.
         let other = "/elsewhere/gone";
-        let rep = save_profile(&fs, &l, &SaveTarget::Folder { dir: other.into(), backup_dir: "/elsewhere/bk".into() }, &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Folder { dir: other.into(), backup_dir: "/elsewhere/bk".into() }, &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(fail_texts(&rep), [format!("entryswaps.dat not written: the folder {} is gone", shown(Path::new(other)))]);
     }
 
@@ -3157,7 +3203,7 @@ pub(crate) mod tests {
             .iter()
             .map(|k| if *k == FileKind::EntrySwapsAlt { (*k, bytes("game", &b(), *k)) } else { (*k, bytes("new", &b(), *k)) })
             .collect();
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &files, now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &files, &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
             assert_eq!(fs.get(&game_file(&l, &b(), k)).unwrap(), bytes("new", &b(), k));
@@ -3183,7 +3229,7 @@ pub(crate) mod tests {
         let new = bytes("new", &b(), k);
         // The earlier save wrote the game file only.
         fs.put(&game_file(&l, &b(), k), &new);
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), new, "the copy is brought in line");
         let mirror = Subject::Copied { from: End::Edited(k.file_name().into()), to: End::Copy { account: b(), path: l.current_path(&b(), k) } };
@@ -3191,14 +3237,14 @@ pub(crate) mod tests {
         assert_eq!(count_under(&fs, &backups(&b())), 0, "the old copy is not backed up");
         // In line already: nothing written.
         let before = snapshot(&fs);
-        save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], now(), &crate::Versions::default()).unwrap();
+        save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(snapshot(&fs), before);
         // An account without copies gets none.
         fs.put(&game_file(&l, &c(), k), &new);
         let fs = without(&fs, &cur_file(&l, &c(), k));
         let fs = without(&fs, &cur_file(&l, &c(), FileKind::EntrySwapsAlt));
         let fs = without(&fs, &cur_file(&l, &c(), FileKind::Preferences2));
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, new)], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, new)], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(!fs.is_dir(&l.current_copies(&c())).unwrap());
     }
@@ -3218,7 +3264,7 @@ pub(crate) mod tests {
         let stale = fs.read(Path::new(&dst)).unwrap();
         // The game writes its file as it exits, then the save's game check says closed.
         mem.put(&dst, b"written on exit");
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"1\nsaved\n".to_vec())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"1\nsaved\n".to_vec())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(mem.get(&dst).unwrap(), b"1\nsaved\n");
         let backed: Vec<Vec<u8>> = snapshot(&mem).into_iter().filter(|(p, _)| p.starts_with(&backups(&c())) && !is_mark(p)).filter_map(|(_, d)| d).collect();
@@ -3228,7 +3274,7 @@ pub(crate) mod tests {
         let fs = crate::cache::CachedFs::new(mem.clone());
         fs.read(Path::new(&dst)).unwrap();
         mem.put(&dst, b"written on exit again");
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"1\nsaved\n".to_vec())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"1\nsaved\n".to_vec())], &[], now(), &crate::Versions::default()).unwrap();
         assert!(!rep.lines.iter().any(|x| x.text.starts_with("Unchanged")), "{:#?}", rep.lines);
         assert_eq!(mem.get(&dst).unwrap(), b"1\nsaved\n");
     }
@@ -3237,7 +3283,7 @@ pub(crate) mod tests {
     fn save_game_never_creates_an_account_folder() {
         let (fs, l) = seeded();
         let ghost = AccountId::new(Place::U0, "42");
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(ghost.clone()), &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(ghost.clone()), &[(FileKind::EntrySwaps, b"1\nx\n".to_vec())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 1, "{:?}", rep.lines);
         assert!(!fs.is_dir(&ghost.base(&l).unwrap()).unwrap());
     }
@@ -3285,7 +3331,7 @@ pub(crate) mod tests {
         fs.set_root(false);
         let before = snapshot(&fs);
         let files = vec![(FileKind::EntrySwaps, b"1\nzzz\n".to_vec())];
-        assert_eq!(save_profile(&fs, &l, &SaveTarget::Game(c()), &files, now(), &crate::Versions::default()), Err(Refused::NoRoot));
+        assert_eq!(save_profile(&fs, &l, &SaveTarget::Game(c()), &files, &[], now(), &crate::Versions::default()), Err(Refused::NoRoot));
         assert_eq!(delete_account(&fs, &l, &a(), DeleteParts::ALL), Err(Refused::NoRoot));
         assert_eq!(delete_account(&fs, &l, &a(), DeleteParts::COPY), Err(Refused::NoRoot));
         assert_eq!(before, snapshot(&fs));
@@ -3304,13 +3350,13 @@ pub(crate) mod tests {
         let spelled = PathBuf::from(format!("{}/", norm(&dir).to_uppercase()));
         for dir in [dir, spelled] {
             let target = SaveTarget::Folder { dir: dir.clone(), backup_dir: l.backup_dir_for(&pc_a()) };
-            assert_eq!(save_profile(&fs, &l, &target, &files, now(), &crate::Versions::default()), Err(Refused::GameRunning), "{dir:?}");
+            assert_eq!(save_profile(&fs, &l, &target, &files, &[], now(), &crate::Versions::default()), Err(Refused::GameRunning), "{dir:?}");
         }
         assert_eq!(before, snapshot(&fs));
         fs.mkdir("/out");
         let other = SaveTarget::Folder { dir: PathBuf::from("/out"), backup_dir: PathBuf::from("/bk") };
-        assert_eq!(save_profile(&fs, &l, &other, &files, now(), &crate::Versions::default()).unwrap().failures, 0);
-        assert!(save_profile(&fs, &l, &SaveTarget::current(&l, &pc_a()), &files, now(), &crate::Versions::default()).is_ok(), "its copy is not the game's");
+        assert_eq!(save_profile(&fs, &l, &other, &files, &[], now(), &crate::Versions::default()).unwrap().failures, 0);
+        assert!(save_profile(&fs, &l, &SaveTarget::current(&l, &pc_a()), &files, &[], now(), &crate::Versions::default()).is_ok(), "its copy is not the game's");
     }
 
     #[test]
@@ -3319,7 +3365,7 @@ pub(crate) mod tests {
         fs.set_running(true);
         let before = snapshot(&fs);
         let files = vec![(FileKind::EntrySwaps, b"1\nzzz\n".to_vec())];
-        let r = save_profile(&fs, &l, &SaveTarget::Game(c()), &files, now(), &crate::Versions::default());
+        let r = save_profile(&fs, &l, &SaveTarget::Game(c()), &files, &[], now(), &crate::Versions::default());
         assert_eq!(r.unwrap_err(), Refused::GameRunning);
         assert_eq!(before, snapshot(&fs));
     }
@@ -3331,14 +3377,14 @@ pub(crate) mod tests {
         let files = vec![(FileKind::EntrySwaps, b"1\nabc\n".to_vec())];
         fs.put("/out/entryswaps.dat", b"1\nold\n");
         let target = SaveTarget::Folder { dir: PathBuf::from("/out"), backup_dir: PathBuf::from("/bk") };
-        let rep = save_profile(&fs, &l, &target, &files, now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &target, &files, &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0);
         assert_eq!(fs.get("/out/entryswaps.dat").unwrap(), b"1\nabc\n");
         assert_eq!(fs.get("/bk/2026-12-03_10-00-00Z/entryswaps.dat").unwrap(), b"1\nold\n");
         // current/<key>/ with game names.
         let cur = SaveTarget::current(&l, &b());
         fs.mkdir(&norm(&l.current_copies(&b())));
-        save_profile(&fs, &l, &cur, &files, now(), &crate::Versions::default()).unwrap();
+        save_profile(&fs, &l, &cur, &files, &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(fs.get(&cur_file(&l, &b(), FileKind::EntrySwaps)).unwrap(), b"1\nabc\n");
         assert!(cur.is_current_of(&l, &b()) && !cur.is_current_of(&l, &a()));
         assert!(!target.is_current_of(&l, &b()));
@@ -3483,7 +3529,7 @@ pub(crate) mod tests {
         // A game save: the game files' snapshot is one whole round, and b's copies, edited
         // since their pull ("next"), share the next one.
         let files: Vec<(FileKind, Vec<u8>)> = FileKind::ALL.iter().map(|k| (*k, bytes("new", &b(), *k))).collect();
-        save_profile(&fs, &l, &SaveTarget::Game(b()), &files, now(), &crate::Versions::default()).unwrap();
+        save_profile(&fs, &l, &SaveTarget::Game(b()), &files, &[], now(), &crate::Versions::default()).unwrap();
         let sets = crate::backup::list_backups(&fs, &l, &b());
         let shape: Vec<(u32, usize)> = sets.iter().map(|s| (s.round, s.files.len())).collect();
         assert_eq!(shape, [(2, 3), (1, 3)]);
@@ -3555,7 +3601,7 @@ pub(crate) mod tests {
         assert_eq!(pruned(&rep), [(a(), 1, at(&old[2]), at(&old[2]))]);
         // A game save backs up the game file: one more, the oldest goes.
         let files = vec![(FileKind::EntrySwaps, b"1\nsaved\n".to_vec())];
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &files, now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &files, &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let left = swaps_backups(&fs, &a());
         assert_eq!(left.len(), 5);
@@ -3929,6 +3975,213 @@ pub(crate) mod tests {
         format!("{name} {game:016x} {}\n", copy.map_or_else(|| "-".to_string(), |c| format!("{c:016x}")))
     }
 
+    // ---- Saving Highlights edits (Task 5.4) ----
+
+    const HL_GROUPS: &[u8] = br#"{"6":["2|Testwick Clerk|Talk-to||||||||"]}"#;
+    const HL_REGION: &[u8] = br#"{"6":["0,3,5","1,10,0"]}"#;
+    const HL_GROUPS_NEW: &[u8] = br#"{"6":["2|Testwick Clerk|Talk-to||||||||","2|Testmoor Elf|||||||||"]}"#;
+
+    /// The path of a `Counting` log line `x` of method `what`, as `norm` gives it.
+    fn logged(x: &str, what: &str) -> Option<String> {
+        let rest = x.strip_prefix(what)?.strip_prefix(' ')?;
+        Some(norm(Path::new(&rest.trim_matches('"').replace("\\\\", "/"))))
+    }
+
+    /// `a`'s game Highlights file `name`.
+    fn game_hl_path(l: &Layout, acct: &AccountId, name: &str) -> String {
+        norm(&hl(name).path_in(&acct.base(l).unwrap()))
+    }
+
+    /// The seeded accounts, `a` with two Highlights files, pulled (copies and records).
+    fn seeded_hl() -> (MemFs, Layout) {
+        let (fs, l) = seeded();
+        fs.put(&game_hl_path(&l, &a(), "groups_hl.json"), HL_GROUPS);
+        fs.put(&game_hl_path(&l, &a(), "50_50_thl.json"), HL_REGION);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        (fs, l)
+    }
+
+    /// A save of one edited Highlights file writes that file alone (and its copy): the
+    /// other Highlights file and the three files are left as they are; one holding the
+    /// same lines in another order is "Unchanged", not written.
+    #[test]
+    fn save_writes_only_touched_files() {
+        let (fs, l) = seeded_hl();
+        let before = snapshot(&fs);
+        let later = now() + chrono::Duration::minutes(1);
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_hl_path(&l, &a(), "groups_hl.json")).unwrap(), HL_GROUPS_NEW);
+        assert_eq!(fs.get(&hl_copy(&l, &a(), "groups_hl.json")).unwrap(), HL_GROUPS_NEW, "its copy brought in line");
+        let backups = backups(&a());
+        let changed: Vec<String> = snapshot(&fs)
+            .into_iter()
+            .filter(|(p, d)| !before.contains(&(p.clone(), d.clone())) && !p.starts_with(&backups) && !p.ends_with("synced-highlights.txt"))
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(changed, [game_hl_path(&l, &a(), "groups_hl.json"), hl_copy(&l, &a(), "groups_hl.json")].iter().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), "only the touched file and its copy");
+        let to: Vec<String> = rep.lines.iter().filter_map(|x| match &x.subject {
+            Some(Subject::Copied { to: End::Game { name, .. }, .. }) => Some(name.to_string()),
+            _ => None,
+        }).collect();
+        assert_eq!(to, ["Highlights/groups_hl.json"]);
+        // The same lines in another order: unchanged, nothing written.
+        let before = snapshot(&fs);
+        let reordered = br#"{"6":["2|Testmoor Elf|||||||||","2|Testwick Clerk|Talk-to||||||||"]}"#.to_vec();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &[(hl("groups_hl.json"), reordered)], later + chrono::Duration::minutes(1), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(rep.lines.iter().any(|x| x.text == "Unchanged: Highlights/groups_hl.json"), "{:#?}", rep.lines);
+        assert_eq!(snapshot(&fs), before, "nothing written, nothing backed up");
+    }
+
+    /// Every game file of the account, the Highlights set whole, is backed up as one set
+    /// before the first Highlights write.
+    #[test]
+    fn snapshot_before_any_highlight_write() {
+        let (fs, l) = seeded_hl();
+        let counted = crate::fs::counting::Counting::new(fs);
+        let fs = &counted.inner;
+        let later = now() + chrono::Duration::minutes(1);
+        let rep = save_profile(&counted, &l, &SaveTarget::Game(a()), &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let log = counted.log();
+        let game_write = log.iter().position(|x| logged(x, "write").as_deref() == Some(game_hl_path(&l, &a(), "groups_hl.json").as_str())).unwrap_or_else(|| panic!("{log:#?}"));
+        let backup_dir = norm(&l.backup_dir_for(&a()));
+        let last_backup = log.iter().rposition(|x| logged(x, "write").is_some_and(|p| p.starts_with(&backup_dir))).expect("a backup written");
+        assert!(last_backup < game_write, "every backup before the write: {log:#?}");
+        let set = &crate::backup::list_backups(fs, &l, &a())[0];
+        let names: Vec<String> = set.files.iter().map(|f| f.name.to_string()).collect();
+        assert_eq!(names, ["entryswaps.dat", "entryswapsalt.dat", "preferences2.dat", "Highlights/50_50_thl.json", "Highlights/groups_hl.json"]);
+        assert!(set.recorded.contains(&Kind::Highlights), "the Highlights set whole");
+        let held = set.files.iter().find(|f| f.name == hl("groups_hl.json")).unwrap();
+        assert_eq!(fs.get(&norm(&held.path)).unwrap(), HL_GROUPS, "as it was before the save");
+        // The backup failing: nothing written.
+        let (fs, l) = seeded_hl();
+        fs.fail_writes_under(&backups(&a()));
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_hl_path(&l, &a(), "groups_hl.json")).unwrap(), HL_GROUPS, "not written without its backup");
+    }
+
+    /// While the game runs (or without root) a Highlights save writes nothing anywhere: the
+    /// game target, and a PC client account folder opened as a folder.
+    #[test]
+    fn refused_while_game_runs_nothing_written() {
+        let (fs, l) = seeded_hl();
+        fs.put(&game_hl_path(&l, &pc_a(), "groups_hl.json"), HL_GROUPS);
+        fs.set_running(true);
+        let before = snapshot(&fs);
+        let hl_files = [(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())];
+        assert_eq!(save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &hl_files, now(), &Versions::default()), Err(Refused::GameRunning));
+        let pc = SaveTarget::Folder { dir: pc_a().base(&l).unwrap(), backup_dir: l.backup_dir_for(&pc_a()) };
+        assert_eq!(save_profile(&fs, &l, &pc, &[], &hl_files, now(), &Versions::default()), Err(Refused::GameRunning));
+        fs.set_running(false);
+        fs.set_root(false);
+        assert_eq!(save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &hl_files, now(), &Versions::default()), Err(Refused::NoRoot));
+        assert_eq!(snapshot(&fs), before, "nothing written, nothing backed up");
+    }
+
+    /// A Highlights save gives its file its line in `synced-highlights.txt` (game and copy
+    /// hold the saved bytes); `synced.txt` stays byte for byte.
+    #[test]
+    fn synced_highlights_line_written_synced_txt_untouched() {
+        let (fs, l) = seeded_hl();
+        let synced = fs.get(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()))).unwrap();
+        let later = now() + chrono::Duration::minutes(1);
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!((rep.failures, rep.record_failures), (0, 0), "{:#?}", rep.lines);
+        assert_eq!(fs.get(&norm(&crate::synced::record_path(&crate::synced::SYNCED, &l, &a()))).unwrap(), synced, "synced.txt byte for byte");
+        let h = sync_hash(&hl("groups_hl.json"), HL_GROUPS_NEW);
+        let record = hl_record_of(&fs, &l, &a()).unwrap();
+        assert!(record.contains(&line("Highlights/groups_hl.json", h, Some(h))), "{record}");
+        let region = sync_hash(&hl("50_50_thl.json"), HL_REGION);
+        assert!(record.contains(&line("Highlights/50_50_thl.json", region, Some(region))), "the other file's line as it was: {record}");
+    }
+
+    /// A file of a region the game has no file for is made; a game without `Highlights/`
+    /// gets it made as the game would (`create_game_dir`), after the snapshot.
+    #[test]
+    fn new_region_uses_create_game_dir() {
+        let (fs, l) = seeded();
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        let counted = crate::fs::counting::Counting::new(fs);
+        let fs = &counted.inner;
+        let later = now() + chrono::Duration::minutes(1);
+        let region = br#"{"6":["0,54,18"]}"#.to_vec();
+        let rep = save_profile(&counted, &l, &SaveTarget::Game(a()), &[], &[(hl("45_51_thl.json"), region.clone())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_hl_path(&l, &a(), "45_51_thl.json")).unwrap(), region);
+        let dir = format!("{}/Highlights", norm(&a().base(&l).unwrap()));
+        let log = counted.log();
+        let made = log.iter().position(|x| x.starts_with("create_game_dir") && x.contains("Highlights")).unwrap_or_else(|| panic!("made with create_game_dir: {log:#?}"));
+        assert!(!log.iter().any(|x| logged(x, "create_dir_all").as_deref() == Some(dir.as_str())), "never create_dir_all in the game: {log:#?}");
+        let backup_dir = norm(&l.backup_dir_for(&a()));
+        let snap = log.iter().position(|x| logged(x, "write").is_some_and(|p| p.starts_with(&backup_dir))).expect("the snapshot");
+        assert!(snap < made, "after the snapshot: {log:#?}");
+        assert_eq!(fs.get(&hl_copy(&l, &a(), "45_51_thl.json")).unwrap(), region, "its copy too");
+        // With `Highlights/` there, a new region file needs no folder made.
+        counted.reset();
+        let rep = save_profile(&counted, &l, &SaveTarget::Game(a()), &[], &[(hl("50_50_thl.json"), HL_REGION.to_vec())], later + chrono::Duration::minutes(1), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(counted.of("create_game_dir"), 0);
+    }
+
+    /// A save into an opened folder that writes one Highlights file backs up the folder's
+    /// whole Highlights set with it (a restore of the set, exact for the kind, gives back
+    /// every file); a folder without `Highlights/` gets it made (as the game would in a
+    /// PC client account folder); the sync records are left alone.
+    #[test]
+    fn folder_save_backs_up_whole_set() {
+        let (fs, l) = seeded_hl();
+        let target = SaveTarget::current(&l, &a());
+        let SaveTarget::Folder { dir, backup_dir } = target.clone() else { panic!() };
+        fs.put(&norm(&dir.join("Highlights").join("a.hl")), b"older form");
+        let records = (hl_record_of(&fs, &l, &a()), record_of(&fs, &l, &a()));
+        let later = now() + chrono::Duration::minutes(1);
+        let rep = save_profile(&fs, &l, &target, &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&hl_copy(&l, &a(), "groups_hl.json")).unwrap(), HL_GROUPS_NEW);
+        assert_eq!(backup_dir, l.backup_dir_for(&a()));
+        let sets = crate::backup::list_backups(&fs, &l, &a());
+        let newest = sets.iter().find(|s| s.at == later).expect("the save's set");
+        let names: Vec<String> = newest.files.iter().map(|f| f.name.to_string()).collect();
+        assert_eq!(names, ["Highlights/50_50_thl.json", "Highlights/a.hl", "Highlights/groups_hl.json"], "the whole set, the three files not written");
+        assert!(newest.recorded.contains(&Kind::Highlights));
+        let held = newest.files.iter().find(|f| f.name == hl("groups_hl.json")).unwrap();
+        assert_eq!(fs.get(&norm(&held.path)).unwrap(), HL_GROUPS);
+        assert_eq!((hl_record_of(&fs, &l, &a()), record_of(&fs, &l, &a())), records, "a folder save leaves the records alone");
+        let to: Vec<String> = rep.lines.iter().filter_map(|x| match &x.subject {
+            Some(Subject::Copied { from: End::Edited(n), to: End::File(_) } | Subject::Created { from: End::Edited(n), to: End::File(_) }) => Some(n.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(to, ["Highlights/groups_hl.json"]);
+        // A folder with no `Highlights/`: made (no game rules: create_dir_all), nothing of
+        // it backed up.
+        fs.mkdir("/out");
+        fs.put("/out/entryswaps.dat", b"1\nold\n");
+        let out = SaveTarget::Folder { dir: PathBuf::from("/out"), backup_dir: PathBuf::from("/bk") };
+        let counted = crate::fs::counting::Counting::new(fs);
+        let fs = &counted.inner;
+        let rep = save_profile(&counted, &l, &out, &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get("/out/Highlights/groups_hl.json").unwrap(), HL_GROUPS_NEW);
+        assert_eq!((counted.of("create_dir_all"), counted.of("create_game_dir")), (1, 0));
+        // A PC client account folder opened as a folder: made as the game would.
+        let pc = SaveTarget::Folder { dir: pc_a().base(&l).unwrap(), backup_dir: l.backup_dir_for(&pc_a()) };
+        counted.reset();
+        let rep = save_profile(&counted, &l, &pc, &[], &[(hl("groups_hl.json"), HL_GROUPS_NEW.to_vec())], later, &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_hl_path(&l, &pc_a(), "groups_hl.json")).unwrap(), HL_GROUPS_NEW);
+        assert_eq!(counted.of("create_game_dir"), 1);
+        // A Highlights folder that can't be read: nothing written (it can't be backed up).
+        fs.fail_reads_under(&norm(&dir.join("Highlights").join("a.hl")));
+        let before = snapshot(fs);
+        let rep = save_profile(fs, &l, &target, &[(FileKind::EntrySwaps, b"1\nnew\n".to_vec())], &[(hl("groups_hl.json"), HL_GROUPS.to_vec())], later + chrono::Duration::minutes(2), &Versions::default()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        fs.clear_failures();
+        assert_eq!(snapshot(fs), before, "nothing written");
+    }
+
     /// `synced.txt` keeps the three game files' lines only, byte for byte as before, so an
     /// older version still reads it; a Highlights file's line goes to its own record.
     #[test]
@@ -4234,7 +4487,7 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let k = FileKind::EntrySwaps;
         let saved = b"1\nsaved\n".to_vec();
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], &[], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
         let alt = hex(&bytes("game", &a(), FileKind::EntrySwapsAlt));
@@ -4246,7 +4499,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &a(), k), &saved);
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], &[], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
     }
@@ -4259,7 +4512,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         let k = FileKind::EntrySwaps;
         let new = bytes("new", &b(), k);
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], now(), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], &[], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&b())) && !is_mark(p)).collect();
         assert_eq!(made.len(), 3, "the game's three files, nothing of the copy: {made:?}");
@@ -4285,11 +4538,11 @@ pub(crate) mod tests {
         let k = FileKind::EntrySwaps;
         let newest = |a: &AccountId| list_backups(&fs, &l, a).first().map(|s| s.origin.clone()).unwrap();
         let t = |m: i64| now() + chrono::Duration::minutes(m);
-        save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], t(1), &crate::Versions::default()).unwrap();
+        save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], &[], t(1), &crate::Versions::default()).unwrap();
         assert_eq!(newest(&b()), Some(Origin::Save));
         let (dir, backup_dir) = (PathBuf::from("/folder"), PathBuf::from("/folder-backups"));
         fs.put(&norm(&dir.join(k.file_name())), b"1\nold\n");
-        save_profile(&fs, &l, &SaveTarget::Folder { dir, backup_dir: backup_dir.clone() }, &[(k, b"1\nnew\n".to_vec())], t(2), &crate::Versions::default()).unwrap();
+        save_profile(&fs, &l, &SaveTarget::Folder { dir, backup_dir: backup_dir.clone() }, &[(k, b"1\nnew\n".to_vec())], &[], t(2), &crate::Versions::default()).unwrap();
         let set = crate::backup::grouped(&backup_dir, fs.list_entries_deep(&backup_dir).unwrap());
         assert_eq!(set.iter().map(|s| s.origin.clone()).collect::<Vec<_>>(), [Some(Origin::Save)]);
         back_up_now(&fs, &l, &a(), t(3)).unwrap();
@@ -4320,14 +4573,14 @@ pub(crate) mod tests {
             let before = record_of(&fs, &l, &a()).unwrap();
             let fail = if blocked { game_file(&l, &a(), k) } else { cur_file(&l, &a(), k) };
             fs.fail_writes_under(&fail);
-            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
+            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], &[], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
             assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
             assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "game written: {}", !blocked);
         }
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let before = record_of(&fs, &l, &a()).unwrap();
-        let rep = save_profile(&fs, &l, &SaveTarget::current(&l, &a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::current(&l, &a()), &[(k, saved.clone())], &[], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), saved);
         assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "a save to the copies is an edit the warnings protect");
@@ -4401,7 +4654,7 @@ pub(crate) mod tests {
             for target in [SaveTarget::Game(a()), SaveTarget::current(&l, &a())] {
                 let dst = target_file(&l, &target, k);
                 fs.put(&dst, SWAPS_V2);
-                let rep = save_profile(&fs, &l, &target, &[(k, SWAPS_V1.to_vec())], now(), &ok).unwrap();
+                let rep = save_profile(&fs, &l, &target, &[(k, SWAPS_V1.to_vec())], &[], now(), &ok).unwrap();
                 assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
                 let line = "entryswaps.dat is version 2 on disk and the changes are version 1; it was not written over";
                 assert!(fail_texts(&rep).iter().any(|t| t.contains(line)), "{:#?}", rep.lines);
@@ -4421,7 +4674,7 @@ pub(crate) mod tests {
         for disk in [&b"1\nWithdraw"[..], b"Withdraw\n", b""] {
             let (fs, l) = seeded();
             fs.put(&game_file(&l, &a(), k), disk);
-            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, SWAPS_V1.to_vec())], now(), &Versions::default()).unwrap();
+            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, SWAPS_V1.to_vec())], &[], now(), &Versions::default()).unwrap();
             assert_eq!(rep.failures, 0, "{disk:?}: {:#?}", rep.lines);
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), SWAPS_V1);
             let backup = format!("{}2026-12-03_10-00-00Z/entryswaps.dat", backups(&a()));
@@ -4440,12 +4693,12 @@ pub(crate) mod tests {
         for target in [SaveTarget::Game(a()), SaveTarget::current(&l, &a())] {
             let dst = target_file(&l, &target, k);
             fs.put(&dst, SWAPS_V2);
-            let rep = save_profile(&fs, &l, &target, &[(k, edited.clone())], now(), &Versions::default()).unwrap();
+            let rep = save_profile(&fs, &l, &target, &[(k, edited.clone())], &[], now(), &Versions::default()).unwrap();
             assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
             assert!(fail_texts(&rep).iter().any(|t| t.contains("entryswaps.dat is version 2, not accepted for editing yet; it was not written")), "{:#?}", rep.lines);
             assert_eq!(fs.get(&dst).unwrap(), SWAPS_V2);
             // Accepted, it is written.
-            let rep = save_profile(&fs, &l, &target, &[(k, edited.clone())], now(), &accepting(&[(crate::Format::Swaps, "2")])).unwrap();
+            let rep = save_profile(&fs, &l, &target, &[(k, edited.clone())], &[], now(), &accepting(&[(crate::Format::Swaps, "2")])).unwrap();
             assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
             assert_eq!(fs.get(&dst).unwrap(), edited);
         }
@@ -4599,7 +4852,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         let before = game_now(&fs, &l, &b());
         let k = FileKind::EntrySwaps;
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], now(), &Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], &[], now(), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(sets_of(&fs, &l, &b()), vec![before], "one set of the three files as they were");
     }
@@ -4639,7 +4892,7 @@ pub(crate) mod tests {
         let before = game_now(&fs, &l, &b());
         assert_eq!(before.len(), 2);
         let k = FileKind::EntrySwaps;
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], now(), &Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], &[], now(), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(sets_of(&fs, &l, &b()), vec![before]);
     }
@@ -4650,7 +4903,7 @@ pub(crate) mod tests {
     fn a_snapshot_like_the_newest_set_makes_none() {
         let k = FileKind::EntrySwaps;
         let save = |fs: &MemFs, l: &Layout, tag: &str, secs: i64| {
-            let rep = save_profile(fs, l, &SaveTarget::Game(b()), &[(k, bytes(tag, &b(), k))], now() + chrono::Duration::seconds(secs), &Versions::default()).unwrap();
+            let rep = save_profile(fs, l, &SaveTarget::Game(b()), &[(k, bytes(tag, &b(), k))], &[], now() + chrono::Duration::seconds(secs), &Versions::default()).unwrap();
             assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
             rep
         };
@@ -4782,12 +5035,12 @@ pub(crate) mod tests {
             fs.put(&cur_file(&l, &a(), k), &mine);
             let later = now() + chrono::Duration::seconds(5);
             let rep = match how {
-                "save" => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], later, &Versions::default()).unwrap(),
+                "save" => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], &[], later, &Versions::default()).unwrap(),
                 "restore" => {
                     let set = crate::restore::tests::set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
                     crate::restore::restore_to_game(&fs, &l, &a(), &set, later, &Versions::default()).unwrap()
                 }
-                _ => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("game", &a(), k))], later, &Versions::default()).unwrap(),
+                _ => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("game", &a(), k))], &[], later, &Versions::default()).unwrap(),
             };
             assert_eq!(rep.failures, 0, "{how}: {:#?}", rep.lines);
             assert_eq!(copy_backups(&fs, &mine), 1, "{how}: the edited copy is backed up");
@@ -4796,7 +5049,7 @@ pub(crate) mod tests {
         // A copy as synced: nothing of it is backed up.
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], &[], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(count_under(&fs, &backups(&a())), 3, "the snapshot only");
     }
@@ -4841,7 +5094,7 @@ pub(crate) mod tests {
             } else {
                 fs.fail_reads_under(&record);
             }
-            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], &[], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
             assert_eq!(fs.paths().iter().filter(|p| stem(p)).count(), 2, "{how}: the snapshot's and the copy's: {:#?}", rep.lines);
             assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("new", &a(), k), "{how}: then brought in line");
         }
@@ -4849,7 +5102,7 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let copy = cur_file(&l, &a(), k);
         fs.fail_reads_under(&copy);
-        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], &[], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
         assert!(rep.failures > 0, "an unreadable copy is not overwritten: {:#?}", rep.lines);
         fs.clear_failures();
         assert_ne!(fs.get(&copy).unwrap(), bytes("new", &a(), k), "the copy is left as it was");
@@ -5196,7 +5449,7 @@ pub(crate) mod tests {
             got += &told(restore_to_game(&fs, &l, &a(), &old_set, minutes(7), &none()));
             // A save to the game: one file changed, one the same.
             let saves = [(FileKind::EntrySwaps, b"1\nsaved\n".to_vec()), (FileKind::Preferences2, fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap())];
-            got += &told(save_profile(&fs, &l, &SaveTarget::Game(a()), &saves, minutes(8), &none()));
+            got += &told(save_profile(&fs, &l, &SaveTarget::Game(a()), &saves, &[], minutes(8), &none()));
             let want = concat!(
                 "+ u0-5555555555555555555: entryswaps.dat -> current/u0-5555555555555555555/\n",
                 "+ u0-5555555555555555555: entryswapsalt.dat -> current/u0-5555555555555555555/\n",

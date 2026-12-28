@@ -61,9 +61,11 @@ impl Controller {
                 }
             }
             // Its Highlights read again first, with its three files (the reads of them
-            // below cost nothing more), and its Highlights edits rebased on them.
+            // below cost nothing more), and its Highlights edits rebased on them. Files
+            // of it the edits no longer apply to are asked about before a save.
             let highlights = w.read_highlights(fs);
             w.session.rebase_highlights(highlights.0.clone(), highlights.1.clone());
+            let kept = w.session.highlights_kept();
             let dirty = w.session.dirty();
             let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
                 w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(&Kind::File(*k)));
@@ -73,7 +75,7 @@ impl Controller {
             let (mut merged, mut conflicts) = (Vec::new(), Vec::new());
             for kind in edited {
                 if quiet {
-                    conflicts.push(Conflict { kind, clashes: None, gone: false, versions: None });
+                    conflicts.push(Conflict { kind: Kind::File(kind), clashes: None, gone: false, versions: None, kept: Vec::new() });
                     continue;
                 }
                 // A merge with clashes is only tried here: the session takes it once
@@ -85,6 +87,9 @@ impl Controller {
                     }
                     Err(c) => conflicts.push(c),
                 }
+            }
+            if !quiet && !kept.is_empty() {
+                conflicts.push(Conflict { kind: Kind::Highlights, clashes: None, gone: false, versions: None, kept });
             }
             if let Check::Save(then) = &check {
                 let unchanged = reloaded.is_empty() && merged.is_empty() && conflicts.is_empty();
@@ -112,7 +117,7 @@ impl Controller {
         let c = resolve.left.remove(0);
         match (keep, c.clashes) {
             (false, _) => resolve.use_game.push(c.kind),
-            (true, Some(clashes)) => resolve.keep.push((c.kind, clashes)),
+            (true, Some(clashes)) => resolve.keep.extend(c.kind.single().map(|k| (k, clashes))),
             (true, None) => {}
         }
         if !resolve.left.is_empty() {
@@ -137,7 +142,18 @@ impl Controller {
                 }
             }
             let check = Check::Save(then);
-            w.session.reload_kinds(fs, &w.layout, &use_game);
+            let files: Vec<FileKind> = use_game.iter().filter_map(Kind::single).collect();
+            w.session.reload_kinds(fs, &w.layout, &files);
+            // Its Highlights read again (the game may have written them since it was
+            // asked); "Use the game's" for them drops the edits of the files the game's
+            // version can't take. Any such file left is asked about again.
+            let highlights = w.read_highlights(fs);
+            w.session.rebase_highlights(highlights.0.clone(), highlights.1.clone());
+            if use_game.contains(&Kind::Highlights) {
+                let kept = w.session.highlights_kept();
+                w.session.drop_highlight_edits(&kept);
+                w.session.rebase_highlights(highlights.0.clone(), highlights.1.clone());
+            }
             // Read again since it was asked about: if the game has written it since, so
             // that what clashes (or whether it can be merged) is not what was asked, it is
             // asked about again; the save waits for that.
@@ -148,7 +164,11 @@ impl Controller {
                     Err(c) => conflicts.push(c),
                 }
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts, check, highlights: None }
+            let kept = w.session.highlights_kept();
+            if !kept.is_empty() {
+                conflicts.push(Conflict { kind: Kind::Highlights, clashes: None, gone: false, versions: None, kept });
+            }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts, check, highlights: Some(highlights) }
         });
     }
 
@@ -196,10 +216,11 @@ impl Controller {
         let (drafts, clock, ok) = (self.drafts.clone(), self.clock.clone(), self.accepted.versions().clone());
         self.start("Saving, then copying…", move |fs| {
             let (revision, source, at) = (w.session.revision(), w.session.source.clone(), clock.now());
-            let SaveRun { mut run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
+            let SaveRun { mut run, reloaded, written, hl_base } = save_run(fs, &w, title, &drafts, at);
+            let hl_base = Some(hl_base);
             if reloaded.is_none() {
                 run.title.push_str("; nothing copied");
-                return Job::Saved(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written });
+                return Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written, hl_base }));
             }
             let result = sync_op(fs, &l, next, clock.now(), &ok).map_err(Refusal::from);
             // The copy may write the saved session's files.
@@ -208,7 +229,7 @@ impl Controller {
             let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
             let mut changed = saved_accounts(&w);
             changed.extend(next_accounts);
-            let job = Job::Saved(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written: Vec::new() });
+            let job = Job::Saved(Box::new(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written, hl_base }));
             with_status(fs, &l, job, &changed, false)
         });
     }
@@ -252,16 +273,16 @@ fn snapshot(ws: &Option<Workspace>) -> Option<Workspace> {
 fn refused_save(fs: &dyn Fs, w: &Workspace, title: String, at: chrono::DateTime<chrono::Utc>, then: Option<Then>, r: Refused) -> Job {
     let run = Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result: Err(Refusal::from(r)) };
     let source = w.session.source.clone();
-    let job = Job::Saved(Saved { run, reloaded: None, copied: None, revision: w.session.revision(), source, at, then, written: Vec::new() });
+    let job = Job::Saved(Box::new(Saved { run, reloaded: None, copied: None, revision: w.session.revision(), source, at, then, written: Vec::new(), hl_base: None }));
     with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 
 /// Saves `w` at `at` (see `save_run`), with what an account read finds about its account
 /// now (see `with_status`); `then` follows a save that went through.
 fn save_job(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>, then: Option<Then>) -> Job {
-    let SaveRun { run, reloaded, written } = save_run(fs, w, title, drafts, at);
+    let SaveRun { run, reloaded, written, hl_base } = save_run(fs, w, title, drafts, at);
     let source = w.session.source.clone();
-    let job = Job::Saved(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written });
+    let job = Job::Saved(Box::new(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written, hl_base: Some(hl_base) }));
     with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 

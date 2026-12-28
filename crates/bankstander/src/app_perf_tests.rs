@@ -116,6 +116,44 @@ fn save_cost() {
     assert_eq!(got.cmds, SAVE_CMDS, "{got}");
 }
 
+/// Save of one edited Highlights file (a tag), alone and with an edited swaps file: the
+/// disk check, the save (the snapshot, the game file and its copy, the Highlights record)
+/// and the status it changed, in the same one job as a save of one file. The account has
+/// a Highlights file already (its folder there).
+#[test]
+fn save_highlights_cost() {
+    let run = |with_swaps: bool| {
+        let (fs, l) = perf_fs();
+        let main = AccountId::fixture(Place::U0);
+        let groups = format!("{}/Highlights/groups_hl.json", main.base(&l).unwrap().to_string_lossy().replace('\\', "/"));
+        fs.inner.put(&groups, br#"{"6":["2|Zz Game||||||||||"]}"#);
+        let mut h = phone_counted(if with_swaps { "perf-save-hl-swaps" } else { "perf-save-hl" }, fs.clone(), l);
+        open_game(&mut h, "Test Main · Personal");
+        let got = cost(&mut h, &fs, |h| {
+            let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+            assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+            if with_swaps {
+                crate::test_support::edit_swaps(s, false, |f| {
+                    f.lines.remove(0);
+                });
+            }
+            show(h, Screen::Swaps);
+            press_button(h, "Save");
+        });
+        assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+        assert!(fs.inner.get(&groups).is_some_and(|d| String::from_utf8_lossy(&d).contains("Testwick Clerk")));
+        got
+    };
+    let alone = run(false);
+    eprintln!("PERF save, 1 Highlights file: {alone}");
+    assert_eq!(alone.jobs, SAVE_JOBS, "{alone}");
+    assert_eq!(alone.cmds, SAVE_HL_CMDS, "{alone}");
+    let both = run(true);
+    eprintln!("PERF save, swaps and 1 Highlights file: {both}");
+    assert_eq!(both.jobs, SAVE_JOBS, "{both}");
+    assert_eq!(both.cmds, SAVE_BOTH_CMDS, "{both}");
+}
+
 /// Opening an account, and the quiet disk check on coming back: each reads its
 /// Highlights with its three files, and costs the same with Highlights files as with none
 /// (the folder listed, then its files read in the batch with the three).
@@ -367,6 +405,13 @@ const OPEN_CMDS: usize = 19;
 const CHECK_CMDS: usize = 2;
 const SAVE_JOBS: usize = 1;
 const SAVE_CMDS: usize = 27;
+// A save of Highlights edits (Task 5.4), its folder there: as a save of one file, with
+// the snapshot's one more file (the account's Highlights file, one write), and the copy's
+// `Highlights/` checked before its file is written there (one `is_dir`); the Highlights
+// record is its own file, written instead of `synced.txt`. With an edited swaps file too:
+// that file's game write, copy write and `synced.txt` write besides.
+const SAVE_HL_CMDS: usize = 29;
+const SAVE_BOTH_CMDS: usize = 32;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 70;
 // A Copy that writes the source's open, edited copy reads that copy's Highlights again

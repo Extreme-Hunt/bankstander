@@ -215,8 +215,9 @@ enum Action {
 struct Resolve {
     /// Still to ask about, the one asked now first.
     left: Vec<Conflict>,
-    /// Answered "Use the game's": read again (their edits dropped) before the save.
-    use_game: Vec<FileKind>,
+    /// Answered "Use the game's": read again (their edits dropped) before the save; the
+    /// Highlights: the edits of its files the game's version can't take dropped.
+    use_game: Vec<Kind>,
     /// Answered "Keep my changes" where the game's version can be merged with, and the
     /// clashes asked about: merged (the user's version of what clashed) before the save,
     /// or asked about again if the game's version has changed what clashes.
@@ -229,13 +230,16 @@ struct Resolve {
 /// game both changed (see `Session::merge_with_disk`), or `None` when the game's version
 /// can't be merged with (it doesn't read, say, or is `gone`: deleted). `versions`: the
 /// game's file is now in another version than the one read (mine, the game's): it is
-/// never merged with or written over.
+/// never merged with or written over. For the Highlights, `kept` names the files of it
+/// whose edits the game's version can't take (see `Session::highlights_kept`): those are
+/// never written over, so only "Use the game's" is offered.
 #[derive(Debug, Clone)]
 struct Conflict {
-    kind: FileKind,
+    kind: Kind,
     clashes: Option<Vec<String>>,
     gone: bool,
     versions: Option<(String, String)>,
+    kept: Vec<String>,
 }
 
 impl Conflict {
@@ -250,7 +254,7 @@ impl Conflict {
                 let path = session::file_path(l, &s.source, kind);
                 let gone = path.as_ref().is_some_and(|p| matches!(fs.info(p), Ok(None)));
                 let versions = path.and_then(|p| fs.read(&p).ok()).and_then(|disk| s.version_clash(kind, &disk));
-                Err(Conflict { kind, clashes: m.map(|m| m.clashes), gone, versions })
+                Err(Conflict { kind: Kind::File(kind), clashes: m.map(|m| m.clashes), gone, versions, kept: Vec::new() })
             }
         }
     }

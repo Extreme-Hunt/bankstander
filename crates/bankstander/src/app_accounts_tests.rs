@@ -3191,3 +3191,270 @@ fn a_plain_save_marks_nothing_in_results() {
     assert!(shown(&h, "Results"));
     assert!(h.query_all_by(|n| n.label().is_some_and(|x| x.starts_with("Results \u{b7}"))).next().is_none(), "no mark");
 }
+
+// ---- Saving Highlights edits (Task 5.4) ----------------------------------------------
+
+const HL_CLERK: &str = "2|Testwick Clerk|Talk-to|||||||||";
+const HL_GAME: &str = "2|Zz Game||||||||||";
+
+/// `a`'s game Highlights file `name`.
+fn game_hl(l: &Layout, a: &AccountId, name: &str) -> String {
+    format!("{}/Highlights/{name}", norm(&a.base(l).unwrap()))
+}
+
+/// The "6" lines of the Highlights file at `path` (`None`: missing).
+fn hl_lines_at(fs: &MemFs, path: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_slice(&fs.get(path)?).ok()?;
+    Some(v["6"].as_array()?.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+}
+
+fn open_session(h: &mut AppHarness) -> &mut crate::session::Session {
+    &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session
+}
+
+/// Save, as the session bar's button does (the disk check first), and waits.
+fn save_open(h: &mut AppHarness) {
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_now(&mut a.ws);
+    wait_idle(h);
+}
+
+fn tag_clerk(h: &mut AppHarness) {
+    assert_eq!(open_session(h).tag_all("Testwick Clerk", &["Talk-to"]), Ok(true));
+    h.run_steps(2);
+}
+
+/// A save with only Highlights edits writes them (game and copy), says it saved, and
+/// the session read back shows them, nothing left unsaved.
+#[test]
+fn highlights_only_save_writes_and_reads_back() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-save-only", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    assert_eq!(open_session(&mut h).dirty(), [Kind::Highlights]);
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "groups_hl.json")), Some(vec![HL_CLERK.to_string()]), "written to the game");
+    let copy = format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&main)));
+    assert_eq!(hl_lines_at(&fs, &copy), Some(vec![HL_CLERK.to_string()]), "and its copy");
+    assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
+    assert!(session_clean(&h) && open_session(&mut h).changes() == 0, "nothing left unsaved");
+    assert_eq!(open_highlights(&h), Some((vec!["Testwick Clerk".to_string()], 0)), "read back");
+}
+
+/// Untagging, while the save of the tag runs, what the save writes: after it, the tag
+/// is on disk and the untag is still unsaved (a remove of what was written), shown as
+/// untagged; the next save takes it off.
+#[test]
+fn edited_during_save_keeps_later_edits() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-save-meanwhile", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_for_test(&a.ws);
+    let key = match &*open_session(&mut h).highlights() {
+        crate::session::HighlightsRead::Read(x) => x.tags[0].key.clone(),
+        crate::session::HighlightsRead::Unreadable(why) => panic!("{why}"),
+    };
+    assert_eq!(open_session(&mut h).untag(&key), Ok(true));
+    assert!(session_clean(&h), "edited back to as read");
+    wait_idle(&mut h);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_CLERK.to_string()]), "the save wrote its snapshot");
+    assert_eq!(open_highlights(&h), Some((Vec::new(), 0)), "shown untagged");
+    assert_eq!(open_session(&mut h).dirty(), [Kind::Highlights], "the untag is unsaved");
+    assert_eq!(open_session(&mut h).changes(), 1);
+    assert!(newest_run(&h).iter().any(|t| t == EDITED_WHILE_SAVING), "{:?}", newest_run(&h));
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &groups), Some(Vec::new()), "taken off");
+    assert!(session_clean(&h));
+}
+
+/// A save that writes one Highlights file and fails on another: not "saved"; the file
+/// written is the base now (never written again), the other still unsaved; the next save
+/// writes only that one.
+#[test]
+fn partial_failure_rebases() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-partial", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    assert_eq!(open_session(&mut h).mark_tile(2934, 3282, 0), Ok(true));
+    let region = game_hl(&l, &main, "45_51_thl.json");
+    fs.fail_writes_under(&region);
+    save_open(&mut h);
+    fs.clear_failures();
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_CLERK.to_string()]), "one written");
+    assert_eq!(fs.get(&region), None, "the other not");
+    assert!(h.query_by_label_contains("Saved to the game").is_none(), "not said saved");
+    let s = open_session(&mut h);
+    let left: Vec<String> = s.highlight_files().into_iter().map(|(n, _)| n.to_string()).collect();
+    assert_eq!(left, ["Highlights/45_51_thl.json"], "only the file not written is left");
+    assert_eq!(s.areas_unsaved(), [crate::session::Area::TileMarkers]);
+    assert_eq!(open_highlights(&h), Some((vec!["Testwick Clerk".to_string()], 1)), "both still shown");
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &region), Some(vec!["0,54,18".to_string()]));
+    assert!(!newest_run(&h).iter().any(|t| t.contains("groups_hl.json") && !t.starts_with("Backup")), "not written twice: {:?}", newest_run(&h));
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_CLERK.to_string()]));
+    assert!(session_clean(&h));
+}
+
+/// Tagged in the app while the game runs: Save refuses and writes nothing. The game
+/// adds a tag of its own and closes: Save merges, writing the game's line and the app's
+/// (never the old base).
+#[test]
+fn game_change_merged_before_save() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-game-merge", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    fs.set_running(true);
+    let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
+    save_open(&mut h);
+    assert_eq!(fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>(), before, "refused: nothing written");
+    assert_eq!(open_session(&mut h).dirty(), [Kind::Highlights], "the edit stays");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    fs.set_running(false);
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_GAME.to_string(), HL_CLERK.to_string()]), "the game's line kept, the app's added");
+    assert!(session_clean(&h));
+    assert_eq!(open_highlights(&h), Some((vec!["Zz Game".to_string(), "Testwick Clerk".to_string()], 0)));
+}
+
+/// After a save, the game rewriting the file in another order (as it does on close) is
+/// no change: nothing unsaved, nothing to save.
+#[test]
+fn game_reorder_after_save_unchanged() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    let mut h = phone_on("acct-hl-reorder", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    save_open(&mut h);
+    assert_eq!(hl_lines_at(&fs, &groups), Some(vec![HL_GAME.to_string(), HL_CLERK.to_string()]));
+    fs.put(&groups, serde_json::json!({ "6": [HL_CLERK, HL_GAME] }).to_string().as_bytes());
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    assert!(session_clean(&h) && open_session(&mut h).changes() == 0, "no change");
+    let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
+    save_open(&mut h);
+    assert_eq!(fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>(), before, "nothing to save");
+}
+
+/// The game made the edited file unparsable: Save asks with only "Use the game's" (and
+/// Cancel), never writing the old base. Cancel keeps the edit; "Use the game's" drops it
+/// and saves the other edits.
+#[test]
+fn save_offers_only_use_game_for_unparsable_highlights() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    fs.put(&groups, serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    let mut h = phone_on("acct-hl-unparsable", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    edit_open(&mut h);
+    fs.put(&groups, b"{");
+    let title = "The game changed groups_hl.json since you opened it";
+    save_open(&mut h);
+    assert!(shown(&h, title), "asked");
+    assert!(h.query_by_role_and_label(Role::Button, "Keep my changes").is_none(), "never written over");
+    assert!(h.query_by_role_and_label(Role::Button, "Use the game's").is_some() && h.query_by_role_and_label(Role::Button, "Cancel").is_some());
+    assert!(h.query_by_label_contains("NPC highlights: 1").is_some(), "the unsaved changes named");
+    press_last(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&groups).unwrap(), b"{", "not written");
+    assert!(open_session(&mut h).dirty().contains(&Kind::Highlights), "the edit stays");
+    let game = main_game(&fs, &l);
+    save_open(&mut h);
+    press_last(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert!(h.ctx.memory(|m| m.top_modal_layer().is_none()), "answered");
+    assert_eq!(fs.get(&groups).unwrap(), b"{", "the game's stays");
+    assert!(!backup_files(&fs, &l, &main).iter().any(|p| p.contains("Highlights") && fs.get(p).as_deref() == Some(serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes())), "the old base is never written or kept as current");
+    assert_ne!(main_game(&fs, &l), game, "the other edit saved");
+    assert!(session_clean(&h), "nothing left");
+}
+
+/// The copy confirm names unsaved Highlights changes in the source; "Save and copy" saves
+/// them first, so the targets get them.
+#[test]
+fn copy_confirm_names_unsaved_highlights() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-copy-confirm", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    tag_clerk(&mut h);
+    main_to_others(&mut h);
+    assert!(shown(&h, "Unsaved changes in NPC highlights are not included."), "named");
+    assert!(h.query_by_label("Save and copy").is_some() && h.query_by_label("Copy without them").is_some());
+    press_last(&mut h, "Save and copy");
+    wait_idle(&mut h);
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "groups_hl.json")), Some(vec![HL_CLERK.to_string()]), "saved first");
+    for (a, _) in other_accounts() {
+        assert_eq!(hl_lines_at(&fs, &game_hl(&l, &a, "groups_hl.json")), Some(vec![HL_CLERK.to_string()]), "{a:?} got it");
+    }
+    assert!(session_clean(&h));
+}
+
+/// A restore with Highlights ticked, of an account open with unsaved Highlights edits,
+/// offers "Save first" or "Discard and restore"; Save first writes them (backed up) and
+/// then restores.
+#[test]
+fn restore_offers_save_first_for_highlights() {
+    let (mut h, fs, l) = main_with_backups("acct-hl-restore");
+    let main = AccountId::fixture(Place::U0);
+    let backed = serde_json::json!({ "6": [HL_GAME] }).to_string();
+    fs.put(&backup_file(&l, &main, "2026-12-07_18-52-04Z/Highlights/groups_hl.json"), backed.as_bytes());
+    tag_clerk(&mut h);
+    let time = crate::test_support::backup_time("2026-12-07_18-52-04Z/entryswaps.dat");
+    show_backups(&mut h, "Test Main · Personal");
+    press_label(&mut h, &format!("Restore from {time}…"));
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none());
+    assert!(h.query_by_label_contains("has unsaved changes in NPC highlights").is_some(), "said");
+    press_last(&mut h, "Save first");
+    wait_idle(&mut h);
+    let groups = game_hl(&l, &main, "groups_hl.json");
+    assert_eq!(fs.get(&groups).unwrap(), backed.as_bytes(), "restored");
+    let saved = backup_files(&fs, &l, &main).into_iter().any(|p| p.ends_with("/Highlights/groups_hl.json") && hl_lines_at(&fs, &p) == Some(vec![HL_CLERK.to_string()]));
+    assert!(saved, "saved first, so the restore backed it up");
+    assert!(session_clean(&h));
+}
+
+/// A pull (a Copy's refresh) into the open copy with unsaved Highlights edits: the
+/// game's files come in, the edits stay over them, and Save writes both into the copy.
+#[test]
+fn pull_into_edited_copy_keeps_edits() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-hl-pull", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    open_copy_folder(&mut h, &l, &main);
+    tag_clerk(&mut h);
+    fs.put(&game_hl(&l, &main, "groups_hl.json"), serde_json::json!({ "6": [HL_GAME] }).to_string().as_bytes());
+    open_copy(&mut h, "Test Main · Personal");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    press_last(&mut h, "Copy without them");
+    wait_idle(&mut h);
+    assert_eq!(open_highlights(&h), Some((vec!["Zz Game".to_string(), "Testwick Clerk".to_string()], 0)), "the game's, then the edit");
+    assert_eq!(open_session(&mut h).dirty(), [Kind::Highlights]);
+    save_open(&mut h);
+    let copy = format!("{}/Highlights/groups_hl.json", norm(&l.current_copies(&main)));
+    assert_eq!(hl_lines_at(&fs, &copy), Some(vec![HL_GAME.to_string(), HL_CLERK.to_string()]), "both in the copy");
+    assert_eq!(hl_lines_at(&fs, &game_hl(&l, &main, "groups_hl.json")), Some(vec![HL_GAME.to_string()]), "the game folder not written");
+    assert!(session_clean(&h));
+}

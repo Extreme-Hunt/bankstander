@@ -202,8 +202,13 @@ pub(crate) struct Saved {
     pub(crate) source: SaveTarget,
     pub(crate) at: chrono::DateTime<chrono::Utc>,
     pub(crate) then: Option<Then>,
-    /// What a save that failed on some files did write, by kind (see `save_run`).
-    pub(crate) written: Vec<(FileKind, Vec<u8>)>,
+    /// The files the save wrote to the source and their bytes, by their names in it (see
+    /// `save_run`).
+    pub(crate) written: Vec<(RelName, Vec<u8>)>,
+    /// The Highlights the saved session's edits were made over (as its disk check read
+    /// them): the open session is rebased on them before the save is taken in, so what
+    /// it shows of the game's changes is what the save wrote over. `None`: nothing saved.
+    pub(crate) hl_base: Option<(HighlightsRead, FileSet)>,
 }
 
 /// A kind's files in a folder and what they are, by name (none: it has no file there), or
@@ -223,7 +228,7 @@ pub(crate) enum Job {
     /// A delete of this account's folders: its run (refused, failed or done).
     Deleted(Run, AccountId),
     /// A finished save (see [`Saved`]).
-    Saved(Saved),
+    Saved(Box<Saved>),
     /// A session read: the open session's revision when the read started (`None`: none
     /// was open), the run's title, should it not replace that session, and whether it is
     /// an open the user asked for (`edit`: the app then shows its swaps), not a re-read.
@@ -418,45 +423,73 @@ pub(super) fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
 }
 
 /// Saves `w`, and reads it back from disk if every write succeeded (an old backup that
-/// retention could not delete afterwards is a failed line, not a failed save). Then its
-/// edits are on disk, so their draft goes (here, so it goes even if the app never sees
-/// the result). `at` is the instant it runs at (its backups are named by it). A save that
-/// failed on some files gives the bytes of those it did write, by kind.
+/// retention could not delete afterwards is a failed line, not a failed save): its three
+/// files and its Highlights, none of them "saved" unless written. Then its edits are on
+/// disk, so their draft goes (here, so it goes even if the app never sees the result).
+/// `at` is the instant it runs at (its backups are named by it). It gives the files it
+/// wrote and their bytes (a save that failed on some: those it did write are what is on
+/// disk now).
 pub(super) fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>) -> SaveRun {
     #[cfg(test)]
     SAVED_WITH_UNDO.lock().unwrap_or_else(|e| e.into_inner()).push((w.session.revision(), w.session.can_undo()));
     let result = w.session.save(fs, &w.layout, at).map_err(Refusal::from);
-    let (reloaded, written) = match &result {
+    let written = match &result {
+        Ok(r) => {
+            let names = written_names(r, &w.session.source, &w.layout);
+            let files = w.session.encode().unwrap_or_default().into_iter().map(|(k, d)| (RelName::of(k), d));
+            let sent = files.chain(w.session.highlight_files());
+            sent.filter(|(n, _)| names.contains(n)).collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    let reloaded = match &result {
         Ok(r) if r.op_failures() == 0 => {
             drafts.saved(&w.session.source, w.session.revision());
-            (Some(reread(fs, w)), Vec::new())
+            Some(reread(fs, w))
         }
-        Ok(r) => {
-            let kinds = written_kinds(r, &w.session.source, &w.layout);
-            let files = w.session.encode().unwrap_or_default();
-            (None, files.into_iter().filter(|&(k, _)| kinds.contains(&k.into())).collect())
-        }
-        Err(_) => (None, Vec::new()),
+        _ => None,
     };
-    SaveRun { run: Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded, written }
+    SaveRun { run: Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded, written, hl_base: w.session.highlights_base() }
 }
 
 /// What [`save_run`] did: its run, the session read back (every write succeeded), and the
-/// files written by a save that failed on others.
+/// files it wrote with their bytes, by their names in the source.
 pub(crate) struct SaveRun {
     pub(crate) run: Run,
     pub(crate) reloaded: Option<Box<Workspace>>,
-    pub(crate) written: Vec<(FileKind, Vec<u8>)>,
+    pub(crate) written: Vec<(RelName, Vec<u8>)>,
+    /// The Highlights its edits were made over (see `Saved::hl_base`).
+    pub(crate) hl_base: (HighlightsRead, FileSet),
+}
+
+/// The files `rep`, a save's report, says it wrote to `source`'s own files, by their
+/// names in it: a game file's own name, and a file of a folder named from that folder
+/// (`Highlights/x` for one in its `Highlights/`, as for a game folder), each once.
+pub(super) fn written_names(rep: &Report, source: &SaveTarget, l: &Layout) -> Vec<RelName> {
+    let mut names: Vec<RelName> = Vec::new();
+    for x in rep.lines.iter().filter(|x| wrote_line_to(x, source, l)) {
+        let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { continue };
+        let name = match (to, source) {
+            (End::Game { name, .. }, _) => Some(name.clone()),
+            (End::Copy { path, .. } | End::File(path), SaveTarget::Folder { dir, .. }) => {
+                let rel = path.strip_prefix(dir).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+                rel.as_deref().and_then(RelName::new)
+            }
+            _ => None,
+        };
+        if let Some(n) = name.filter(|n| !names.contains(n)) {
+            names.push(n);
+        }
+    }
+    names
 }
 
 /// The kinds `rep`, a save's report, says it wrote to `source`'s own files: each file's
-/// kind found by its name (`Kind::owning`).
+/// kind found by its name in the source (see [`written_names`]).
 pub(super) fn written_kinds(rep: &Report, source: &SaveTarget, l: &Layout) -> Vec<Kind> {
     let mut kinds: Vec<Kind> = Vec::new();
-    for x in rep.lines.iter().filter(|x| wrote_line_to(x, source, l)) {
-        let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { continue };
-        let kind = RelName::new(&to.name()).as_ref().and_then(Kind::owning);
-        if let Some(k) = kind.filter(|k| !kinds.contains(k)) {
+    for k in written_names(rep, source, l).iter().filter_map(Kind::owning) {
+        if !kinds.contains(&k) {
             kinds.push(k);
         }
     }
@@ -641,6 +674,30 @@ mod tests {
         let kinds = written_kinds(&rep, &SaveTarget::Game(a.clone()), &l);
         assert_eq!(kinds, [Kind::File(FileKind::Preferences2), Kind::File(FileKind::EntrySwaps)]);
         assert!(written_kinds(&rep, &SaveTarget::Game(AccountId::new(Place::U0, "1")), &l).is_empty(), "another account's game folder");
+    }
+
+    /// A save into an opened folder (an account's copy in `current/`, or any folder) that
+    /// writes `<dir>/Highlights/x` wrote the Highlights, named from the folder as a game
+    /// folder's file is; a file beside the three files is its own kind.
+    #[test]
+    fn written_kinds_sees_opened_folder_highlights() {
+        let l = Layout::android_default();
+        let a = AccountId::fixture(Place::U0);
+        let line = |subject: Subject| osrs_sync::ReportLine { ok: true, text: String::new(), subject: Some(subject) };
+        for source in [SaveTarget::current(&l, &a), SaveTarget::Folder { dir: PathBuf::from("/out"), backup_dir: PathBuf::from("/bk") }] {
+            let SaveTarget::Folder { dir, .. } = &source else { unreachable!() };
+            let mut rep = Report::default();
+            rep.lines.push(line(Subject::Copied { from: End::Edited("Highlights/groups_hl.json".into()), to: End::File(dir.join("Highlights").join("groups_hl.json")) }));
+            assert_eq!(written_kinds(&rep, &source, &l), [Kind::Highlights], "{dir:?}");
+            assert_eq!(written_names(&rep, &source, &l), [RelName::new("Highlights/groups_hl.json").unwrap()]);
+            rep.lines.push(line(Subject::Created { from: End::Edited("entryswaps.dat".into()), to: End::File(dir.join("entryswaps.dat")) }));
+            assert_eq!(written_kinds(&rep, &source, &l), [Kind::Highlights, Kind::File(FileKind::EntrySwaps)]);
+        }
+        // A copy's file as a Copy's refresh writes it (`End::Copy`).
+        let source = SaveTarget::current(&l, &a);
+        let mut rep = Report::default();
+        rep.lines.push(line(Subject::Copied { from: End::Edited("x".into()), to: End::Copy { account: a.clone(), path: l.current_copies(&a).join("Highlights").join("50_50_thl.json") } }));
+        assert_eq!(written_kinds(&rep, &source, &l), [Kind::Highlights]);
     }
 
     /// A file written in the `Highlights/` folder of the open folder (an account's copy,
