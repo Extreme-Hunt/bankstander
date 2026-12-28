@@ -151,3 +151,11 @@ Patterns learned on this project, to avoid repeating its mistakes.
   before blaming the game for what it prints.
 - **Push only on a green build.** Chain the push to the build with `&&`, never after `;`:
   a push after a failed strict run put a clippy failure on main.
+- **Push the commit CI tested, by hash.** `git push origin HEAD:main` after a CI wait pushed a
+  commit another agent made in the same worktree meanwhile. Push `<sha>:main` with the sha
+  CI ran on.
+- **mksh `set -n` is not a dry run.** It still makes a redirection's file and misreports
+  `&&` lists. Check a script parses by defining it as a function body that's never called.
+- **The game saves Highlights when it chooses.** Clearing NPC highlights in its settings
+  changed only its memory; it deleted `groups_hl.json` later. Tile markers it rewrote empty
+  at once. The app shows the files, so a lag there is the game's.
