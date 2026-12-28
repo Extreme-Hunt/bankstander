@@ -55,7 +55,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
 
 - [ ] Highlights ([plan](plans/2026-12-28-npc-highlights.md), [design](superpowers/specs/2026-12-27-highlights-design.md)), approved 2026-12-28:
   - [x] Phase 1: highlighted ground items on Ground items (reviewed twice; device checklist step 17 before the next release)
-  - [ ] Phase 2: a file kind can be many files
+  - [x] Phase 2: a file kind can be many files (no visible change; task and whole-phase reviews; Phase 3 notes in the plan)
   - [ ] Phase 3: the Highlights kind travels
   - [ ] Phase 4: viewing (screen, map labels, map)
   - [ ] Phase 5: editing; device checks
