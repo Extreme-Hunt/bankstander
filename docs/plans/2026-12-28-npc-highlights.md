@@ -204,3 +204,140 @@ same three ticks; written kinds found by name.
   empty-kind-folder decision.
 - `write_target`'s (ops.rs ~258) "gone from the game; log in with it once first" is wrong for a
   missing `Highlights/`; reword alongside `create_game_dir`.
+
+## Phase 3: the Highlights kind travels
+
+Design from the architect's read of the code at 7f4fcbb; the calls below are mine (the
+builder's), not the user's, and the user can overturn any of them.
+
+### Decisions
+- **Carried files:** in `Highlights/`, any valid `RelName` ending `.json`, `.hl`, `.thl`, `.lhl`
+  or `.ohl`. Other files there (a `.bak`, `desktop.ini`, the app's `.osrs-tmp.<pid>` write temp)
+  are never carried and never removed.
+- **Case:** two names equal ignoring case are an `InvalidData` error from one place
+  (`kind::folder_names`), so status, pull, push and restore all refuse alike.
+- **Empty folder:** missing and empty both mean "no highlights". Every new set records the kind
+  (`take_snapshot` writes an empty `Highlights/` when there are none). A set without the
+  subfolder (made before this change) means "not backed up": restoring it leaves the game's
+  highlights alone. A set holding no files is listed only with its `.complete` mark.
+- **Pull mirrors the game exactly** (removing copy files the game lacks; always makes
+  `current/<key>/Highlights/`), all or nothing: any unreadable, unlistable or damaged file
+  leaves the copy's Highlights as they were. Edited copy files are backed up first, the whole
+  kind as one set.
+- **Push and Copy mirror** (removing target game files the source lacks) after the existing
+  account snapshot, but only when the source copy has at least one file. A source with no files
+  or no `Highlights/` folder (pulled by an older version) skips the kind; the target keeps its
+  own. (So one Copy from an alt without highlights can't wipe the main's.)
+- **Restore is exact**, "none" included: snapshot, write, remove the game files the set lacks,
+  mirror the copy. Kinds restored come from `set.recorded`.
+- **Canonical hash:** only `groups_hl.json` and `*_thl.json` that parse as an object of string
+  arrays: keys sorted, each array sorted (duplicates kept), compact output, sorted explicitly
+  (not relying on serde_json's map order). Everything else hashes as raw bytes; the three game
+  files keep `content_hash`. Canonical equality in sync hashes, "Unchanged", conflict checks and
+  backup dedupe.
+- **Damage:** an understood file that is empty or not valid JSON "looks damaged" (mid-write if
+  the game runs); unknown files never are.
+- **Older versions:** they restore only the three files from new sets, keep a set with a folder
+  on Delete…, and on prune fail once on the set folder leaving `Highlights/` behind (a correct
+  backup the new version lists and prunes). `synced.txt` never gains a Highlights line. Release
+  notes: run the same version on both devices.
+
+### Task 3.1: filesystem primitives (no behaviour change)
+`fs.rs`, `rootfs.rs`, `cache.rs`, `kind.rs`. New `Fs` methods: `create_game_dir(&Path)` (parent
+must be a real folder; an existing real folder is fine; a file or link is an error; phone: owner
+and mode from the parent, `restorecon`, else `chcon` to the parent's context, the folder removed
+again if anything after `mkdir` fails; never `create_dir_all`); `remove_game_files(&[PathBuf]) ->
+Vec<io::Result<()>>` (plain files only, links refused; phone one command per chunk; desktop
+default `Unsupported`); `read_many(&[PathBuf]) -> Vec<io::Result<Vec<u8>>>` (`NotFound` only when
+surely missing; phone one command, size-prefixed end-marked records); `list_entries_many`.
+`list_set_tree` marks an unreadable named subfolder (an error, not empty); `read_set` uses
+`read_many`, `stat_sets` uses `list_entries_many`; fix the `list_set_tree` doc. Tests:
+`create_game_dir_takes_parents_owner_and_label`, `sh_create_game_dir_behaves`,
+`remove_game_files_refuses_links_and_folders`, `read_many_is_one_command`,
+`sh_read_many_behaves`, `read_set_and_stat_sets_batch`, `sh_set_tree_unreadable_subfolder_is_an_error`.
+
+### Task 3.2: the kind, its hash and its sync record
+`kind.rs`, `synced.rs`, `ops.rs` (record and `CopyEdits` only), `lib.rs`. `Kind::Highlights` (not
+yet in `Kind::ALL`; `Folder { dir: "Highlights", accepts }`, `single()` None, `finds_account()`
+false), `Kind::shown()` ("Highlights/"), `sync_hash(rel, data)`, `same_content(rel, a, b)`,
+`highlights_damage`, `SYNCED_HIGHLIGHTS` (`synced-highlights.txt`), `record_file_for(rel)`,
+`read_merged(fs, l, a)`; `record_synced(.., done, whole: &[Kind], rep)` split per record file (one
+failing doesn't skip the other; an empty part makes no file; a whole-synced kind's lines
+replaced); `CopyEdits` one record per record file and backs up a folder kind whole;
+`Conflict.kind`/`Unchecked.kind` become `Kind`; the case check. Tests:
+`canonical_hash_ignores_order_and_whitespace` (golden hex), `unknown_highlight_file_hashed_as_bytes`,
+`highlights_name_rules`, `names_equal_ignoring_case_are_an_error`,
+`records_merge_when_kind_and_name_order_disagree`, `one_record_failing_keeps_the_other`,
+`whole_kind_lines_replaced`, `empty_part_writes_no_file`, `synced_txt_never_gets_a_highlights_line`,
+`edited_highlights_copy_backs_up_whole_kind`.
+
+### Task 3.3: backup sets with an empty folder
+`backup.rs`, `retention.rs`, `delete.rs`, `restore.rs` (`check_set`). `write_set(.., files,
+empty: &[&str], ..)`; `take_snapshot` records empty folder kinds; sameness compares `(recorded,
+files)` through `same_content`; `grouped_in` keeps a no-file set only with `.complete`;
+`BackupSet::with_files(&self, Vec<BackupFile>)` rebuilds `recorded` (a folder kind only if all its
+files are kept and there is at least one); `check_set` accepts files or `recorded`. Tests:
+`snapshot_records_no_highlights_as_empty_folder`, `old_set_without_folder_is_not_recorded`,
+`newest_set_without_kind_is_not_same`, `reordered_highlights_make_no_new_set`,
+`narrowed_set_drops_partial_or_empty_folder_kind`, `older_catalog_prune_never_deletes_highlights`,
+`older_catalog_delete_keeps_set`, `half_pruned_leftover_without_complete_mark_not_listed_when_empty`.
+
+### Task 3.4: operations that mirror, then the switch
+`ops.rs`, `restore.rs`, `report.rs`, `kind.rs` (Highlights joins `Kind::ALL`, last).
+`remove_kind_files(fs, base, names, before, rep) -> bool` (folder-kind names only, only after
+`before.ready`); `write_to_game(.., files, exact: &[Kind], ..)`; pull, push and Copy mirror per the
+decisions; `write_target` makes a missing `Highlights/` (`create_game_dir` in the game after the
+backup, `create_dir_all` for copies; "{key}: Highlights/ could not be made: why"; "log in once
+first" only for a missing account folder); `copy_conflicts` takes a folder kind's names from the
+source's game folder; `target_conflicts` compares whole sets; Restore re-lists the set's
+`Highlights/` before restoring and refuses on any mismatch; `Subject::Removed`; pull lines name the
+file. Data-safety tests: `never_removes_a_game_file_without_a_backup` (every removed path is in the
+snapshot with equal bytes, the set renamed into place before any removal),
+`unlistable_game_folder_never_reads_as_empty` (push, restore, pull), `unlistable_set_folder_refuses_restore`,
+`game_running_refuses_push_and_restore_with_highlights`, `damaged_highlight_skips_whole_kind_on_pull`.
+Behaviour: `restore_puts_highlights_back_exactly`, `restore_of_empty_record_removes_all`,
+`pre_change_set_leaves_highlights_alone`, `copy_replaces_target_set_after_backup`,
+`copy_from_source_without_highlights_skips`, `copy_from_copy_without_folder_skips_with_line`,
+`missing_highlights_folder_is_created`, `reordered_game_file_is_unchanged`,
+`golden_reports_unchanged_without_highlights` (Phase 2's golden texts byte for byte). Existing
+assertions may change only where they pin a new set's exact contents (gaining the empty
+`Highlights/`), each listed in the report.
+
+### Task 3.5: the app
+`controller/{prompts,ops,poll,jobs}.rs`, `ui/accounts/{mod,dialogs}.rs`. `copy_words(Highlights)` =
+"Highlights" and a confirm line that it replaces the target's; `RestoreDialog.ticks: Vec<(Kind,
+String, bool)>`, one tick per kind ("Highlights (3 files)", "Highlights (none)"); Backups rows one
+line per kind; `same_as_now`/`collapse_same_state` compare `(recorded, files)` via `same_content`;
+`on_save_backup_listed` uses `with_files`; `game_files_now` via `read_many`; the card says
+"Highlights unreadable" on an error row (a missing Highlights is never mentioned). Kittests:
+`copy_dialog_has_four_ticks`, `restore_dialog_ticks_highlights_as_one`,
+`backups_row_lists_highlights_once`, `restore_point_never_removes_highlights`,
+`same_state_sets_differ_by_recorded`, the wording sweep, layout at 360 dp.
+
+### Task 3.6: docs
+`docs/manual.md` (what's carried: the extensions, mirroring, "none" vs not backed up, Copy
+skipping a source with none); `docs/device-checklist.md` (the checks below); the release note
+(same version on both devices).
+
+### Deferred
+- The draft format (draft key line or MAGIC 3) to Phases 4–5: nothing edits Highlights yet.
+- `written_kinds` for a folder opened in the app, to Phase 5: only Save writes there, and Save
+  writes no Highlights until then.
+
+### Review focus
+1. A source copy with no `Highlights/` (older version) or no files: skip, never wipe the target.
+2. A restore point narrowed from a snapshot keeping Highlights in `recorded` with no files.
+3. A phone `Highlights/` root can list but not read: an error, never "none".
+4. A game file reordered or rewritten on close: unchanged everywhere.
+5. A new phone `Highlights/` without the game's owner, mode and label: the game can't write.
+
+### Device checks before release
+- PC: Copy main to an alt without `Highlights/` (game closed), see the tags and markers in the
+  game (the game reads a `_thl.json` it didn't write); close the game, no change reported, a
+  second Copy "Unchanged"; restore an older backup lacking a region file, the marker is gone;
+  Copy and Restore refused while the client runs.
+- Phone: Copy to an account without `Highlights/`, `ls -lnZ` shows the folder's uid, gid, mode
+  and context as `users/<id>`; tag an NPC in the game and close, the file updates; exact Restore
+  removes a file and the game drops the marker; pull on the phone then push from the desktop;
+  with an older version on the other device, prune Backups (one failure line, no lost files);
+  time a status refresh with four accounts that have Highlights.
