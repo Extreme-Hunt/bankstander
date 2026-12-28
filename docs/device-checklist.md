@@ -253,12 +253,57 @@ it doesn't, write what you saw under the item.
     - (b) *Mark and move.* Tile markers › **+ Mark a tile…**, tap a tile, **Mark x, y**;
       then tap a marker row, **Move…**, tap a tile, **Move to x, y**. Save and open the
       game. *Expected:* the bar's buttons stay above the navigation and the keyboard; the
-      game shows the marker at its new place; the toast's **Undo** works before Save.
+      map doesn't move as the bar's line changes; the game shows the marker at its new
+      place; the bar's **Undo** works before Save.
     - (c) *Large text.* With the phone's font size at its largest, repeat (a) and (b).
       *Expected:* nothing runs off the screen; the bar's buttons are all reachable.
     - [ ] (a) Second line shown, same names told apart, colour codes hidden: ________
     - [ ] (b) Marker moved in the game, bar above navigation: ________
     - [ ] (c) Large text fits: ________
+
+18c. **Highlights edits against the game.** On the PC and on the phone unless a part
+    says which. Close the game while the app writes; the files are in the account's
+    `Highlights/` folder (`groups_hl.json`, `<x>_<y>_thl.json`).
+    - (a) *The same line as the game's.* Pick an NPC with a "Hidden" option or fewer than
+      five options. Tag it in the game, close it, and copy its line from
+      `groups_hl.json`; untag it there, tag it in the app, Save, and copy the app's line.
+      *Expected:* the two lines are equal byte for byte, empty slots and slots 6–10 too.
+    - (b) *A name with markup.* Tag in the game an NPC whose name carries a colour code
+      (`<col=…>…</col>`), close it, and read its line in `groups_hl.json`.
+      *Expected:* write down the name as the game wrote it. If it keeps the markup,
+      `shown_npc_name` must make that same form before release; the app's list and
+      change sheet show the name without it either way.
+    - (c) *A conditional option* (only if one is found: an NPC whose menu option is
+      there only sometimes, cache opcodes 252/253). Compare the game's line with the
+      app's as in (a). *Expected:* equal, or write down how they differ.
+    - (d) *An emptied region file.* Remove in the app every marker of one region, Save,
+      open the game, then close it. *Expected:* the game shows none there; write down
+      whether it deletes the file (written `{"6":[]}`) or leaves it.
+    - (e) *A game change survives a Save.* Open the account in the app, then in the game
+      tag one more NPC and close it; in the app mark a tile and Save. *Expected:* the
+      game shows both: the app wrote its edit on the game's new version.
+    - (f) *Phone: a new folder's and file's owner.* On an account without `Highlights/`,
+      mark a tile and Save, then `adb shell su -c 'ls -lnZ "<users folder>/<id>"
+      "<users folder>/<id>/Highlights"'`. *Expected:* `Highlights/` and the new region
+      file have the uid, gid and SELinux context of `users/<id>` (modes as the game's
+      own folder and files).
+    - (g) *Phone: a draft after a force-stop.* Tag an NPC and mark a tile without saving,
+      force-stop the app (Android Settings › Apps), open it again and Restore the draft.
+      *Expected:* both edits are back, unsaved; Save writes them.
+    - (h) *Save refused while the client runs.* With a Highlights edit unsaved, start the
+      game and Save. *Expected:* "Refused: The game is running; close it first"; nothing
+      in `Highlights/` changes; the edit stays unsaved.
+    - (i) *Phone: the picker without icons.* In Tag all…'s native dialog. *Expected:* no
+      empty space where an icon would go, at the left of the rows.
+    - [ ] (a) Lines equal byte for byte: ________
+    - [ ] (b) The game's form of a name with markup: ________
+    - [ ] (c) Conditional option (NPC, or none found): ________
+    - [ ] (d) Emptied file deleted or left: ________
+    - [ ] (e) Both changes shown: ________
+    - [ ] (f) Owner and context match: ________
+    - [ ] (g) Draft restored after a force-stop: ________
+    - [ ] (h) Save refused, nothing written: ________
+    - [ ] (i) No empty icon space: ________
 
 ## Desktop (Windows)
 
