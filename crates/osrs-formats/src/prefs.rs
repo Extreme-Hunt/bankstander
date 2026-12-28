@@ -319,7 +319,7 @@ impl Prefs {
     /// order both changed differently is a clash, where `mine`'s is taken.
     pub fn merge(base: &Prefs, mine: &Prefs, theirs: &Prefs) -> crate::Merged<Prefs> {
         let mut out = theirs.clone();
-        let clashes = crate::tags::merge_tags(base, mine, theirs, &mut out);
+        let mut clashes = crate::tags::merge_tags(base, mine, theirs, &mut out);
         let lists = [
             (HIDDEN_GROUND_ITEMS, HIGHLIGHTED_GROUND_ITEMS, Prefs::hidden_ground_items_mut as fn(&mut Prefs) -> &mut Vec<String>),
             (HIGHLIGHTED_GROUND_ITEMS, HIDDEN_GROUND_ITEMS, Prefs::highlighted_ground_items_mut),
@@ -340,9 +340,21 @@ impl Prefs {
                 *kind_mut(&mut out) = list;
             }
             // The game's own list of the other kind gives up a name mine just added here
-            // (in any case: the game matches names so).
+            // (in any case: the game matches names so). One the game put there since the
+            // file was read is a clash, where mine is taken.
+            let before: Vec<String> = base.names(other).iter().map(|n| n.to_lowercase()).collect();
             if let Some(s) = out.tail.iter_mut().find(|s| s.kind == other) {
-                s.names.retain(|n| !added.contains(&n.to_lowercase()));
+                s.names.retain(|n| {
+                    let key = n.to_lowercase();
+                    if !added.contains(&key) {
+                        return true;
+                    }
+                    if !before.contains(&key) {
+                        let (you, game) = if kind == HIDDEN_GROUND_ITEMS { ("hid", "highlighted") } else { ("highlighted", "hid") };
+                        clashes.push(format!("ground item \"{n}\" (you {you} it; the game {game} it)"));
+                    }
+                    false
+                });
             }
         }
         crate::Merged { value: out, clashes }
@@ -839,12 +851,17 @@ pub(crate) mod tests {
         let m = Prefs::merge(&base, &both, &both);
         assert!(m.clashes.is_empty());
         assert_eq!(m.value.highlighted_ground_items(), ["a", "b", "x"].map(String::from));
-        // A fresh file, an item highlighted and taken off again: no section is added.
-        let fresh = Prefs::parse(&fresh_bytes()).unwrap();
-        let mut mine = fresh.clone();
-        mine.highlighted_ground_items_mut().push("Bones".into());
+        // A file with only kind 3, an item highlighted and taken off again while the game
+        // hid another: the game's list, and no kind-4 section is added.
+        let base = Prefs::parse(&with_tail(&[(3, &["Bones"])])).unwrap();
+        let mut mine = base.clone();
+        mine.highlighted_ground_items_mut().push("Coins".into());
         mine.highlighted_ground_items_mut().clear();
-        assert_eq!(Prefs::merge(&fresh, &mine, &fresh).value.tail, Vec::new());
+        let mut theirs = base.clone();
+        theirs.hidden_ground_items_mut().push("Ashes".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty());
+        assert_eq!(m.value.tail, vec![TailSection { kind: 3, names: vec!["Bones".into(), "Ashes".into()] }]);
     }
 
     /// A name mine moved from one list to the other while the game put it in the other
@@ -863,6 +880,7 @@ pub(crate) mod tests {
         let m = Prefs::merge(&base, &mine, &theirs);
         assert_eq!(m.value.hidden_ground_items(), ["Coins".to_string()]);
         assert_eq!(m.value.highlighted_ground_items(), ["Bones".to_string()]);
+        assert!(m.clashes.is_empty(), "the same moves on both sides: {:?}", m.clashes);
         // The game adds to the other list a name mine just added: mine's list keeps it.
         let base = Prefs::parse(&with_tail(&[(3, &[]), (4, &[])])).unwrap();
         let mut mine = base.clone();
@@ -872,6 +890,15 @@ pub(crate) mod tests {
         let m = Prefs::merge(&base, &mine, &theirs);
         assert!(m.value.hidden_ground_items().is_empty());
         assert_eq!(m.value.highlighted_ground_items(), ["Bones".to_string()]);
+        // ...and it is a clash, named as the game has it, as a tag both changed is.
+        assert_eq!(m.clashes, vec!["ground item \"Bones\" (you highlighted it; the game hid it)".to_string()]);
+        let mut mine = base.clone();
+        mine.hidden_ground_items_mut().push("Coins".into());
+        let mut theirs = base.clone();
+        theirs.highlighted_ground_items_mut().push("coins".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert_eq!((m.value.hidden_ground_items(), m.value.highlighted_ground_items()), (&["Coins".to_string()][..], &[][..]));
+        assert_eq!(m.clashes, vec!["ground item \"coins\" (you hid it; the game highlighted it)".to_string()]);
     }
 
     #[test]
