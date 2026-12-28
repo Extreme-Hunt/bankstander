@@ -896,6 +896,46 @@ pub(crate) mod tests {
         assert_eq!((own.sets.len(), own.kept_files, own.kept_folders), (0, 0, 5), "{own:?}");
     }
 
+    /// A version before Highlights keeps a set holding `Highlights/` on Delete… (with files
+    /// in it or empty): nothing of it goes, and it is counted as kept. This version takes
+    /// those sets whole, and a set of only an empty `Highlights/` marked complete too.
+    #[test]
+    fn older_catalog_delete_keeps_set() {
+        let old: Vec<(crate::kind::Kind, crate::kind::Shape)> = FileKind::ALL.iter().map(|k| (crate::kind::Kind::from(*k), crate::kind::Kind::from(*k).shape())).collect();
+        let mut hl = old.clone();
+        hl.push((crate::kind::Kind::Highlights, crate::kind::Kind::Highlights.shape()));
+        let fs = MemFs::new();
+        let bk = "/bk";
+        for f in ["2026-12-01_10-00-00Z/entryswaps.dat", "2026-12-01_10-00-00Z/.complete", "2026-12-01_10-00-00Z/Highlights/groups_hl.json", "2026-12-02_10-00-00Z/entryswaps.dat", "2026-12-02_10-00-00Z/.complete", "2026-12-03_10-00-00Z/.complete"] {
+            fs.put(&format!("{bk}/{f}"), b"x");
+        }
+        fs.mkdir("/bk/2026-12-02_10-00-00Z/Highlights");
+        fs.mkdir("/bk/2026-12-03_10-00-00Z/Highlights");
+        let plan = backups_to_delete_in(&fs, &old, Path::new(bk)).unwrap();
+        assert_eq!((plan.sets.len(), plan.kept_files, plan.kept_folders), (0, 0, 3), "{plan:?}");
+        assert!(plan.files.is_empty() && plan.folders.is_empty(), "{plan:?}");
+        let plan = backups_to_delete_in(&fs, &hl, Path::new(bk)).unwrap();
+        assert_eq!((plan.sets.len(), plan.kept_files, plan.kept_folders), (3, 0, 0), "{plan:?}");
+        let shown = |v: &[PathBuf]| v.iter().map(|p| norm(p)).collect::<Vec<_>>();
+        let mut files = shown(&plan.files);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "/bk/2026-12-01_10-00-00Z/.complete",
+                "/bk/2026-12-01_10-00-00Z/Highlights/groups_hl.json",
+                "/bk/2026-12-01_10-00-00Z/entryswaps.dat",
+                "/bk/2026-12-02_10-00-00Z/.complete",
+                "/bk/2026-12-02_10-00-00Z/entryswaps.dat",
+                "/bk/2026-12-03_10-00-00Z/.complete",
+            ]
+        );
+        assert_eq!(
+            shown(&plan.folders),
+            ["/bk/2026-12-01_10-00-00Z/Highlights", "/bk/2026-12-01_10-00-00Z", "/bk/2026-12-02_10-00-00Z/Highlights", "/bk/2026-12-02_10-00-00Z", "/bk/2026-12-03_10-00-00Z/Highlights", "/bk/2026-12-03_10-00-00Z"]
+        );
+    }
+
     #[test]
     fn delete_rejects_wrong_backup_path() {
         let (fs, l) = seeded_for_delete();

@@ -133,9 +133,15 @@ pub struct Backup {
 /// The backups of `accounts`: every file of a set in their `osrs_backups/<key>/` (see
 /// `backup::list_backups`).
 pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
+    list_in(fs, &crate::backup::catalog(), l, accounts)
+}
+
+/// [`list`], of the kinds `cat`.
+fn list_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
     let mut out = Vec::new();
     for a in accounts {
-        for set in crate::backup::list_backups(fs, l, a) {
+        let dir = l.backup_dir_for(a);
+        for set in crate::backup::grouped_in(cat, &dir, fs.list_set_tree(&dir, &crate::backup::subfolders(cat)).unwrap_or_default()) {
             for f in set.files {
                 out.push(Backup { account: a.clone(), kind: f.kind, name: f.name, at: set.at, round: set.round, path: f.path, markers: set.markers.clone() });
             }
@@ -214,7 +220,9 @@ fn set_folder(b: &Backup) -> Option<PathBuf> {
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
 /// refuses anything but a plain file, so a folder or a link is never deleted) and the
-/// completion marks and origin markers of their sets, then the
+/// completion marks and origin markers of their sets (a folder-shaped kind's files after,
+/// only from a set whose other files and completion mark all went, so a set left half
+/// way never records part of a kind), then the
 /// folder of each set of which every doomed file went (`Fs::remove_empty_dirs`: only an
 /// empty one), and says so in `rep`: a line per account with how many backups (sets)
 /// were deleted, counting only sets of which every doomed file went (one deleted in part
@@ -241,16 +249,52 @@ fn delete_in(fs: &dyn Fs, cat: &crate::backup::Catalog, l: &Layout, doomed: &[Ba
     // With them each set's completion mark (`fs::SET_COMPLETE`) and origin markers
     // (`fs::ORIGIN_PREFIX`, whether their token parses or not; an older set may have
     // neither), so its folder can go: what becomes of a mark is not said.
-    let mut paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
-    let mut marks: Vec<PathBuf> =
-        go.iter().filter_map(|b| set_folder(b).map(|d| std::iter::once(crate::fs::SET_COMPLETE).chain(b.markers.iter().map(String::as_str)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
+    // A folder-shaped kind's files (in a subfolder) go in a batch after, and only from a
+    // set whose other files and completion mark all went: a set left half way then never
+    // records part of a kind (see `backup::grouped_in`). Without them, the one batch as ever.
+    let (nested, first): (Vec<&Backup>, Vec<&Backup>) = go.into_iter().partition(|b| b.name.as_str().contains('/'));
+    let mut paths: Vec<PathBuf> = first.iter().map(|b| b.path.clone()).collect();
+    let mut marks: Vec<PathBuf> = first
+        .iter()
+        .chain(&nested)
+        .filter_map(|b| set_folder(b).map(|d| std::iter::once(crate::fs::SET_COMPLETE).chain(b.markers.iter().map(String::as_str)).map(|m| d.join(m)).collect::<Vec<_>>()))
+        .flatten()
+        .collect();
     marks.sort();
     marks.dedup();
-    paths.extend(marks);
-    for (b, r) in go.into_iter().zip(fs.remove_files(&paths)) {
+    paths.extend(marks.iter().cloned());
+    let results = fs.remove_files(&paths);
+    // The sets something of which stays: no folder kind's file of theirs is asked.
+    let mut held: Vec<PathBuf> = Vec::new();
+    for (b, r) in first.iter().zip(&results) {
         match r {
             Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
-            Err(e) => rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e))),
+            Err(e) => {
+                rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(e)));
+                held.extend(set_folder(b));
+            }
+        }
+    }
+    if !nested.is_empty() {
+        let complete = std::ffi::OsStr::new(crate::fs::SET_COMPLETE);
+        let nested_sets: Vec<PathBuf> = nested.iter().filter_map(|b| set_folder(b)).collect();
+        for (m, r) in marks.iter().zip(results.iter().skip(first.len())) {
+            let of_nested = m.parent().is_some_and(|d| nested_sets.iter().any(|n| n == d));
+            match r {
+                Err(e) if of_nested && m.file_name() == Some(complete) && e.kind() != io::ErrorKind::NotFound => {
+                    rep.fail_prune(format!("Could not delete the old backup {}: {}", m.display(), why(e)));
+                    held.extend(m.parent().map(Path::to_path_buf));
+                }
+                _ => {}
+            }
+        }
+        let asked: Vec<&Backup> = nested.into_iter().filter(|b| set_folder(b).is_some_and(|d| !held.contains(&d))).collect();
+        let paths: Vec<PathBuf> = asked.iter().map(|b| b.path.clone()).collect();
+        for (b, r) in asked.into_iter().zip(fs.remove_files(&paths)) {
+            match r {
+                Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
+                Err(e) => rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e))),
+            }
         }
     }
     // The folders of the sets whose files all went, in one batch too; a folder-shaped
@@ -626,6 +670,97 @@ mod tests {
         let mut rep = Report::default();
         delete(&fs, &l, &[named(&l, &a(), tst, "Tst/a.json", at(3, 10))], &mut rep);
         assert_eq!(rep.prune_failures, 1, "{:#?}", rep.lines);
+    }
+
+    /// The three game files' kinds, as a version before Highlights has them.
+    fn old_catalog() -> Vec<(Kind, crate::kind::Shape)> {
+        FileKind::ALL.iter().map(|k| (Kind::from(*k), Kind::from(*k).shape())).collect()
+    }
+
+    /// The three game files' kinds and Highlights.
+    fn hl_catalog() -> Vec<(Kind, crate::kind::Shape)> {
+        let mut cat = old_catalog();
+        cat.push((Kind::Highlights, Kind::Highlights.shape()));
+        cat
+    }
+
+    /// Everything under `dir`, sorted, with its bytes.
+    fn files_under(fs: &MemFs, dir: &str) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = fs.paths().into_iter().filter(|p| p.starts_with(dir)).map(|p| (p.clone(), fs.get(&p).unwrap())).collect();
+        out.sort();
+        out
+    }
+
+    /// A version before Highlights prunes a set holding them (one with highlight files,
+    /// one with an empty `Highlights/`): only its game files and marks go, never a file in
+    /// `Highlights/`; the set's folder stays (a failed line each). What stays of the first
+    /// is listed by this version, recording nothing (no mark, no game file), and pruned;
+    /// what stays of the second (an empty folder) is no set.
+    #[test]
+    fn older_catalog_prune_never_deletes_highlights() {
+        let (fs, l) = (MemFs::new(), layout());
+        let bk = norm(&l.backup_dir_for(&a()));
+        for d in ["2026-11-01_10-00-00Z", "2026-11-02_10-00-00Z"] {
+            for k in FileKind::ALL {
+                fs.put(&format!("{bk}/{d}/{}", k.file_name()), b"game");
+            }
+            fs.put(&format!("{bk}/{d}/{}", crate::fs::SET_COMPLETE), b"");
+            fs.put(&format!("{bk}/{d}/.origin-save"), b"");
+        }
+        fs.put(&format!("{bk}/2026-11-01_10-00-00Z/Highlights/groups_hl.json"), br#"{"5":["a"]}"#);
+        fs.put(&format!("{bk}/2026-11-01_10-00-00Z/Highlights/12850_thl.json"), br#"{"x":["1"]}"#);
+        fs.mkdir(&format!("{bk}/2026-11-02_10-00-00Z/Highlights"));
+        let highlights: Vec<(String, Vec<u8>)> = files_under(&fs, &bk).into_iter().filter(|(p, _)| p.contains("/Highlights/")).collect();
+        assert_eq!(highlights.len(), 2);
+        let old = old_catalog();
+        let doomed = list_in(&fs, &old, &l, &[a()]);
+        assert_eq!(doomed.len(), 6, "{doomed:#?}");
+        let mut rep = Report::default();
+        delete_in(&fs, &old, &l, &doomed, &mut rep);
+        assert_eq!(files_under(&fs, &bk), highlights, "only the highlights stay, as they were");
+        assert_eq!(rep.prune_failures, 2, "{:#?}", rep.lines);
+        for d in ["2026-11-01_10-00-00Z", "2026-11-02_10-00-00Z"] {
+            assert!(fs.is_dir(Path::new(&format!("{bk}/{d}/Highlights"))).unwrap(), "{d}");
+        }
+        // This version: the first is a set of its highlights, recording nothing; the
+        // second is none. Its prune takes the rest.
+        let hl = hl_catalog();
+        let sets = crate::backup::grouped_in(&hl, &l.backup_dir_for(&a()), fs.list_set_tree(&l.backup_dir_for(&a()), &crate::backup::subfolders(&hl)).unwrap());
+        assert_eq!(sets.iter().map(|s| (s.files.len(), s.recorded.clone())).collect::<Vec<_>>(), [(2, vec![])]);
+        let mut rep = Report::default();
+        delete_in(&fs, &hl, &l, &list_in(&fs, &hl, &l, &[a()]), &mut rep);
+        assert_eq!(rep.prune_failures, 0, "{:#?}", rep.lines);
+        assert_eq!(files_under(&fs, &bk), []);
+        assert!(!fs.is_dir(Path::new(&format!("{bk}/2026-11-01_10-00-00Z"))).unwrap());
+    }
+
+    /// A prune that fails part way never leaves a set recording part of a folder kind: the
+    /// set's mark and game files go first, and the kind's files only once they all went.
+    /// A mark or a game file that stays keeps every highlight file (the set still records
+    /// them whole); a highlight file that stays leaves a set recording nothing.
+    #[test]
+    fn a_prune_failing_partway_never_records_part_of_a_folder_kind() {
+        let hl = hl_catalog();
+        let es = Kind::from(FileKind::EntrySwaps);
+        for (blocked, files, recorded) in [
+            (crate::fs::SET_COMPLETE, vec!["Highlights/a.json", "Highlights/b.json"], vec![Kind::Highlights]),
+            ("entryswaps.dat", vec!["entryswaps.dat", "Highlights/a.json", "Highlights/b.json"], vec![es, Kind::Highlights]),
+            ("Highlights/b.json", vec!["Highlights/b.json"], vec![]),
+        ] {
+            let (fs, l) = (MemFs::new(), layout());
+            let dir = l.backup_dir_for(&a());
+            let set = format!("{}/2026-11-01_10-00-00Z", norm(&dir));
+            for f in ["entryswaps.dat", "Highlights/a.json", "Highlights/b.json", crate::fs::SET_COMPLETE] {
+                fs.put(&format!("{set}/{f}"), b"{}");
+            }
+            fs.fail_writes_under(&format!("{set}/{blocked}"));
+            let mut rep = Report::default();
+            delete_in(&fs, &hl, &l, &list_in(&fs, &hl, &l, &[a()]), &mut rep);
+            assert!(rep.prune_failures >= 1, "{blocked}: {:#?}", rep.lines);
+            let sets = crate::backup::grouped_in(&hl, &dir, fs.list_set_tree(&dir, &crate::backup::subfolders(&hl)).unwrap());
+            let got: Vec<(Vec<String>, Vec<Kind>)> = sets.iter().map(|s| (s.files.iter().map(|f| f.name.to_string()).collect(), s.recorded.clone())).collect();
+            assert_eq!(got, [(files.iter().map(|f| f.to_string()).collect(), recorded)], "{blocked}");
+        }
     }
 
     /// "Keep backups" saved as `text`, as the settings file's only line.

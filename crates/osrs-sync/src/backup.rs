@@ -195,13 +195,17 @@ pub(crate) fn is_temp(e: &Entry) -> bool {
 /// Whether `e`, an entry directly in an account's backups folder, with its entries
 /// `kids` (a set tree of `cat`'s kinds, see [`Fs::list_set_tree`]), is one of the app's
 /// own folders, which Delete… empties of the app's files: a set's folder (named as a set,
-/// holding a kind's file; only its [`set_file`]s go) or a set's temporary folder
+/// holding a kind's file, or marked complete and holding a folder-shaped kind's folder: a
+/// set of an empty kind, as [`grouped_in`] lists; only its [`set_file`]s go) or a set's
+/// temporary folder
 /// ([`temp_name`]; all of it goes), either holding nothing but files and the folders of
 /// `cat`'s folder-shaped kinds, those holding nothing but files. Anything else there is
 /// not the app's, and is kept. With no folder-shaped kind (every set so far), any folder
 /// in it keeps it.
 pub(crate) fn own_folder(cat: &Catalog, e: &Entry, kids: &[Entry]) -> bool {
-    let set = || parse_backup_folder(&e.name).is_some() && kids.iter().any(|k| k.kind == EntryKind::File && owner_of(cat, &k.name).is_some());
+    let file = |k: &Entry| k.kind == EntryKind::File && owner_of(cat, &k.name).is_some();
+    let marked = || kids.iter().any(|k| k.kind == EntryKind::File && k.name == SET_COMPLETE) && kids.iter().any(|k| is_subfolder(cat, k));
+    let set = || parse_backup_folder(&e.name).is_some() && (kids.iter().any(file) || marked());
     let plain = |k: &Entry| k.kind == EntryKind::File || is_subfolder(cat, k);
     e.kind == EntryKind::Dir && kids.iter().all(plain) && (temp_of(&e.name).is_some() || set())
 }
@@ -264,8 +268,9 @@ fn listing(fs: &dyn Fs, cat: &Catalog, dir: &Path) -> io::Result<Vec<(Entry, Vec
 /// returned, not `made`). A folder-shaped kind goes whole or not at all (its files given
 /// are all of it): when the newest set holding that kind ([`BackupSet::recorded`]) holds
 /// exactly these names with these bytes, none is backed up (those are returned);
-/// otherwise (a file changed, added or removed) every one is. The rest go into one new
-/// set (see [`write_set`]), recording `origin`.
+/// otherwise (a file changed, added or removed) every one is. "These bytes" is the same
+/// content ([`crate::synced::same_content`]: highlights the game wrote in another order
+/// are the same). The rest go into one new set (see [`write_set`]), recording `origin`.
 /// In the order of `files`. Fails, with nothing made, if `dir` can't be read, a name is
 /// no kind's file or given twice, or the set can't be written.
 pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(RelName, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
@@ -285,21 +290,21 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
     let listed = listing(fs, cat, dir)?;
     let sets = grouped_in(cat, dir, listed.clone());
     // Each file's backup already there, if any; one that can't be read is no copy.
-    let same = |p: &Path, data: &[u8]| fs.read(p).is_ok_and(|d| d == data);
+    let same = |p: &Path, name: &RelName, data: &[u8]| fs.read(p).is_ok_and(|d| crate::synced::same_content(name, &d, data));
     let mut out: Vec<Option<Backed>> = vec![None; files.len()];
     for (i, (name, data)) in files.iter().enumerate() {
         let Some((kind, shape)) = cat.iter().find(|(_, s)| s.owns(name)) else { continue };
         if let Shape::One(_) = shape {
             // A one-file kind: the newest backup of this file.
             let newest = sets.iter().find_map(|s| s.files.iter().find(|f| f.name == *name).map(|f| f.path.clone()));
-            out[i] = newest.filter(|p| same(p, data)).map(|path| Backed { path, made: false });
+            out[i] = newest.filter(|p| same(p, name, data)).map(|path| Backed { path, made: false });
         } else if files[..i].iter().all(|(n, _)| !shape.owns(n)) {
             // A folder-shaped kind, whole: the newest set holding it, if it holds exactly
             // these files with these bytes.
             let given: Vec<usize> = (i..files.len()).filter(|&j| shape.owns(&files[j].0)).collect();
             let Some(newest) = sets.iter().find(|s| s.recorded.contains(kind)) else { continue };
             let held: Vec<&BackupFile> = newest.files.iter().filter(|f| f.kind == *kind).collect();
-            let found: Option<Vec<PathBuf>> = given.iter().map(|&j| held.iter().find(|f| f.name == files[j].0 && same(&f.path, files[j].1)).map(|f| f.path.clone())).collect();
+            let found: Option<Vec<PathBuf>> = given.iter().map(|&j| held.iter().find(|f| f.name == files[j].0 && same(&f.path, &files[j].0, files[j].1)).map(|f| f.path.clone())).collect();
             if let Some(paths) = found.filter(|_| held.len() == given.len()) {
                 for (j, path) in given.into_iter().zip(paths) {
                     out[j] = Some(Backed { path, made: false });
@@ -308,7 +313,7 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
         }
     }
     let new: Vec<(RelName, &[u8])> = files.iter().zip(&out).filter(|(_, b)| b.is_none()).map(|((n, d), _)| (n.clone(), *d)).collect();
-    let made = if new.is_empty() { None } else { Some(write_set(fs, cat, dir, &listed, &new, now, origin)?) };
+    let made = if new.is_empty() { None } else { Some(write_set(fs, cat, dir, &listed, &new, &[], now, origin)?) };
     Ok(out
         .into_iter()
         .zip(files)
@@ -334,9 +339,12 @@ pub fn read_kind(fs: &dyn Fs, shape: &Shape, base: &Path) -> io::Result<FileSet>
 }
 
 /// Backs up every file of every kind the folder `base` holds (a missing one is left out)
-/// into `dir` as one set, recording `origin`. No set is made when the newest set in `dir`
-/// holds the same files (the same names, the same bytes, in any order): that set's files
-/// are returned, not `made` (and it keeps its own origin). Empty when `base` holds none of
+/// into `dir` as one set, recording `origin`. A folder-shaped kind with no files (its
+/// folder missing or empty) gets its folder in the set, empty: the set records it as
+/// having none. No set is made when the newest set in `dir` records the same kinds and
+/// holds the same files (the same names, the same content by
+/// [`crate::synced::same_content`], in any order): that set's files are returned, not
+/// `made` (and it keeps its own origin). Empty, with no set, when `base` holds none of
 /// the files. A file that can't be read (other than missing), a backups folder that
 /// can't be read, or a set that can't be written is an error, and nothing of the set is
 /// left: the caller then writes nothing to the game. In kind order, then by name.
@@ -347,23 +355,39 @@ pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<
 /// [`take_snapshot`], of `cat`'s kinds.
 fn take_snapshot_in(fs: &dyn Fs, cat: &Catalog, base: &Path, dir: &Path, now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
     let mut files: Vec<(RelName, Vec<u8>)> = Vec::new();
-    for (_, shape) in cat {
-        files.extend(read_kind(fs, shape, base)?);
+    // The kinds the set records: each kind with a file, and every folder-shaped one (its
+    // folder in the set, empty when it has none).
+    let mut recorded: Vec<Kind> = Vec::new();
+    let mut empty: Vec<&str> = Vec::new();
+    for (kind, shape) in cat {
+        let set = read_kind(fs, shape, base)?;
+        match shape {
+            Shape::Folder { dir, .. } if set.is_empty() => empty.push(dir),
+            _ => {}
+        }
+        if !set.is_empty() || matches!(shape, Shape::Folder { .. }) {
+            recorded.push(*kind);
+        }
+        files.extend(set);
     }
     if files.is_empty() {
         return Ok(Vec::new());
     }
     let listed = listing(fs, cat, dir)?;
-    // The newest set, if it holds exactly these files: one that can't be read is no copy.
+    // The newest set, if it records the same kinds and holds exactly these files (the
+    // same content, `same_content`): one that can't be read is no copy.
     if let Some(set) = grouped_in(cat, dir, listed.clone()).into_iter().next() {
         let held: std::collections::BTreeMap<&RelName, &Path> = set.files.iter().map(|f| (&f.name, f.path.as_path())).collect();
-        let same = held.len() == files.len() && files.iter().all(|(name, data)| held.get(name).is_some_and(|p| fs.read(p).is_ok_and(|d| d == *data)));
+        // Both in `cat`'s order.
+        let same = set.recorded == recorded
+            && held.len() == files.len()
+            && files.iter().all(|(name, data)| held.get(name).is_some_and(|p| fs.read(p).is_ok_and(|d| crate::synced::same_content(name, &d, data))));
         if same {
             return Ok(files.iter().map(|(name, _)| Backed { path: held[name].to_path_buf(), made: false }).collect());
         }
     }
     let new: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
-    let folder = write_set(fs, cat, dir, &listed, &new, now, origin)?;
+    let folder = write_set(fs, cat, dir, &listed, &new, &empty, now, origin)?;
     Ok(files.iter().map(|(n, _)| Backed { path: n.path_in(&folder), made: true }).collect())
 }
 
@@ -378,13 +402,16 @@ const MAX_ROUNDS: u32 = 1000;
 /// shared, and the next round is tried), writes its files into it, then renames it to
 /// the set's name in one step ([`Fs::rename_dir`], which also records `origin`), so a
 /// set is whole or not there. A name in a subfolder (a folder-shaped kind's file) has
-/// that subfolder made in the temporary folder first ([`Fs::create_dir`]). On a
+/// that subfolder made in the temporary folder first ([`Fs::create_dir`]), and so is
+/// each folder in `empty` (a folder-shaped kind with no files: the set records it as
+/// having none). On a
 /// failure what was written is removed (best effort; a write that failed after its file
 /// landed, as a root write timing out after its rename, included), then the subfolders
 /// it made, and the error returned. Before, a temporary folder a crash left in `dir` is
 /// finished or removed once it is [`STALE_TMP_AGE`] old ([`settle_stale_temps`], of
 /// `cat`'s kinds).
-fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(RelName, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<PathBuf> {
+#[allow(clippy::too_many_arguments)]
+fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(RelName, &[u8])], empty: &[&str], now: DateTime<Utc>, origin: &Origin) -> io::Result<PathBuf> {
     let mut taken: std::collections::HashSet<String> = listed.iter().map(|(e, _)| e.name.clone()).collect();
     taken.extend(settle_stale_temps(fs, cat, dir, listed, &taken, now.into()));
     if listed.is_empty() {
@@ -413,7 +440,16 @@ fn write_set(fs: &dyn Fs, cat: &Catalog, dir: &Path, listed: &[(Entry, Vec<Entry
     let mut written: Vec<PathBuf> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
     let mut result = Ok(());
-    for (rel, data) in files {
+    for sub in empty {
+        // Listed first, as below.
+        let d = temp.join(sub);
+        made.push(d.clone());
+        result = fs.create_dir(&d);
+        if result.is_err() {
+            break;
+        }
+    }
+    for (rel, data) in if result.is_ok() { files } else { &[] } {
         if let Some((sub, _)) = rel.as_str().split_once('/') {
             let d = temp.join(sub);
             if !made.contains(&d) {
@@ -554,11 +590,34 @@ pub struct BackupSet {
     /// Its files, in kind order ([`Kind::order`]), then by name.
     pub files: Vec<BackupFile>,
     /// The kinds it holds completely, in kind order: each one-file kind whose file is in
-    /// it, and each folder-shaped kind whose folder is in it. A set holds all of a
+    /// it, and each folder-shaped kind whose folder is in it (in a set marked complete or
+    /// holding a one-file kind's file: see [`recorded_in`]). A set holds all of a
     /// folder-shaped kind's files as they were, or none of them ([`back_up`] never backs
     /// up part of one), so restoring the kind from it gives back exactly that folder (an
-    /// empty folder: the kind had no files).
+    /// empty folder: the kind had no files). A set without the kind's folder (made before
+    /// the kind was carried) doesn't record it: it was not backed up.
     pub recorded: Vec<Kind>,
+}
+
+impl BackupSet {
+    /// This set narrowed to `files` (some of its own, or backups of other sets: a restore
+    /// point), its kinds recorded again: each one-file kind with a file in `files`, and
+    /// each folder-shaped kind this set records whose files here, at least one, are all
+    /// in `files` and are the only ones of the kind there. A part of a folder kind, the
+    /// kind with no files, or a file of it from another set records nothing of it, so
+    /// restoring the narrowed set never removes a file of that kind.
+    pub fn with_files(&self, files: Vec<BackupFile>) -> BackupSet {
+        let own = |k: Kind| self.files.iter().filter(move |f| f.kind == k);
+        let given = |k: Kind| files.iter().filter(move |f| f.kind == k);
+        let mut recorded: Vec<Kind> = files.iter().map(|f| f.kind).chain(self.recorded.iter().copied()).collect();
+        recorded.sort_by_key(Kind::order);
+        recorded.dedup();
+        recorded.retain(|k| match k.single() {
+            Some(_) => given(*k).next().is_some(),
+            None => self.recorded.contains(k) && own(*k).next().is_some() && own(*k).count() == given(*k).count() && own(*k).all(|f| given(*k).any(|g| g == f)),
+        });
+        BackupSet { files, recorded, ..self.clone() }
+    }
 }
 
 /// `a`'s backups in `osrs_backups/<key>/`, newest first: each folder whose name
@@ -591,8 +650,28 @@ pub(crate) fn grouped(dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<Backu
     grouped_in(&catalog(), dir, listed)
 }
 
+/// The kinds of `cat` a set holding `files`, and the folders `dirs`, records (see
+/// [`BackupSet::recorded`]), in `cat`'s order: each one-file kind with a file there, and
+/// each folder-shaped kind whose folder is there when the set is `complete` (marked so,
+/// [`SET_COMPLETE`]) or holds a one-file kind's file. A prune removes a set's mark and
+/// its game files before a folder kind's files, and an older version never removes
+/// those, so a set left half pruned never records a kind it holds only part of.
+fn recorded_in<'a>(cat: &Catalog, files: &[BackupFile], dirs: impl Iterator<Item = &'a str>, complete: bool) -> Vec<Kind> {
+    let dirs: Vec<&str> = dirs.collect();
+    let whole = complete || files.iter().any(|f| cat.iter().any(|(k, s)| *k == f.kind && matches!(s, Shape::One(_))));
+    cat.iter()
+        .filter(|(k, s)| match s {
+            Shape::One(_) => files.iter().any(|f| f.kind == *k),
+            Shape::Folder { dir, .. } => whole && dirs.contains(dir),
+        })
+        .map(|(k, _)| *k)
+        .collect()
+}
+
 /// [`grouped`], of `cat`'s kinds (`listed` a set tree of them, see [`Fs::list_set_tree`]).
-fn grouped_in(cat: &Catalog, dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<BackupSet> {
+/// A set holding no file of a kind is listed only when it is marked complete and records
+/// a kind (an empty folder kind's folder): what a prune left of one is no set.
+pub(crate) fn grouped_in(cat: &Catalog, dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<BackupSet> {
     let order = |k: &Kind| cat.iter().position(|(x, _)| x == k);
     let mut sets: Vec<BackupSet> = listed
         .into_iter()
@@ -607,13 +686,12 @@ fn grouped_in(cat: &Catalog, dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Ve
                 .filter_map(|k| owner_of(cat, &k.name).map(|(kind, name)| BackupFile { kind, path: name.path_in(&folder), name, size: k.size }))
                 .collect();
             files.sort_by(|a, b| (order(&a.kind), &a.name).cmp(&(order(&b.kind), &b.name)));
-            let mut recorded: Vec<Kind> = files.iter().map(|f| f.kind).collect();
-            recorded.extend(cat.iter().filter(|(_, s)| matches!(s, Shape::Folder { dir, .. } if kids.iter().any(|k| k.kind == EntryKind::Dir && k.name == *dir))).map(|(k, _)| *k));
-            recorded.sort_by_key(order);
-            recorded.dedup();
+            let complete = kids.iter().filter(top).any(|k| k.name == SET_COMPLETE);
+            let recorded = recorded_in(cat, &files, kids.iter().filter(|k| k.kind == EntryKind::Dir).map(|k| k.name.as_str()), complete);
             let origin = kids.iter().filter(top).find_map(|k| Origin::of_marker(&k.name));
             let markers = kids.iter().filter(top).filter(|k| is_origin_marker(&k.name)).map(|k| k.name.clone()).collect();
-            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, origin, markers, files, recorded })
+            let listed = !files.is_empty() || (complete && !recorded.is_empty());
+            listed.then_some(BackupSet { at, round, dir: folder, origin, markers, files, recorded })
         })
         .collect();
     sets.sort_by_key(|s| std::cmp::Reverse((s.at, s.round)));
@@ -1701,5 +1779,170 @@ mod tests {
         assert!(fs.paths().iter().all(|p| !p.contains(half)));
         let names: Vec<String> = tst_sets(&fs, &cat, "/bk".as_ref()).iter().map(|s| s.dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["2026-12-02_19-54-32Z", "2026-12-01_10-00-00Z"]);
+    }
+
+    // ---- An empty folder kind (Highlights) ----
+
+    /// The three game files' kinds, as a version before Highlights has them.
+    fn old_catalog() -> Vec<(Kind, Shape)> {
+        FileKind::ALL.iter().map(|k| (Kind::from(*k), Kind::from(*k).shape())).collect()
+    }
+
+    /// The three game files' kinds and Highlights.
+    fn hl_catalog() -> Vec<(Kind, Shape)> {
+        let mut cat = old_catalog();
+        cat.push((Kind::Highlights, Kind::Highlights.shape()));
+        cat
+    }
+
+    fn kinds_of(cat: &Catalog) -> Vec<Kind> {
+        cat.iter().map(|(k, _)| *k).collect()
+    }
+
+    /// A game without highlights (no `Highlights/`, or an empty one) is snapshotted with
+    /// an empty `Highlights/` folder: the set records the kind as having none. The same
+    /// game again makes no set, whether its folder is missing or empty.
+    #[test]
+    fn snapshot_records_no_highlights_as_empty_folder() {
+        let cat = hl_catalog();
+        let fs = MemFs::new();
+        game(&fs, "one");
+        let made = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).unwrap();
+        assert_eq!(made.len(), 3);
+        assert!(made.iter().all(|b| b.made), "{made:?}");
+        assert!(fs.is_dir("/bk/2026-12-02_19-54-32Z/Highlights".as_ref()).unwrap(), "{:?}", under_bk(&fs));
+        assert!(fs.paths().iter().all(|p| !p.contains("/Highlights/")), "nothing in it");
+        let sets = tst_sets(&fs, &cat, "/bk".as_ref());
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].recorded, kinds_of(&cat));
+        assert_eq!(sets[0].files.len(), 3);
+        let again = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now() + chrono::Duration::hours(1), &Origin::Save).unwrap();
+        assert!(again.iter().all(|b| !b.made), "{again:?}");
+        fs.mkdir("/game/Highlights");
+        let again = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
+        assert!(again.iter().all(|b| !b.made), "an empty folder is none too: {again:?}");
+        assert_eq!(tst_sets(&fs, &cat, "/bk".as_ref()).len(), 1);
+        // No file at all: no set.
+        let empty = MemFs::new();
+        empty.mkdir("/game/Highlights");
+        assert_eq!(take_snapshot_in(&empty, &cat, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).unwrap(), []);
+        assert!(under_bk(&empty).is_empty());
+    }
+
+    /// A set made before Highlights travelled (no `Highlights/` in it) doesn't record the
+    /// kind: it was not backed up.
+    #[test]
+    fn old_set_without_folder_is_not_recorded() {
+        let cat = hl_catalog();
+        let fs = MemFs::new();
+        for k in FileKind::ALL {
+            fs.put(&format!("/bk/2026-12-01_10-00-00Z/{}", k.file_name()), b"x");
+        }
+        fs.put(&format!("/bk/2026-12-01_10-00-00Z/{SET_COMPLETE}"), b"");
+        let sets = tst_sets(&fs, &cat, "/bk".as_ref());
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].recorded, kinds_of(&old_catalog()));
+    }
+
+    /// The newest set holding the same files but not recording Highlights (made before
+    /// they travelled) is not the same: a snapshot makes a set that records them.
+    #[test]
+    fn newest_set_without_kind_is_not_same() {
+        let cat = hl_catalog();
+        let fs = MemFs::new();
+        game(&fs, "one");
+        take_snapshot_in(&fs, &old_catalog(), "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).unwrap();
+        let made = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now() + chrono::Duration::hours(1), &Origin::Save).unwrap();
+        assert!(made.iter().all(|b| b.made), "{made:?}");
+        let sets = tst_sets(&fs, &cat, "/bk".as_ref());
+        assert_eq!(sets.iter().map(|s| s.recorded.clone()).collect::<Vec<_>>(), [kinds_of(&cat), kinds_of(&old_catalog())]);
+    }
+
+    /// Highlights the game rewrote in another order (the same tags) are the same: neither a
+    /// snapshot nor a backup of the kind makes a set.
+    #[test]
+    fn reordered_highlights_make_no_new_set() {
+        let cat = hl_catalog();
+        let fs = MemFs::new();
+        game(&fs, "one");
+        fs.put("/game/Highlights/groups_hl.json", br#"{"5":["2|Man|Talk-to","1|Guard|Attack"],"6":["x"]}"#);
+        fs.put("/game/Highlights/12850_thl.json", br#"{"a":["1"]}"#);
+        let first = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).unwrap();
+        assert_eq!(first.len(), 5);
+        fs.put("/game/Highlights/groups_hl.json", br#"{ "6": ["x"], "5": ["1|Guard|Attack", "2|Man|Talk-to"] }"#);
+        let again = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now() + chrono::Duration::hours(1), &Origin::Save).unwrap();
+        assert!(again.iter().all(|b| !b.made), "{again:?}");
+        let files: Vec<(RelName, Vec<u8>)> = crate::kind::read_set(&fs, &Kind::Highlights.shape(), "/game".as_ref()).unwrap().into_iter().collect();
+        let given: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
+        let backed = back_up_in(&fs, &cat, "/bk".as_ref(), &given, now() + chrono::Duration::hours(2), &Origin::Save).unwrap();
+        assert!(backed.iter().all(|b| !b.made), "{backed:?}");
+        assert_eq!(tst_sets(&fs, &cat, "/bk".as_ref()).len(), 1);
+        // A tag really changed: a new set.
+        fs.put("/game/Highlights/groups_hl.json", br#"{"6":["x","y"],"5":["1|Guard|Attack","2|Man|Talk-to"]}"#);
+        let changed = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), now() + chrono::Duration::hours(3), &Origin::Save).unwrap();
+        assert!(changed.iter().all(|b| b.made), "{changed:?}");
+    }
+
+    /// A set narrowed to some of its files ([`BackupSet::with_files`]) records a one-file
+    /// kind whose file it keeps, and a folder kind only when it keeps every one of that
+    /// kind's files of the set, at least one: a part of the kind, the kind with none, or a
+    /// file of it from another set records nothing of it.
+    #[test]
+    fn narrowed_set_drops_partial_or_empty_folder_kind() {
+        let (es, hl) = (Kind::from(FileKind::EntrySwaps), Kind::Highlights);
+        let file = |kind: Kind, set: &str, name: &str| BackupFile { kind, name: rel(name), path: rel(name).path_in(&Path::new("/bk").join(set)), size: 1 };
+        let set = |files: Vec<BackupFile>, recorded: Vec<Kind>| BackupSet { at: now(), round: 1, dir: PathBuf::from("/bk/s"), origin: None, markers: Vec::new(), files, recorded };
+        let (e, a, b) = (file(es, "s", "entryswaps.dat"), file(hl, "s", "Highlights/a.json"), file(hl, "s", "Highlights/b.json"));
+        let whole = set(vec![e.clone(), a.clone(), b.clone()], vec![es, hl]);
+        let narrowed = |files: Vec<BackupFile>| {
+            let n = whole.with_files(files.clone());
+            assert_eq!(n.files, files);
+            assert_eq!((n.at, n.round, &n.dir), (whole.at, whole.round, &whole.dir));
+            n.recorded
+        };
+        assert_eq!(narrowed(vec![e.clone(), a.clone(), b.clone()]), [es, hl]);
+        assert_eq!(narrowed(vec![a.clone(), b.clone()]), [hl]);
+        assert_eq!(narrowed(vec![e.clone(), a.clone()]), [es], "part of the kind");
+        assert_eq!(narrowed(vec![e.clone()]), [es], "none of the kind");
+        assert_eq!(narrowed(vec![]), Vec::<Kind>::new());
+        let elsewhere = file(hl, "t", "Highlights/b.json");
+        assert_eq!(narrowed(vec![e.clone(), a.clone(), elsewhere]), [es], "a file of the kind from another set");
+        // The kind recorded with no files: never recorded once narrowed.
+        let empty = set(vec![e.clone()], vec![es, hl]);
+        assert_eq!(empty.with_files(vec![e.clone()]).recorded, [es]);
+        // A kind the set doesn't record isn't recorded by narrowing.
+        let unrecorded = set(vec![e.clone(), a.clone(), b.clone()], vec![es]);
+        assert_eq!(unrecorded.with_files(vec![a.clone(), b.clone()]).recorded, Vec::<Kind>::new());
+    }
+
+    /// A set folder holding no file of a kind is listed only with its completion mark (and
+    /// a kind's folder): what a prune left behind (the mark goes with the files) is no set,
+    /// so it can never stand for "no highlights". A folder kind's folder records the kind
+    /// only in a set marked complete or still holding a game file: the files of a set a
+    /// prune left half way (its mark and game files gone first) record nothing.
+    #[test]
+    fn half_pruned_leftover_without_complete_mark_not_listed_when_empty() {
+        let cat = hl_catalog();
+        let fs = MemFs::new();
+        fs.mkdir("/bk/2026-12-01_10-00-00Z/Highlights");
+        fs.mkdir("/bk/2026-12-02_10-00-00Z/Highlights");
+        fs.put(&format!("/bk/2026-12-02_10-00-00Z/{SET_COMPLETE}"), b"");
+        fs.put("/bk/2026-12-03_10-00-00Z/Highlights/a.json", b"{}");
+        fs.put("/bk/2026-12-04_10-00-00Z/Highlights/a.json", b"{}");
+        fs.put("/bk/2026-12-04_10-00-00Z/entryswaps.dat", b"e");
+        fs.put(&format!("/bk/2026-12-05_10-00-00Z/{SET_COMPLETE}"), b"");
+        let sets = tst_sets(&fs, &cat, "/bk".as_ref());
+        let got: Vec<(String, Vec<Kind>, usize)> = sets.iter().map(|s| (s.dir.file_name().unwrap().to_string_lossy().into_owned(), s.recorded.clone(), s.files.len())).collect();
+        let es = Kind::from(FileKind::EntrySwaps);
+        assert_eq!(
+            got,
+            [
+                ("2026-12-04_10-00-00Z".to_string(), vec![es, Kind::Highlights], 2),
+                ("2026-12-03_10-00-00Z".to_string(), vec![], 1),
+                ("2026-12-02_10-00-00Z".to_string(), vec![Kind::Highlights], 0),
+            ]
+        );
+        // An older version lists none of the folder-only ones.
+        assert_eq!(tst_sets(&fs, &old_catalog(), "/bk".as_ref()).iter().map(|s| s.files.len()).collect::<Vec<_>>(), [1]);
     }
 }

@@ -10,21 +10,49 @@ use std::path::{Path, PathBuf};
 
 /// Checks that `set` is a set of `a`'s own backups: each file at its name in a set's
 /// folder directly in `osrs_backups/<key>/` (see `backup::parse_backup_path`), a file of
-/// its kind, each name once, at least one. The files may be of different sets: a save's
+/// its kind, each name once, at least one (or none, recording a folder kind that had
+/// none: see [`check_set_in`]). The files may be of different sets: a save's
 /// restore point mixes the backups it made with one already there (older) for a file
 /// whose bytes it held.
 fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
+    check_set_in(&crate::backup::catalog(), l, a, set)
+}
+
+/// [`check_set`], of the kinds `cat`. A set holding no file passes when it records a
+/// folder kind (with none, [`BackupSet::recorded`]) and its own folder is a set's folder
+/// directly in `osrs_backups/<key>/`. Each kind it records is one of `cat`'s, a folder
+/// kind's files all in one set's folder (a set holds such a kind whole), none of them
+/// needing the set's own folder.
+fn check_set_in(cat: &crate::backup::Catalog, l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
     let dir = l.backup_dir_for(a);
-    if set.files.is_empty() {
+    let folder_kind = |k: &Kind| cat.iter().any(|(c, s)| c == k && matches!(s, crate::kind::Shape::Folder { .. }));
+    if set.files.is_empty() && !set.recorded.iter().any(folder_kind) {
         return Err(Refused::BadPath(dir));
     }
     for (i, f) in set.files.iter().enumerate() {
         let folder = crate::backup::set_folder_of(&f.path, &f.name);
         let ok = folder.as_deref().and_then(Path::parent) == Some(dir.as_path())
-            && crate::backup::parse_backup_path(&f.path).is_some_and(|(k, n, _, _)| k == f.kind && n == f.name)
+            && crate::backup::parse_backup_path_in(cat, &f.path).is_some_and(|(k, n, _, _)| k == f.kind && n == f.name)
             && !set.files[..i].iter().any(|g| g.name == f.name);
         if !ok {
             return Err(Refused::BadPath(f.path.clone()));
+        }
+    }
+    let own_folder = set.dir.parent() == Some(dir.as_path()) && set.dir.file_name().and_then(|n| n.to_str()).and_then(crate::backup::parse_backup_folder).is_some();
+    for kind in &set.recorded {
+        let mut files = set.files.iter().filter(|f| f.kind == *kind);
+        match (cat.iter().find(|(k, _)| k == kind).map(|(_, s)| s), files.next()) {
+            // A one-file kind narrowed away (a restore point keeps its set's kinds) is
+            // nothing to restore.
+            (Some(crate::kind::Shape::One(_)), _) => {}
+            (Some(crate::kind::Shape::Folder { .. }), None) if own_folder => {}
+            (Some(crate::kind::Shape::Folder { .. }), Some(first)) => {
+                let folder = crate::backup::set_folder_of(&first.path, &first.name);
+                if let Some(f) = files.find(|f| crate::backup::set_folder_of(&f.path, &f.name) != folder) {
+                    return Err(Refused::BadPath(f.path.clone()));
+                }
+            }
+            _ => return Err(Refused::BadPath(set.dir.clone())),
         }
     }
     Ok(())
@@ -345,6 +373,48 @@ pub(crate) mod tests {
         let mut nested = new.clone();
         nested.files[0].path = l.backup_dir_for(&a()).join("2026-12-02_12-00-00Z").join("sub").join("entryswaps.dat");
         assert_eq!(check_set(&l, &a(), &nested), Err(Refused::BadPath(nested.files[0].path.clone())), "one folder too deep");
+    }
+
+    /// A set may hold no file when it records a kind (a folder kind with none): its folder
+    /// must then be a set's folder directly in the account's backups. A folder kind it
+    /// records has its files in one set's folder; a kind of no catalog's, or a set
+    /// recording nothing and holding nothing, is refused.
+    #[test]
+    fn the_set_check_takes_a_kind_recorded_without_files() {
+        use crate::backup::BackupFile;
+        let mut cat: Vec<(Kind, crate::kind::Shape)> = FileKind::ALL.iter().map(|k| (Kind::from(*k), Kind::from(*k).shape())).collect();
+        cat.push((Kind::Highlights, Kind::Highlights.shape()));
+        let (_, l) = seeded();
+        let dir = l.backup_dir_for(&a());
+        let (s1, s2) = ("2026-12-01_12-00-00Z", "2026-12-02_12-00-00Z");
+        let empty = BackupSet { at: at(s1), round: 1, dir: dir.join(s1), origin: None, markers: Vec::new(), files: Vec::new(), recorded: vec![Kind::Highlights] };
+        assert_eq!(check_set_in(&cat, &l, &a(), &empty), Ok(()));
+        let mut elsewhere = empty.clone();
+        elsewhere.dir = l.backup_dir_for(&c()).join(s1);
+        assert_eq!(check_set_in(&cat, &l, &a(), &elsewhere), Err(Refused::BadPath(elsewhere.dir.clone())));
+        let mut not_a_set = empty.clone();
+        not_a_set.dir = dir.join("notes");
+        assert_eq!(check_set_in(&cat, &l, &a(), &not_a_set), Err(Refused::BadPath(not_a_set.dir.clone())));
+        let mut nothing = empty.clone();
+        nothing.recorded = Vec::new();
+        assert_eq!(check_set_in(&cat, &l, &a(), &nothing), Err(Refused::BadPath(dir.clone())));
+        let old: Vec<(Kind, crate::kind::Shape)> = cat[..FileKind::ALL.len()].to_vec();
+        assert_eq!(check_set_in(&old, &l, &a(), &empty), Err(Refused::BadPath(dir.clone())), "a kind it doesn't know");
+        let mut unknown = BackupSet { files: vec![], ..empty.clone() };
+        unknown.files.push(crate::backup::BackupFile { kind: FileKind::EntrySwaps.into(), name: RelName::of(FileKind::EntrySwaps), path: dir.join(s1).join("entryswaps.dat"), size: 1 });
+        assert_eq!(check_set_in(&old, &l, &a(), &unknown), Err(Refused::BadPath(unknown.dir.clone())), "a kind it doesn't know, beside a file");
+        let file = |set: &str, name: &str| {
+            let name = RelName::new(name).unwrap();
+            BackupFile { kind: Kind::Highlights, path: name.path_in(&dir.join(set)), name, size: 1 }
+        };
+        let whole = BackupSet { files: vec![file(s1, "Highlights/a.json"), file(s1, "Highlights/b.json")], ..empty.clone() };
+        assert_eq!(check_set_in(&cat, &l, &a(), &whole), Ok(()));
+        let mut split = whole.clone();
+        split.files[1] = file(s2, "Highlights/b.json");
+        assert_eq!(check_set_in(&cat, &l, &a(), &split), Err(Refused::BadPath(split.files[1].path.clone())), "the kind from two sets");
+        let mut unrecorded = split.clone();
+        unrecorded.recorded = Vec::new();
+        assert_eq!(check_set_in(&cat, &l, &a(), &unrecorded), Ok(()), "files of a kind it doesn't record");
     }
 
     #[test]
