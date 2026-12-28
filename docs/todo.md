@@ -63,6 +63,8 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   - [x] Phase 5: editing (tag and untag NPCs, mark, move and remove tile markers; Save writes only touched files; drafts format 3; held edits when Highlights can't be read; backup sets written in one root command) — task, whole-phase and fix-wave reviews; before the next release: device checklist 18b and 18c, above all the NPC name with markup (decides `shown_npc_name`) and a Back up now and a Highlights save with many region files on the phone
     - Known: copy and folder chips still move the screen down a row on their first edit at 288 pt (game-account chips reserve room; widening the rule to them broke landscape and autoscroll tests)
     - Known: a game-account chip reserves room for a two-digit change count; at 100+ changes in a tight fit it may touch Undo
+    - Known (rare): a remove pending for a Highlights file the game has since truly deleted writes nothing and lingers as a hidden edit: the start-up restore question keeps offering its draft until "Discard draft" or a save, and reopening the account without restoring drops it
+    - Torn reads on the phone (0.1.7, a4a8263): a file the game is rewriting is read again after 200 ms; one gone by then is absent, with its pending removes kept. To try on the phone: switch to the game and back while it writes markers.
     - Known (rare): if a marker moved off a tile to another region and another marker is then moved onto that tile, the two halves of the first move are no longer paired; if one file is then kept, the other is saved alone
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
