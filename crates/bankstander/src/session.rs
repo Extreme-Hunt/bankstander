@@ -321,14 +321,23 @@ fn hl_lines(file: &str, data: Option<&[u8]>) -> BTreeSet<String> {
 /// So after a save wrote some files (`new`: the files as written), what the user sees
 /// stays, and what is unsaved is exactly what the files written don't hold yet: an edit
 /// made after the save's snapshot stays, even one taking back what the save wrote (the
-/// netted edits alone can't say that). A file whose edits don't apply to `old` keeps
-/// them as they are. A move stays paired while both its lines are still edits.
+/// netted edits alone can't say that). A file whose edits don't apply to `old`, or that
+/// `old` lacks and wasn't written, keeps them as they are. A move stays paired while both
+/// its lines are still edits.
 fn hl_retarget(old: &FileSet, edits: &HlEdits, new: &FileSet, files: &BTreeSet<String>) -> HlEdits {
     let mut out = HlEdits::default();
     let touched: BTreeSet<String> = files.iter().cloned().chain(edits.files().into_iter().map(str::to_string)).collect();
     for f in touched {
         let own = edits.of_file(&f);
         let Some(rel) = hl_rel(&f) else { continue };
+        if !files.contains(&f) && !old.contains_key(&rel) {
+            // Not written, and missing from `old` (caught as the game made it anew): its
+            // edits stay as they are; `old` can't say what it should hold.
+            out.add.extend(own.add);
+            out.remove.extend(own.remove);
+            out.moved.extend(own.moved);
+            continue;
+        }
         let want = match hl_apply(old, &own) {
             Ok(mut changed) => changed.remove(&f).or_else(|| old.get(&rel).cloned()),
             Err(_) => {
@@ -1517,6 +1526,13 @@ impl Session {
             self.bump();
         }
         kept
+    }
+
+    /// Whether it holds edits a draft keeps: unsaved changes, or Highlights edits that
+    /// change no file now (a remove of a file the folder lacks for the moment, kept until
+    /// it reads again: see `prune_highlight_edits`).
+    pub fn has_edits(&self) -> bool {
+        !self.dirty().is_empty() || !self.hl_edits.is_empty()
     }
 
     /// The Highlights edits as a draft keeps them: the lines added, then those removed.
@@ -4232,6 +4248,43 @@ mod tests {
         assert_eq!(marked(&s), [(2900, 3300, 0)], "the marker removed stays removed; the moved one moved");
         assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), Vec::<String>::new());
         assert_eq!(written_lines(&s, "45_51_thl.json").unwrap().len(), 1);
+    }
+
+    /// A kept remove of a file missing at the save's check (so not written) and there
+    /// again in the save's read-back: the file keeps its lines, and the remove is still
+    /// pending for its one line (never every line of the file).
+    #[test]
+    fn kept_remove_survives_a_save_read_back() {
+        let (fs, l, mut s) = hl_session(&[("groups_hl.json", hl_file(&[ELF])), ("50_50_thl.json", hl_file(&["1,3,5", "0,9,9"]))]);
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        assert_eq!(s.tag_all("Testwick Clerk", &["Talk-to", "", "Bank"]), Ok(true));
+        let remove = s.hl_edits.remove.clone();
+        // Missing for the check's read and its one more try; there for the save's own.
+        fs.vanish_reads(&game_highlight(&l, "50_50_thl.json"), 2);
+        rebase_from(&mut s, &fs, &l);
+        assert_eq!(s.hl_edits.remove, remove, "kept while missing");
+        let snapshot = s.clone();
+        let written = snapshot.highlight_files();
+        assert_eq!(written.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), ["Highlights/groups_hl.json"], "the missing file not written");
+        let rep = snapshot.save(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        s.adopt_saved(&Session::load(&fs, &l, game()), &written);
+        assert_eq!(fs.get(&game_highlight(&l, "50_50_thl.json")).unwrap(), hl_file(&["1,3,5", "0,9,9"]).as_bytes(), "its lines intact");
+        assert_eq!(s.hl_edits.remove, remove, "the remove still pending, for its one line");
+        assert_eq!(written_lines(&s, "50_50_thl.json").unwrap(), ["0,9,9"], "the next save takes out that line alone");
+        assert!(s.has_edits());
+    }
+
+    /// A lone kept remove of a missing file changes no file (nothing to save) but is
+    /// edits a draft keeps.
+    #[test]
+    fn lone_kept_remove_is_kept_by_a_draft() {
+        let (fs, l, mut s) = hl_session(&[("50_50_thl.json", hl_file(&["1,3,5"]))]);
+        assert_eq!(s.unmark(&marker_key(&s, 3203, 3205)), Ok(true));
+        fs.vanish_on_read(&game_highlight(&l, "50_50_thl.json"));
+        rebase_from(&mut s, &fs, &l);
+        assert!(s.dirty().is_empty(), "nothing to save while it is missing");
+        assert!(s.has_edits() && s.highlight_ops().len() == 1, "but kept");
     }
 
     /// A draft's remove of a file missing as the draft goes in stays, and takes its line

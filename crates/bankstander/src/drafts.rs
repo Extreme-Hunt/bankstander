@@ -688,7 +688,7 @@ impl Keeper {
         let mut st = self.state();
         let since = *st.since.get_or_insert(now);
         let kept = |w: &Workspace, st: &State| st.pending.as_ref().is_some_and(|p| p.ws.session.source == w.session.source);
-        if let Some(w) = ws.filter(|w| (!w.session.dirty().is_empty() || kept(w, &st)) && w.session.revision() > st.floor) {
+        if let Some(w) = ws.filter(|w| (w.session.has_edits() || kept(w, &st)) && w.session.revision() > st.floor) {
             let rev = w.session.revision();
             if st.pending.as_ref().map(|p| p.ws.session.revision()) != Some(rev) {
                 st.pending = Some(Snapshot { ws: w.snapshot(), shown: shown(w) });
@@ -723,7 +723,7 @@ impl Keeper {
         let gone = |st: &State| {
             st.pending
                 .as_ref()
-                .filter(|p| Some(&p.ws.session.source) != open && p.ws.session.dirty().is_empty())
+                .filter(|p| Some(&p.ws.session.source) != open && !p.ws.session.has_edits())
                 .map(|p| p.ws.session.source.clone())
         };
         if gone(&self.state()).is_none() {
@@ -738,7 +738,7 @@ impl Keeper {
     /// [`Self::drop_replaced`] with the locks held: the kept session, if it is edited back
     /// and not of `open`, goes with this run's draft of it.
     fn drop_edited_back(&self, st: &mut State, open: Option<&SaveTarget>) {
-        let gone = st.pending.as_ref().filter(|p| Some(&p.ws.session.source) != open && p.ws.session.dirty().is_empty()).map(|p| p.ws.session.source.clone());
+        let gone = st.pending.as_ref().filter(|p| Some(&p.ws.session.source) != open && !p.ws.session.has_edits()).map(|p| p.ws.session.source.clone());
         if let Some(source) = gone {
             st.pending = None;
             self.remove_own(st, &source);
@@ -1327,6 +1327,27 @@ pub(crate) mod tests {
         w.session.undo();
         k.write_now(&w, shown(&w));
         assert!(k.load().is_empty());
+    }
+
+    /// A lone remove kept for a file the folder lacks for the moment changes no file
+    /// (nothing to save) but is drafted: closing the app never loses it.
+    #[test]
+    fn lone_kept_remove_is_drafted() {
+        use crate::session::HighlightsRead;
+        let k = Keeper::new(scratch("hl-kept-remove"));
+        let mut w = open();
+        let file = br#"{"6":["1,3,5"]}"#.to_vec();
+        let set: osrs_sync::FileSet = [(osrs_sync::RelName::new("Highlights/50_50_thl.json").unwrap(), file.clone())].into_iter().collect();
+        w.session.reload_highlights(HighlightsRead::Read(osrs_formats::Highlights::from_files([("50_50_thl.json", file.as_slice())])), set);
+        let HighlightsRead::Read(h) = &*w.session.highlights() else { panic!("unreadable") };
+        let key = h.markers[0].key.clone();
+        assert_eq!(w.session.unmark(&key), Ok(true));
+        w.session.rebase_highlights(HighlightsRead::Read(osrs_formats::Highlights::default()), osrs_sync::FileSet::new());
+        assert!(w.session.dirty().is_empty(), "nothing to save while it is missing");
+        assert_eq!(w.session.highlight_ops().len(), 1);
+        assert!(k.offer(Some(&w), shown, 0.0) != Offer::Idle, "offered");
+        assert!(k.flush(), "and written");
+        assert_eq!(only(&k).highlights, w.session.highlight_ops());
     }
 
     /// An older build, whose reader knows format 2 only, moves a format 3 draft aside once
