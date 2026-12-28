@@ -477,6 +477,13 @@ version, and nothing else unless said below:
   is a new version" is on, and on Check for updates: `GET
   /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
   Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
+- **GitHub** (`raw.githubusercontent.com`), only while a Highlights map is shown, for a
+  region and floor whose picture isn't cached: `GET
+  /mejrs/layers_osrs/master/mapsquares/-1/2/<floor>_<rx>_<ry>.png` (the floor and the
+  region, nothing else), the same User-Agent as the Wiki's, at most 1 MiB. A region with
+  no picture is asked about again after a week; one that couldn't be fetched (offline)
+  after half a minute. The pictures are mejrs's map of the game, fetched by the app and
+  kept only in its cache, never shipped with it.
 - **Download** sends nothing from the app: it hands
   `https://github.com/Extreme-Hunt/bankstander/releases/latest` to the system (Windows
   Explorer, `xdg-open` on Linux, `open` on macOS, a browser on the phone), whose browser
@@ -573,9 +580,11 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 `~/Library/Application Support/bankstander` on macOS. In it:
 
 - `cache\`: the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and
-  `<id>.none` for an item RuneLite has no icon for, kept a week), the built RuneScape
-  fonts (`fonts/`) and the game menus (`menus/`: the index and when it was last
-  checked). Deleting it is safe: each is fetched or built again.
+  `<id>.none` for an item RuneLite has no icon for, kept a week), the Highlights map's
+  pictures (`map-tiles/2/<floor>_<rx>_<ry>.png`, and `.none` for a region with no
+  picture, kept a week; kept to 40 MB, the least recently used deleted once a run), the
+  built RuneScape fonts (`fonts/`) and the game menus (`menus/`: the index and when it
+  was last checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).
 - `drafts\`: the drafts of unsaved changes.
 - `update\`: the update check's `state.txt` (when a check last worked, the newest version

@@ -7,8 +7,9 @@
 //! [`NO_ICON_RECHECK`].
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,10 +18,11 @@ use osrs_items::{IconError, ItemDb};
 use osrs_sync::write_atomic;
 
 const WORKERS: usize = 4;
-/// A failed icon is asked for again after this long (it may have been offline).
-const RETRY_AFTER: Duration = Duration::from_secs(30);
-/// A queued icon that no frame has asked for in this many frames is dropped unloaded.
-const STALE_FRAMES: u64 = 2;
+/// A failed icon (or map picture) is asked for again after this long (it may have been
+/// offline).
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// A queued job that no frame has asked for in this many frames is dropped unloaded.
+pub(crate) const STALE_FRAMES: u64 = 2;
 /// How long "RuneLite has no icon" is believed before RuneLite is asked again.
 pub const NO_ICON_RECHECK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A "no icon" mark dated further ahead than this (the clock was turned back) is not
@@ -40,7 +42,7 @@ pub(crate) fn offline(_: i32) -> Result<Vec<u8>, IconError> {
     Err(IconError::Failed("no network in tests".into()))
 }
 
-/// An icon waiting for a worker.
+/// A job waiting for a worker of a [`Pool`].
 struct Waiting {
     /// Decode it for a texture; else only make sure the file is cached.
     decode: bool,
@@ -51,68 +53,56 @@ struct Waiting {
     ctx: egui::Context,
 }
 
-/// The icons waiting for a worker, shared with the workers.
-#[derive(Default)]
-struct Queue {
-    waiting: HashMap<i32, Waiting>,
+/// The jobs waiting for a worker, shared with the workers.
+struct Queue<K> {
+    waiting: HashMap<K, Waiting>,
     /// The newest frame the UI asked in.
     now: u64,
     seq: u64,
-    /// The [`Icons`] is gone: the workers stop.
+    /// The [`Pool`] is gone: the workers stop.
     closed: bool,
 }
 
-impl Queue {
-    /// The icon to load next: of those wanted in the newest frame, the first asked.
-    /// Icons no frame has wanted in [`STALE_FRAMES`] are taken out into `dropped`.
-    fn take(&mut self, dropped: &mut Vec<i32>) -> Option<(i32, Waiting)> {
+impl<K: Copy + Eq + Hash> Queue<K> {
+    /// The job to run next: of those wanted in the newest frame, the first asked.
+    /// Jobs no frame has wanted in [`STALE_FRAMES`] are taken out into `dropped`.
+    fn take(&mut self, dropped: &mut Vec<K>) -> Option<(K, Waiting)> {
         let now = self.now;
-        self.waiting.retain(|&id, w| {
+        self.waiting.retain(|&key, w| {
             let fresh = now.saturating_sub(w.wanted) <= STALE_FRAMES;
             if !fresh {
-                dropped.push(id);
+                dropped.push(key);
             }
             fresh
         });
-        let id = self.waiting.iter().max_by_key(|(_, w)| (w.wanted, std::cmp::Reverse(w.seq))).map(|(&id, _)| id)?;
-        self.waiting.remove_entry(&id)
+        let key = self.waiting.iter().max_by_key(|(_, w)| (w.wanted, std::cmp::Reverse(w.seq))).map(|(&key, _)| key)?;
+        self.waiting.remove_entry(&key)
     }
 }
 
-struct Shared {
-    queue: Mutex<Queue>,
+struct Shared<K> {
+    queue: Mutex<Queue<K>>,
     ready: Condvar,
 }
 
-/// What became of an icon a worker took.
-enum Loaded {
-    Image(egui::ColorImage),
-    /// A file-only job: the file is cached.
-    Cached,
+/// What became of a job a worker of a [`Pool`] took.
+pub(crate) enum Done<R> {
+    /// It ran, with this result.
+    Ran(R),
     /// Dropped unloaded: no frame wanted it any more.
     Dropped,
-    Failed(IconError),
+    /// It panicked (a bad PNG in the decoder, say); the log's wording of why.
+    Panicked(String),
 }
 
-pub struct Icons {
-    shared: Arc<Shared>,
-    done: Receiver<(i32, Loaded)>,
-    /// The frame the icons were last asked in.
-    frame: u64,
-    textures: HashMap<i32, egui::TextureHandle>,
-    /// Queued or loading.
-    pending: HashSet<i32>,
-    /// When each icon last failed to load.
-    failed: HashMap<i32, Instant>,
-    /// Ids RuneLite has no icon for (404): never asked again this run.
-    missing: HashSet<i32>,
-    /// Where the icons are cached (`<dir>/item-icons/<id>.png`).
-    dir: PathBuf,
-    /// Ids whose cached file is known to be there.
-    files: HashSet<i32>,
+/// Background workers that run the jobs the frames ask for (icons, map pictures): those
+/// asked for in the newest frame first, and a queued job no frame asked for in
+/// [`STALE_FRAMES`] dropped unrun. A panicking job fails only itself.
+pub(crate) struct Pool<K> {
+    shared: Arc<Shared<K>>,
 }
 
-impl Drop for Icons {
+impl<K> Drop for Pool<K> {
     fn drop(&mut self) {
         if let Ok(mut q) = self.shared.queue.lock() {
             q.closed = true;
@@ -121,20 +111,20 @@ impl Drop for Icons {
     }
 }
 
-impl Icons {
-    /// Starts the worker threads; icons are cached under `cache_dir/item-icons` and an
-    /// icon not cached is got with `fetch` (the app: `osrs_items::fetch_icon`).
-    pub fn new(cache_dir: &Path, fetch: Fetch) -> Icons {
-        Icons::with_fetch(cache_dir, fetch, WORKERS)
-    }
-
-    fn with_fetch(cache_dir: &Path, fetch: Fetch, workers: usize) -> Icons {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue::default()), ready: Condvar::new() });
-        let (done_tx, done) = channel::<(i32, Loaded)>();
+impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
+    /// Starts `workers` threads running `job(key, decode)`; what became of each job is
+    /// sent to `done`, and its frame's context asked to repaint.
+    pub(crate) fn start<R: Send + 'static>(
+        workers: usize,
+        done: Sender<(K, Done<R>)>,
+        job: impl Fn(K, bool) -> R + Send + Sync + 'static,
+    ) -> Pool<K> {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting: HashMap::new(), now: 0, seq: 0, closed: false }), ready: Condvar::new() });
+        let job = Arc::new(job);
         for _ in 0..workers {
             let shared = Arc::clone(&shared);
-            let done_tx = done_tx.clone();
-            let cache_dir = cache_dir.to_path_buf();
+            let done_tx = done.clone();
+            let job = Arc::clone(&job);
             std::thread::spawn(move || loop {
                 let mut dropped = Vec::new();
                 let next = {
@@ -155,33 +145,106 @@ impl Icons {
                         };
                     }
                 };
-                for id in dropped {
-                    if done_tx.send((id, Loaded::Dropped)).is_err() {
+                for key in dropped {
+                    if done_tx.send((key, Done::Dropped)).is_err() {
                         return;
                     }
                 }
-                let Some((id, job)) = next else { continue };
-                // A panic (a bad PNG in the decoder, say) fails this icon only: the
-                // worker lives on, and the id is never left loading.
-                let load = || match load_or_fetch(&cache_dir, id, fetch, SystemTime::now()) {
-                    Ok(img) if job.decode => Loaded::Image(img),
-                    Ok(_) if cache_path(&cache_dir, id).is_file() => Loaded::Cached,
-                    Ok(_) => Loaded::Failed(IconError::Failed("not cached".into())),
-                    Err(e) => Loaded::Failed(e),
-                };
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or_else(|p| {
+                let Some((key, w)) = next else { continue };
+                // A panic (a bad PNG in the decoder, say) fails this job only: the
+                // worker lives on, and the key is never left loading.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(key, w.decode))).map(Done::Ran).unwrap_or_else(|p| {
                     // Only logged: the log's wording.
                     let m = crate::background::panic_message(p.as_ref());
-                    Loaded::Failed(IconError::Failed(crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED)))
+                    Done::Panicked(crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED))
                 });
-                if done_tx.send((id, result)).is_err() {
+                if done_tx.send((key, result)).is_err() {
                     return;
                 }
-                job.ctx.request_repaint();
+                w.ctx.request_repaint();
             });
         }
+        Pool { shared }
+    }
+
+    /// The frame `frame` is the newest the UI asked in.
+    pub(crate) fn now(&self, frame: u64) {
+        if let Ok(mut q) = self.shared.queue.lock() {
+            q.now = frame;
+        }
+    }
+
+    /// Queues `key`, asked for in `frame`, decoded for a texture or only cached.
+    pub(crate) fn ask(&self, ctx: &egui::Context, key: K, decode: bool, frame: u64) {
+        let Ok(mut q) = self.shared.queue.lock() else { return };
+        q.seq += 1;
+        let seq = q.seq;
+        q.waiting.insert(key, Waiting { decode, wanted: frame, seq, ctx: ctx.clone() });
+        drop(q);
+        self.shared.ready.notify_one();
+    }
+
+    /// Frame `frame` still wants `key`, which is queued or running.
+    pub(crate) fn want(&self, key: K, decode: bool, frame: u64) {
+        if let Ok(mut q) = self.shared.queue.lock() {
+            if let Some(w) = q.waiting.get_mut(&key) {
+                w.wanted = frame;
+                w.decode |= decode;
+            }
+        }
+    }
+
+    /// Whether `key` is waiting for a worker (not yet taken by one).
+    #[cfg(test)]
+    pub(crate) fn queued(&self, key: K) -> bool {
+        self.shared.queue.lock().unwrap().waiting.contains_key(&key)
+    }
+}
+
+/// What became of an icon a worker ran.
+enum Loaded {
+    Image(egui::ColorImage),
+    /// A file-only job: the file is cached.
+    Cached,
+    Failed(IconError),
+}
+
+pub struct Icons {
+    pool: Pool<i32>,
+    done: Receiver<(i32, Done<Loaded>)>,
+    /// The frame the icons were last asked in.
+    frame: u64,
+    textures: HashMap<i32, egui::TextureHandle>,
+    /// Queued or loading.
+    pending: HashSet<i32>,
+    /// When each icon last failed to load.
+    failed: HashMap<i32, Instant>,
+    /// Ids RuneLite has no icon for (404): never asked again this run.
+    missing: HashSet<i32>,
+    /// Where the icons are cached (`<dir>/item-icons/<id>.png`).
+    dir: PathBuf,
+    /// Ids whose cached file is known to be there.
+    files: HashSet<i32>,
+}
+
+impl Icons {
+    /// Starts the worker threads; icons are cached under `cache_dir/item-icons` and an
+    /// icon not cached is got with `fetch` (the app: `osrs_items::fetch_icon`).
+    pub fn new(cache_dir: &Path, fetch: Fetch) -> Icons {
+        Icons::with_fetch(cache_dir, fetch, WORKERS)
+    }
+
+    fn with_fetch(cache_dir: &Path, fetch: Fetch, workers: usize) -> Icons {
+        let (done_tx, done) = channel::<(i32, Done<Loaded>)>();
+        let dir = cache_dir.to_path_buf();
+        let pool = Pool::start(workers, done_tx, move |id, decode| match load_or_fetch(&dir, id, fetch, SystemTime::now()) {
+            Ok(img) if decode => Loaded::Image(img),
+            Ok(_) if cache_path(&dir, id).is_file() => Loaded::Cached,
+            Ok(_) => Loaded::Failed(IconError::Failed("not cached".into())),
+            Err(e) => Loaded::Failed(e),
+        });
         Icons {
-            shared,
+            pool,
             done,
             frame: 0,
             textures: HashMap::new(),
@@ -254,23 +317,13 @@ impl Icons {
         if db.get(id).is_none() {
             return;
         }
-        let Ok(mut q) = self.shared.queue.lock() else { return };
-        q.seq += 1;
-        let seq = q.seq;
-        q.waiting.insert(id, Waiting { decode, wanted: self.frame, seq, ctx: ctx.clone() });
-        drop(q);
-        self.shared.ready.notify_one();
+        self.pool.ask(ctx, id, decode, self.frame);
         self.pending.insert(id);
     }
 
     /// This frame still wants `id`, which is queued or loading.
     fn want(&self, id: i32, decode: bool) {
-        if let Ok(mut q) = self.shared.queue.lock() {
-            if let Some(w) = q.waiting.get_mut(&id) {
-                w.wanted = self.frame;
-                w.decode |= decode;
-            }
-        }
+        self.pool.want(id, decode, self.frame);
     }
 
     /// Puts a ready icon in the cache, so a test needs no network.
@@ -295,12 +348,15 @@ impl Icons {
         let frame = ctx.cumulative_frame_nr();
         if frame != self.frame {
             self.frame = frame;
-            if let Ok(mut q) = self.shared.queue.lock() {
-                q.now = frame;
-            }
+            self.pool.now(frame);
         }
         while let Ok((id, result)) = self.done.try_recv() {
             self.pending.remove(&id);
+            let result = match result {
+                Done::Ran(r) => r,
+                Done::Dropped => continue,
+                Done::Panicked(e) => Loaded::Failed(IconError::Failed(e)),
+            };
             match result {
                 Loaded::Image(img) => {
                     let tex = ctx.load_texture(format!("item-{id}"), img, egui::TextureOptions::NEAREST);
@@ -309,7 +365,6 @@ impl Icons {
                 Loaded::Cached => {
                     self.files.insert(id);
                 }
-                Loaded::Dropped => {}
                 Loaded::Failed(IconError::NotFound) => {
                     log::info!("icon {id}: RuneLite has none");
                     self.missing.insert(id);
@@ -323,31 +378,56 @@ impl Icons {
     }
 }
 
-/// Item `id`'s icon, decoded: from the cache, or fetched with `fetch` and cached.
-///
-/// - Only bytes that decode as a PNG are cached; a cached file that doesn't decode is
-///   deleted and fetched again.
-/// - "RuneLite has none" is remembered by an empty `<id>.none` file; until it is
-///   [`NO_ICON_RECHECK`] old (by `now`), the answer is given without asking.
-/// - A failed cache write is not an error: the icon is still returned.
+/// Item `id`'s icon, decoded: from the cache, or fetched with `fetch` and cached (see
+/// [`load_or_fetch_at`]).
 pub fn load_or_fetch(
     cache_dir: &Path,
     id: i32,
     fetch: impl Fn(i32) -> Result<Vec<u8>, IconError>,
     now: SystemTime,
 ) -> Result<egui::ColorImage, IconError> {
-    let path = cache_path(cache_dir, id);
-    if let Ok(bytes) = std::fs::read(&path) {
+    let at = Cached { png: &cache_path(cache_dir, id), none: &none_path(cache_dir, id), what: &format!("icon {id}"), source: "RuneLite" };
+    load_or_fetch_at(&at, || fetch(id), decode, now)
+}
+
+/// Where a fetched picture is cached, and how the log names it.
+pub(crate) struct Cached<'a> {
+    /// The picture.
+    pub png: &'a Path,
+    /// The mark that `source` has none.
+    pub none: &'a Path,
+    /// "icon 995", "map picture 0_50_50".
+    pub what: &'a str,
+    /// "RuneLite", "GitHub".
+    pub source: &'a str,
+}
+
+/// A picture, decoded with `decode`: from the cache at `at.png`, or fetched with `fetch`
+/// and cached.
+///
+/// - Only bytes that `decode` takes are cached; a cached file it doesn't take is deleted
+///   and fetched again.
+/// - "The source has none" ([`IconError::NotFound`]) is remembered by an empty file at
+///   `at.none`; until it is [`NO_ICON_RECHECK`] old (by `now`), the answer is given
+///   without asking. Any other failure is not remembered.
+/// - A failed cache write is not an error: the picture is still returned.
+pub(crate) fn load_or_fetch_at(
+    at: &Cached,
+    fetch: impl FnOnce() -> Result<Vec<u8>, IconError>,
+    decode: impl Fn(&[u8]) -> Result<egui::ColorImage, String>,
+    now: SystemTime,
+) -> Result<egui::ColorImage, IconError> {
+    let Cached { png: path, none, what, source } = *at;
+    if let Ok(bytes) = std::fs::read(path) {
         match decode(&bytes) {
             Ok(img) => return Ok(img),
             Err(e) => {
-                log::warn!("cached icon {id} is no PNG ({e}); fetching it again");
-                let _ = std::fs::remove_file(&path);
+                log::warn!("cached {what} can't be used ({e}); fetching it again");
+                let _ = std::fs::remove_file(path);
             }
         }
     }
-    let none = none_path(cache_dir, id);
-    let checked = std::fs::metadata(&none).and_then(|m| m.modified());
+    let checked = std::fs::metadata(none).and_then(|m| m.modified());
     let fresh = |at: SystemTime| match now.duration_since(at) {
         Ok(age) => age < NO_ICON_RECHECK,
         // From the future: a little is clock skew; more, and the clock was turned back.
@@ -356,20 +436,20 @@ pub fn load_or_fetch(
     if checked.is_ok_and(fresh) {
         return Err(IconError::NotFound);
     }
-    let bytes = match fetch(id) {
+    let bytes = match fetch() {
         Err(IconError::NotFound) => {
-            if let Err(e) = write_atomic(&none, b"") {
-                log::warn!("remembering icon {id} has none: {e}");
+            if let Err(e) = write_atomic(none, b"") {
+                log::warn!("remembering that {source} has no {what}: {e}");
             }
             return Err(IconError::NotFound);
         }
         r => r?,
     };
-    let img = decode(&bytes).map_err(|e| IconError::Failed(format!("RuneLite sent no PNG: {e}")))?;
-    if let Err(e) = write_atomic(&path, &bytes) {
-        log::warn!("caching icon {id}: {e}");
+    let img = decode(&bytes).map_err(|e| IconError::Failed(format!("{source} sent no PNG that can be used: {e}")))?;
+    if let Err(e) = write_atomic(path, &bytes) {
+        log::warn!("caching {what}: {e}");
     }
-    let _ = std::fs::remove_file(&none);
+    let _ = std::fs::remove_file(none);
     Ok(img)
 }
 
@@ -386,12 +466,21 @@ fn none_path(cache_dir: &Path, id: i32) -> PathBuf {
 /// The PNG `png` as an image. One bigger than [`MAX_ICON_SIDE`] a side is refused from its
 /// header, before its pixels are decoded.
 pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
+    decode_sized(png, |w, h| {
+        if w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+            return Err(format!("{w}×{h} is too big for an icon (at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE})"));
+        }
+        Ok(())
+    })
+}
+
+/// The PNG `png` as an image, if `size(width, height)` accepts its header's size: else
+/// refused before its pixels are decoded.
+pub(crate) fn decode_sized(png: &[u8], size: impl Fn(u32, u32) -> Result<(), String>) -> Result<egui::ColorImage, String> {
     let reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
     let decoder = reader.into_decoder().map_err(|e| format!("bad png: {e}"))?;
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
-    if w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
-        return Err(format!("{w}×{h} is too big for an icon (at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE})"));
-    }
+    size(w, h)?;
     let img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("bad png: {e}"))?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
@@ -572,7 +661,7 @@ mod tests {
         };
         let ask = |icons: &mut Icons, id| assert!(icons.texture(&ctx, &db, id).is_none());
         ask(&mut icons, 1); // the worker takes it and waits at the gate
-        crate::test_support::wait_until("the worker takes icon 1", || !icons.shared.queue.lock().unwrap().waiting.contains_key(&1));
+        crate::test_support::wait_until("the worker takes icon 1", || !icons.pool.queued(1));
         // An older frame: 2 and 3 (typed past). The newest: 4, 5 and 6, then 2 again.
         ask(&mut icons, 2);
         ask(&mut icons, 3);

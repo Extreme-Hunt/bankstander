@@ -14,6 +14,7 @@ use crate::background::{panic_for_log, spawn, Repaint, PANIC_TEXT_LOGGED};
 use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels;
 use crate::icons::Icons;
+use crate::map_tiles::{self, MapTiles};
 use crate::menus::{self, MenusJob, Refreshed};
 use crate::text_input;
 use crate::ui::bank::BankView;
@@ -315,6 +316,9 @@ pub struct App {
     /// The item list and its loading.
     items: ItemsState,
     icons: Icons,
+    /// The Highlights map's pictures: nothing runs or is fetched until the map asks for one.
+    #[allow(dead_code)] // the map (Task 4.5) draws from it
+    map_tiles: MapTiles,
     /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
     safe_area: [f32; 4],
     /// The room the screens were laid out in (from the safe area), this frame or last.
@@ -361,6 +365,7 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         // Only the real app goes online; every test has `styled`'s Offline.
         app.update = Updates::new(update::dir_for(&app.cache_dir), Arc::new(update::net::HttpWeb::new()));
+        app.map_tiles = MapTiles::new(&app.cache_dir, map_tiles::fetch_github);
         app.open_page = update::open::open_release_page;
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
@@ -394,6 +399,7 @@ impl App {
         install_rs(ctx, &fonts, display.font, &fonts_dir);
         App {
             icons: Icons::new(&cache_dir, fetch),
+            map_tiles: MapTiles::new(&cache_dir, map_tiles::no_network),
             ctl,
             accounts: AccountsScreen,
             settings: SettingsScreen::new(crate::file_log::dir_for(&cache_dir)),

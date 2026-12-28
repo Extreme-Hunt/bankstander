@@ -15,6 +15,7 @@ pub(crate) mod ground_state;
 pub(crate) mod highlights_state;
 pub(crate) mod herb_labels;
 pub(crate) mod icons;
+pub(crate) mod map_tiles;
 pub(crate) mod menus;
 pub(crate) mod native_bus;
 pub(crate) mod notices;
