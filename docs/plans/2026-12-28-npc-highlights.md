@@ -302,6 +302,11 @@ Behaviour: `restore_puts_highlights_back_exactly`, `restore_of_empty_record_remo
 `golden_reports_unchanged_without_highlights` (Phase 2's golden texts byte for byte). Existing
 assertions may change only where they pin a new set's exact contents (gaining the empty
 `Highlights/`), each listed in the report.
+Required data safety (from the Task 3.1 review): a missing `su` makes `list_entries`,
+`list_entries_deep`, `list_set_tree` and `remove_in_chunks` (rootfs.rs) return the spawn error's
+NotFound; map spawn errors through `not_run` in those so a phone folder never reads as empty and a
+removal never reads as already gone, and cover it in `unlistable_game_folder_never_reads_as_empty`
+with a stand-in Fs whose listing returns a spawn NotFound.
 
 ### Task 3.5: the app
 `controller/{prompts,ops,poll,jobs}.rs`, `ui/accounts/{mod,dialogs}.rs`. `copy_words(Highlights)` =
