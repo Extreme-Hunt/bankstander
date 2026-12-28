@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use osrs_formats::{floor_name, TileMarker};
+use osrs_formats::{floor_name, strip_markup, TileMarker};
 use osrs_menus::{MapLabel, NpcTag, LABEL_LARGE};
 
 use crate::session::HighlightsRead;
@@ -91,31 +91,11 @@ impl LabelIndex {
     }
 }
 
-/// `name` as shown: without the game's markup (`<col=ff9040>`, `</col>` and the like),
-/// which some NPC names carry. Text with no `<` is returned as it is.
-pub fn strip_markup(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut rest = name;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        match rest[open..].find('>') {
-            Some(close) => rest = &rest[open + close + 1..],
-            None => {
-                // A lone "<" is text.
-                out.push_str(&rest[open..]);
-                rest = "";
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// One NPC Tag all offers: an index into the menus' tags, and its name as shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagChoice {
     pub tag: usize,
-    /// The name without markup (see [`strip_markup`]): shown, and searched lower-cased.
+    /// The name without markup (see [`osrs_formats::strip_markup`]): shown, and searched lower-cased.
     pub shown: String,
     lower: String,
 }
@@ -438,14 +418,6 @@ mod tests {
         // An unreadable folder has no places.
         let bad = Arc::new(HighlightsRead::Unreadable("could not read Highlights".into()));
         assert!(cache.places(&bad, None, true).is_empty());
-    }
-
-    #[test]
-    fn markup_stripped_for_showing() {
-        assert_eq!(strip_markup("Testman"), "Testman");
-        assert_eq!(strip_markup("<col=ff9040>Testman</col>"), "Testman");
-        assert_eq!(strip_markup("Test <col=00ffff>guard</col> (level-3)"), "Test guard (level-3)");
-        assert_eq!(strip_markup("Odd < name"), "Odd < name", "a lone < is text");
     }
 
     /// Shown and sorted by the name without markup, kept by the tag's own (raw) name;

@@ -299,9 +299,11 @@ impl AddDialog {
                 if std::mem::take(&mut o.scroll_top) {
                     list = list.vertical_scroll_offset(0.0);
                 }
+                // A list with no sprites (NPC names) has no empty slots before its names.
+                let slot = rows.iter().any(|r| r.id.is_some());
                 list.show(ui, |ui| {
                     for (i, r) in rows.iter().enumerate() {
-                        if result_row(ui, icon, r, Sense::click()).clicked() {
+                        if result_row(ui, icon, r, Sense::click(), slot).clicked() {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
@@ -349,11 +351,12 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
     h.finish()
 }
 
-/// One result row in the picker's look: the sprite's slot, the name, a ✓ when ticked
+/// One result row in the picker's look: the sprite's slot (when `slot`: some row of the
+/// list has a sprite, so the names line up), the name, a ✓ when ticked
 /// and the id, and the row's detail (muted) and note (a warning) on lines under them,
 /// sensing `sense` (the bank's inspector drags its rows too). Its accessible name is the
 /// label, then the detail and the note (selected when ticked).
-pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense) -> egui::Response {
+pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense, slot: bool) -> egui::Response {
     let small_h = ui.text_style_height(&egui::TextStyle::Small) + theme::SPACE_XS;
     let lines = [&r.detail, &r.note];
     let note_h = small_h * lines.iter().filter(|l| l.is_some()).count() as f32;
@@ -375,7 +378,8 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
     }
     // Tab reaches the row (in the add dialog, and in the inspector beside the bank).
     widgets::focus_ring(ui, &resp, rect);
-    let slot = Rect::from_min_size(rect.min, vec2(widgets::row_min(), widgets::row_min())).shrink(picker::ICON_INSET);
+    let slot_w = if slot { widgets::row_min() } else { 0.0 };
+    let slot = Rect::from_min_size(rect.min, vec2(slot_w, widgets::row_min())).shrink2(vec2(if slot { picker::ICON_INSET } else { 0.0 }, picker::ICON_INSET));
     if r.id.is_some() {
         let tex = r.id.and_then(&mut *icon);
         widgets::paint_item_slot(ui, slot, hovered, false, |p, s| {
@@ -389,7 +393,7 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
         });
     }
     let right = r.id.map(|i| i.to_string()).unwrap_or_default();
-    let text_x = slot.right() + theme::SPACE_M;
+    let text_x = if slot_w > 0.0 { slot.right() + theme::SPACE_M } else { rect.left() + theme::SPACE_S };
     // With a note, the name's line is the row less the note's line, which goes under it.
     let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - note_h));
     picker::paint_row_text(ui, line, text_x, &r.label, &right, r.ticked, hovered);

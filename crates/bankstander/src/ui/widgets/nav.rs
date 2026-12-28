@@ -180,18 +180,39 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
 }
 
 /// Tabs with the active one in gold ink over a 2px gold underline (sub-tabs).
-/// Read out as `name(label)`.
+/// Read out as `name(label)`. Too wide for the room, they fit as the screen tabs do:
+/// their padding shrinks first, then the longest names are cut short ("Tile mar… · 6"),
+/// always keeping a count after " · ".
 pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
-    let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
+    let full: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
     let h = min_touch().max(theme::SPACE_XXL);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, edge(theme::BORDER));
+    let widths: Vec<f32> = full.iter().map(|g| g.size().x).collect();
+    let (pad, cap) = tab_fit(&widths, rect.width());
+    // Each tab's text: whole, or its name cut short to the cap with its count kept.
+    let texts: Vec<Vec<Arc<Galley>>> = options
+        .iter()
+        .zip(full)
+        .map(|((_, l), g)| match cap {
+            Some(cap) if g.size().x > cap => {
+                let (head, tail) = l.rfind(" \u{b7} ").map_or((*l, ""), |i| l.split_at(i));
+                let tail_g = galley(ui, tail, f.clone(), 0.0);
+                let format = TextFormat { font_id: f.clone(), color: Color32::PLACEHOLDER, ..Default::default() };
+                let mut job = LayoutJob::single_section(head.to_owned(), format);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((cap - tail_g.size().x).max(1.0));
+                vec![ui.painter().layout_job(job), tail_g]
+            }
+            _ => vec![g],
+        })
+        .collect();
     let mut changed = false;
     let mut x = rect.left();
-    for (i, ((v, _), g)) in options.iter().zip(galleys).enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2((g.size().x + 2.0 * theme::SPACE_M).max(min_touch()), h));
+    for (i, ((v, _), gs)) in options.iter().zip(texts).enumerate() {
+        let text_w: f32 = gs.iter().map(|g| g.size().x).sum();
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2((text_w + 2.0 * pad).max(min_touch()), h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *value == *v, name(options[i].1)));
@@ -212,10 +233,41 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
             let line = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 2.0), pos2(r.right() - 6.0, r.bottom()));
             p.rect_filled(line, 0.0, theme::GOLD);
         }
-        p.galley(centred(r, &g), g, ink);
+        let mut at = pos2(r.center().x - text_w / 2.0, 0.0);
+        for g in gs {
+            at.y = r.center().y - g.size().y / 2.0;
+            let w = g.size().x;
+            p.galley(at, g, ink);
+            at.x += w;
+        }
         focus_ring(ui, &resp, r);
     }
     changed
+}
+
+/// How tabs of text widths `widths` fit `room`: the padding each side (the usual
+/// [`theme::SPACE_M`], shrinking to [`theme::SPACE_XS`]) and, when even that is too wide,
+/// the most text a tab may show (the longest cut to one width, the shorter left whole).
+pub(crate) fn tab_fit(widths: &[f32], room: f32) -> (f32, Option<f32>) {
+    let n = widths.len().max(1) as f32;
+    let text_w: f32 = widths.iter().sum();
+    let pad = ((room - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
+    let left = room - 2.0 * n * pad;
+    if text_w <= left {
+        return (pad, None);
+    }
+    // The cap c with the sum of min(width, c) equal to what is left.
+    let mut sorted = widths.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut below = 0.0;
+    for (k, w) in sorted.iter().enumerate() {
+        let c = (left - below) / (sorted.len() - k) as f32;
+        if c <= *w {
+            return (pad, Some(c.max(0.0)));
+        }
+        below += w;
+    }
+    (pad, None)
 }
 
 /// The width [`fold_button`] takes for `text`.

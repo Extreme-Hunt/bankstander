@@ -8,7 +8,7 @@ pub mod swaps;
 pub mod tags;
 
 pub use highlights::{
-    apply_edits, editable, floor_name, options_line, region_of, same_tag, tag_line, tile_edit, EditRefused, Highlights, Kept, KeptWhy, LineEdit, TagAll,
+    apply_edits, editable, floor_name, options_line, region_of, same_tag, strip_markup, tag_line, tile_edit, EditRefused, Highlights, Kept, KeptWhy, LineEdit, TagAll,
     TileMarker, TAG_SLOTS,
 };
 pub use prefs::{Prefs, Record, TailSection, Value, HIDDEN_GROUND_ITEMS, HIGHLIGHTED_GROUND_ITEMS};

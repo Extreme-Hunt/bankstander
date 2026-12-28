@@ -1098,6 +1098,7 @@ fn every_screen_and_dialog_fits_the_phone_width() {
         swaps_scenes(&mut h, &mut out);
         bank_scenes(&mut h, &mut out);
         ground_scenes(&mut h, &mut out);
+        super::highlights_tests::editing_scenes(&mut h, &mut out);
     }
     assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
 }

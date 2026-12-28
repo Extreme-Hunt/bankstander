@@ -1110,7 +1110,14 @@ impl App {
         // A remove or reorder made this frame offers its Undo.
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {
-                self.toasts.push(Toast::snack(snack.text, w.session.revision(), w.session.source.clone()));
+                let t = Toast::snack(snack.text, w.session.revision(), w.session.source.clone());
+                // An edit made in the Highlights map's bar offers its Undo there, off the map.
+                if self.screen == Screen::Highlights && self.highlights.takes_snack() {
+                    self.toasts.drop_snacks();
+                    self.highlights.show_snack(&t);
+                } else {
+                    self.toasts.push(t);
+                }
             }
         }
         // An edit tried on a read-only file says why, and offers to edit it anyway.
@@ -1496,6 +1503,10 @@ impl App {
                         self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.map_tiles, map_at);
                     }
                 });
+                // The map bar's Undo, done as a toast's.
+                if let Some(a) = self.highlights.take_undo() {
+                    self.toast_action(ui.ctx(), a);
+                }
                 // Where the marking map looked, kept for next time on this device.
                 if let Some((x, y, plane)) = self.highlights.take_looked() {
                     if crate::settings::map_at(self.ctl.settings()) != Some((x, y, plane)) {

@@ -838,9 +838,14 @@ public final class AndroidUi {
                 while (st.list.getChildCount() < labels.length) {
                     st.list.addView(newRow(st));
                 }
+                // A list with no items (NPC names) has no empty sprite boxes before its names.
+                boolean slot = false;
+                for (int i = 0; i < ids.length; i++) {
+                    slot |= ids[i] != NO_ID;
+                }
                 for (int i = 0; i < labels.length; i++) {
                     bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i], notes[i],
-                            details[i]);
+                            details[i], slot);
                 }
                 if (newLabels) {
                     st.scroll.scrollTo(0, 0);
@@ -897,6 +902,8 @@ public final class AndroidUi {
 
     /** A result row's views and what it shows now (read by its click listener). */
     private static final class RowViews {
+        /** The sprite's box (gone while no row of the list has an item id: NPC names). */
+        View spriteBox;
         ImageView sprite;
         /** The name's first letters, over the sprite's box while there is no sprite. */
         TextView letters;
@@ -954,6 +961,7 @@ public final class AndroidUi {
         spriteLp.leftMargin = Math.round(4 * look.pt);
         spriteLp.rightMargin = Math.round(10 * look.pt);
         row.addView(spriteBox, spriteLp);
+        rv.spriteBox = spriteBox;
 
         rv.name = new TextView(act);
         rv.name.setTextColor(TEXT);
@@ -1037,8 +1045,9 @@ public final class AndroidUi {
      * isn't an item) in its place.
      */
     private static void bindRow(AddDialog st, View row, String label, int itemId, String icon, String letters,
-            boolean tick, String note, String detail) {
+            boolean tick, String note, String detail, boolean slot) {
         RowViews rv = (RowViews) row.getTag();
+        rv.spriteBox.setVisibility(slot ? View.VISIBLE : View.GONE);
         String noteShown = note == null ? "" : note;
         if (!noteShown.contentEquals(rv.note.getText())) {
             rv.note.setText(noteShown);

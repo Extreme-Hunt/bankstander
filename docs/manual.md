@@ -175,8 +175,8 @@ How the app works, in detail. What it is and how to install it is in the
     each with its menu options under it. Tapping one tags every NPC of that name with
     those options, as Tag-all does in the game, and ticks it; the list stays open for the
     next one, and **Done** closes it. A name tagged already is ticked, and tapping it
-    does nothing. Names are shown and found without the game's colour codes, and kept
-    with them. While the game menus aren't built, or were built by a version without NPC
+    does nothing. Names are shown and found without the game's colour codes (a line
+    break in a name shows as a space), and kept with them. While the game menus aren't built, or were built by a version without NPC
     names, the tab says so and where to build or refresh them (Settings), and **Tag
     all…** can't be pressed.
   - **Removing.** Each tag and marker has a **✕**; holding a row (or right-clicking it)
@@ -185,8 +185,10 @@ How the app works, in detail. What it is and how to install it is in the
   - **Mark a tile…** opens the map where you last looked when marking (else at the tile
     you marked last, else Lumbridge), on the Ground floor, with **Search places** above it
     once the game menus have place names: a result centres the map there. Tapping the map
-    picks a tile (shown in gold); **Mark x, y** under the map marks it on the floor shown,
-    and the map stays open for the next one. A tile marked on that floor already can't
+    picks a tile (shown in gold; switching floor lets it go); **Mark x, y** under the map
+    marks it on the floor shown, and the map stays open for the next one. A mark or a move
+    made under the map offers its **Undo** there, in place of the hint, rather than in a
+    toast over the map; picking another tile or leaving the map ends it. A tile marked on that floor already can't
     be marked again (a line says so). **Done**, Back or Escape closes it (Escape lets a
     picked tile go first). On a window 840 pt or wider the map marks beside the list.
   - **Moving.** A selected marker's map has **Move…**: tap the tile it should go to

@@ -480,6 +480,11 @@ impl Toasts {
         self.ids
     }
 
+    /// Takes off the snack showing, if one is (its Undo is offered elsewhere now).
+    pub(crate) fn drop_snacks(&mut self) {
+        self.shown.retain(|s| !s.toast.is_snack());
+    }
+
     /// Takes down toast `id`, if it still shows.
     pub(crate) fn remove(&mut self, id: u64) {
         self.shown.retain(|s| s.toast.id != id);

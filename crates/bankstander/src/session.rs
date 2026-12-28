@@ -2048,7 +2048,7 @@ impl Session {
         if self.shown_highlights().is_some_and(|h| h.tags.iter().any(|t| osrs_formats::same_tag(t, name, options))) {
             return Ok(false);
         }
-        let snack = format!("Tagged \"{}\"", crate::highlights_state::strip_markup(name));
+        let snack = format!("Tagged \"{}\"", osrs_formats::strip_markup(name));
         self.edit_highlights(Area::NpcHighlights, Some(snack), |e| e.add(LineEdit { file: HL_TAGS.into(), line }, None))
     }
 
@@ -2058,7 +2058,7 @@ impl Session {
     pub fn untag(&mut self, key: &str) -> Result<bool, String> {
         self.highlights_editable()?;
         let Some(t) = self.shown_highlights().and_then(|h| h.tags.iter().find(|t| t.key == key).cloned()) else { return Ok(false) };
-        let snack = format!("Removed \"{}\"", crate::highlights_state::strip_markup(&t.name));
+        let snack = format!("Removed \"{}\"", osrs_formats::strip_markup(&t.name));
         self.edit_highlights(Area::NpcHighlights, Some(snack), |e| {
             e.remove(LineEdit { file: HL_TAGS.into(), line: t.line });
         })

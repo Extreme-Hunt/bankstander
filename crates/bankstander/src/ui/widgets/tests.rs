@@ -977,3 +977,23 @@ fn link_row_is_underlined_and_ringed() {
         assert_eq!(ring, focus, "a ring only when focused");
     }
 }
+
+/// Tabs too wide for their room shrink their padding first, then cut the longest names
+/// to one width, the shorter left whole.
+#[test]
+fn tabs_fit_by_padding_then_cutting_the_longest() {
+    use super::nav::tab_fit;
+    let (m, xs) = (theme::SPACE_M, theme::SPACE_XS);
+    assert_eq!(tab_fit(&[50.0, 60.0], 400.0), (m, None), "room enough: the usual padding");
+    let (pad, cap) = tab_fit(&[100.0, 120.0], 240.0);
+    assert_eq!((pad, cap), (5.0_f32.clamp(xs, m), None), "the padding shrinks to fit");
+    let (pad, cap) = tab_fit(&[100.0, 140.0], 220.0);
+    assert_eq!(pad, xs);
+    let left = 220.0 - 4.0 * xs;
+    let cap = cap.expect("cut");
+    assert!((100.0 + cap - left).abs() < 0.01 || (2.0 * cap - left).abs() < 0.01, "the texts fill what is left: cap {cap}");
+    assert!(cap < 140.0);
+    let (_, cap) = tab_fit(&[130.0, 140.0], 200.0);
+    let cap = cap.unwrap();
+    assert!((2.0 * cap - (200.0 - 4.0 * xs)).abs() < 0.01, "both cut to one width");
+}

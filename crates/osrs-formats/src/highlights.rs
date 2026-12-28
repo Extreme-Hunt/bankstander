@@ -251,6 +251,35 @@ pub fn tag_line(name: &str, options: &[impl AsRef<str>]) -> Option<String> {
     Some(line)
 }
 
+/// `name` as shown: without the game's markup (`<col=ff9040>`, `</col>` and the like),
+/// which some NPC names carry; `<br>` is a space, `<lt>` and `<gt>` are `<` and `>`. Text
+/// with no `<` is returned as it is.
+pub fn strip_markup(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        match rest[open..].find('>') {
+            Some(close) => {
+                match &rest[open + 1..open + close] {
+                    "br" => out.push(' '),
+                    "lt" => out.push('<'),
+                    "gt" => out.push('>'),
+                    _ => {}
+                }
+                rest = &rest[open + close + 1..];
+            }
+            None => {
+                // A lone "<" is text.
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether `t` is the tag of `name` with `options`, both compared padded to [`TAG_SLOTS`]
 /// (a `TagAll` built by hand with fewer slots compares as padded too); false when either
 /// has more than [`TAG_SLOTS`].
@@ -574,6 +603,16 @@ mod tests {
 
     const BANKER: &str = "2|Banker|Talk-to||Bank|Collect||||||";
     const BARE_BANKER: &str = "2|Banker||||||||||";
+
+    #[test]
+    fn markup_stripped_for_showing() {
+        assert_eq!(strip_markup("Testman"), "Testman");
+        assert_eq!(strip_markup("<col=ff9040>Testman</col>"), "Testman");
+        assert_eq!(strip_markup("Test <col=00ffff>guard</col> (level-3)"), "Test guard (level-3)");
+        assert_eq!(strip_markup("Odd < name"), "Odd < name", "a lone < is text");
+        assert_eq!(strip_markup("Test<br>man"), "Test man", "a line break is a space");
+        assert_eq!(strip_markup("<lt>Testman<gt>"), "<Testman>", "the escapes are their characters");
+    }
 
     #[test]
     fn groups_line_keeps_empty_slots() {

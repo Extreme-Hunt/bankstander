@@ -22,15 +22,16 @@
 //! The rows are drawn only where they are in view, so a folder of thousands of markers
 //! costs a frame what a few do.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Role, Sense, TextStyle, Ui, UiBuilder, WidgetInfo};
-use osrs_formats::{floor_name, options_line, region_of, same_tag, Highlights, KeptWhy, TileMarker};
+use osrs_formats::{floor_name, options_line, region_of, same_tag, strip_markup, Highlights, KeptWhy, TileMarker};
 use osrs_menus::MenuIndex;
 
 use crate::add_dialog::{AddDialog, AddEvent, AddRow, DONE};
 use crate::app::count_label;
-use crate::highlights_state::{matching, strip_markup, tag_choices, LabelIndex, Place, PlaceCache, TagChoice};
+use crate::controller::ToastAction;
+use crate::highlights_state::{matching, tag_choices, LabelIndex, Place, PlaceCache, TagChoice};
 use crate::map_tiles::MapTiles;
 use crate::session::{HighlightsRead, Session};
 use crate::text_input;
@@ -89,6 +90,8 @@ pub(crate) const SEARCH_PLACES: &str = "Search places";
 pub(crate) const MOVE: &str = "Move\u{2026}";
 pub(crate) const REMOVE: &str = "Remove";
 pub(crate) const CANCEL: &str = "Cancel";
+/// The map bar's Undo of the edit just made.
+const UNDO: &str = "Undo";
 /// Marking or moving with no tile picked yet: the button, and what to do.
 pub(crate) const MARK_NONE: &str = "Mark";
 pub(crate) const MOVE_NONE: &str = "Move to";
@@ -188,10 +191,19 @@ pub struct HighlightsView {
     looked: Option<(i32, i32, u8)>,
     /// Tag all's dialog, while open.
     add: AddDialog,
-    /// Tag all's NPCs as listed, worked out once per game menus (by their address).
-    choices: Option<(usize, Vec<TagChoice>)>,
+    /// Tag all's NPCs as listed, worked out once per game menus: those they were worked
+    /// out from (none without menus), held weakly so no other menus can take their place.
+    choices: Option<(Option<Weak<MenuIndex>>, Vec<TagChoice>)>,
     /// Why the last edit was refused (shown in the bar, over its buttons).
     error: Option<String>,
+    /// The Undo of the edit just made in the map's bar, shown in that bar in place of its
+    /// hint (`show_snack`): its text and its Undo.
+    snack: Option<(String, ToastAction)>,
+    /// The map bar's Undo pressed, for the app to do (`take_undo`).
+    undo: Option<ToastAction>,
+    /// The edit made this frame came from the map's bar, which is still shown: its Undo
+    /// goes there (`takes_snack`), not in a toast over the map.
+    bar_edit: bool,
 }
 
 /// One row of a list: all are one height, so only those in view are laid out.
@@ -224,6 +236,7 @@ impl HighlightsView {
     /// is let go, then the marking map closes; then the map page closes, then a tapped
     /// marker is let go; else nothing of its own to close.
     pub fn back(&mut self) -> bool {
+        self.clear_notes();
         match self.mode {
             MapMode::Move { .. } => {
                 self.mode = MapMode::View;
@@ -242,6 +255,47 @@ impl HighlightsView {
             return true;
         }
         self.selected.take().is_some()
+    }
+
+    /// Lets go of why the last edit was refused and of the map bar's Undo: what they were
+    /// about is no longer shown (a new pick, a move begun, the map left).
+    fn clear_notes(&mut self) {
+        self.error = None;
+        self.snack = None;
+    }
+
+    /// Whether the edit made this frame should offer its Undo in the map's bar rather than
+    /// in a toast (where it would cover the map); asked once, after the frame's `ui`.
+    pub fn takes_snack(&mut self) -> bool {
+        std::mem::take(&mut self.bar_edit)
+    }
+
+    /// Shows the Undo `toast` (a snack) in the map's bar, in place of its hint.
+    pub fn show_snack(&mut self, toast: &crate::controller::Toast) {
+        self.snack = toast.actions.first().map(|(_, a)| (toast.text.clone(), a.clone()));
+    }
+
+    /// The map bar's Undo, once pressed: the app does it as a toast's.
+    pub fn take_undo(&mut self) -> Option<ToastAction> {
+        self.undo.take()
+    }
+
+    /// The Undo shown in the map's bar, if one is (tests).
+    #[cfg(test)]
+    pub(crate) fn snack_for_test(&self) -> Option<&str> {
+        self.snack.as_ref().map(|(t, _)| t.as_str())
+    }
+
+    /// Takes `why` as a refusal of the last edit (tests).
+    #[cfg(test)]
+    pub(crate) fn refuse_for_test(&mut self, why: &str) {
+        self.error = Some(why.to_owned());
+    }
+
+    /// Why the last edit was refused, if it was and still shows (tests).
+    #[cfg(test)]
+    pub(crate) fn error_for_test(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Where the marking map looked when it last closed, once: the app keeps it as the
@@ -290,7 +344,14 @@ impl HighlightsView {
             self.map_placed = false;
             self.built_on_entry = menus_built;
             self.leave_mark();
-            self.error = None;
+            self.clear_notes();
+        }
+        self.bar_edit = false;
+        // The bar's Undo is of the edit just made: another edit, an undo or a save ends it.
+        if let Some((_, ToastAction::Undo(revision, _))) = &self.snack {
+            if *revision != session.revision() {
+                self.snack = None;
+            }
         }
         let h = match &*read {
             HighlightsRead::Read(h) => h,
@@ -308,11 +369,13 @@ impl HighlightsView {
         let selected = self.selected_index(h);
         let page = !beside && self.tab == Tab::Markers && (self.mode != MapMode::View || (self.map_open && selected.is_some()));
         let mut act = None;
+        let mut from_bar = false;
         let mut places = std::mem::take(&mut self.places);
         if page {
             // The page's own bar is the screen's: its job strip with it.
             let ps = places.places(&read, labels, entering);
             act = self.map_pane(ui, room, tiles, h, ps, labels, editable, true);
+            from_bar = act.is_some();
         } else {
             self.map_open = false;
             // The bar holds why an edit was refused, unless the map's own bar beside does.
@@ -335,6 +398,7 @@ impl HighlightsView {
                     }
                     if let Some(a) = self.map_pane(ui, room, tiles, h, ps, labels, editable, false) {
                         act = Some(a);
+                        from_bar = true;
                     }
                 });
                 out
@@ -343,11 +407,13 @@ impl HighlightsView {
             };
             if let Some(a) = out.act {
                 act = Some(a);
+                from_bar = false;
             }
             if let Some(key) = out.tapped {
                 if self.mode != MapMode::View {
                     self.leave_mode();
                 }
+                self.clear_notes();
                 if let Some(m) = h.markers.iter().find(|m| m.key == key) {
                     self.map.centre_on(m);
                 }
@@ -359,6 +425,7 @@ impl HighlightsView {
         self.places = places;
         if let Some(a) = self.tag_dialog(ui.ctx(), h, menus) {
             act = Some(a);
+            from_bar = false;
         }
         // Delete takes off the marker selected (not while typing, or under a dialog or menu).
         let free = !ui.ctx().text_edit_focused() && !self.add.is_open() && !ui.ctx().memory(|m| m.top_modal_layer().is_some()) && !egui::Popup::is_any_open(ui.ctx());
@@ -366,11 +433,15 @@ impl HighlightsView {
             if let Some(key) = self.selected.clone() {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
                     act = Some(Act::Unmark(key));
+                    from_bar = false;
                 }
             }
         }
         if let Some(a) = act {
             self.apply(session, a);
+            // Its Undo in the map's bar while that bar stays (a mark, a move; not a remove,
+            // which closes the marker's map).
+            self.bar_edit = from_bar && (self.mode != MapMode::View || self.selected.is_some());
             ui.ctx().request_repaint();
         }
         // Where the marking map opens: where it last looked, else the tile last marked
@@ -402,7 +473,7 @@ impl HighlightsView {
         if !open {
             return;
         }
-        self.error = None;
+        self.clear_notes();
         match tab {
             Tab::Tags => self.add.open("hl-tag-all", TAG_TITLE, &tag_hint(), DONE),
             Tab::Markers => self.start_mark(),
@@ -442,7 +513,7 @@ impl HighlightsView {
         self.mode = MapMode::Mark;
         self.picked = None;
         self.place_query.clear();
-        self.error = None;
+        self.clear_notes();
         // Placed on the next `open_mark_at`.
         self.map_placed = false;
     }
@@ -470,6 +541,7 @@ impl HighlightsView {
         self.mode = MapMode::View;
         self.picked = None;
         self.place_query.clear();
+        self.clear_notes();
     }
 
     /// Ends a mark or a move under way.
@@ -479,6 +551,7 @@ impl HighlightsView {
             MapMode::Move { .. } => {
                 self.mode = MapMode::View;
                 self.picked = None;
+                self.clear_notes();
             }
             MapMode::View => {}
         }
@@ -530,9 +603,13 @@ impl HighlightsView {
             return None;
         }
         let tags = menus.and_then(|m| m.npc_tags()).unwrap_or(&[]);
-        let at = menus.map_or(0, |m| Arc::as_ptr(m) as usize);
-        if self.choices.as_ref().is_none_or(|(a, _)| *a != at) {
-            self.choices = Some((at, tag_choices(tags)));
+        let same = |was: &Option<Weak<MenuIndex>>| match (was, menus) {
+            (Some(w), Some(m)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(m)),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.choices.as_ref().is_none_or(|(was, _)| !same(was)) {
+            self.choices = Some((menus.map(Arc::downgrade), tag_choices(tags)));
         }
         let choices = self.choices.as_ref().map_or(&[][..], |(_, c)| c.as_slice());
         let found = matching(choices, self.add.query());
@@ -572,7 +649,7 @@ impl HighlightsView {
                     self.filter.clear();
                     self.leave_mode();
                     self.selected = None;
-                    self.error = None;
+                    self.clear_notes();
                     entering = true;
                     self.built_on_entry = menus.is_some();
                 }
@@ -776,15 +853,20 @@ impl HighlightsView {
             } else {
                 place.map_or(&[][..], |p| p.markers.as_slice()).iter().for_each(|&i| count(&h.markers[i]));
             }
-            map::floors(ui, &mut self.map.plane, counts);
+            // A tile picked is of the floor it was picked on: another floor lets it go.
+            if map::floors(ui, &mut self.map.plane, counts) {
+                self.picked = None;
+            }
         });
         let marks = MapMarks { markers: &h.markers, selected: selected.filter(|_| self.mode == MapMode::View), picked: self.picked.filter(|_| self.mode != MapMode::View), ghost: moving };
         let out = map::map(ui, &mut self.map, tiles, &marks);
         // A tap picks a tile while marking or moving; it never marks or removes one.
         if let Some(t) = out.tapped.filter(|_| self.mode != MapMode::View && editable) {
             self.picked = Some(t);
+            self.clear_notes();
         }
         if back {
+            self.clear_notes();
             if self.mode == MapMode::View {
                 self.map_open = false;
             } else {
@@ -805,10 +887,12 @@ impl HighlightsView {
             (MapMode::Mark, ..) => {
                 // Always one line, so the buttons never move under a finger as a tile is
                 // picked.
-                match self.picked {
-                    None => widgets::muted(ui, pick_hint()),
-                    Some(t) if marked(t) => widgets::muted(ui, marked_already(t)),
-                    Some(t) => widgets::muted(ui, picked_line(t, plane)),
+                if !self.snack_line(ui) {
+                    match self.picked {
+                        None => widgets::muted(ui, pick_hint()),
+                        Some(t) if marked(t) => widgets::muted(ui, marked_already(t)),
+                        Some(t) => widgets::muted(ui, picked_line(t, plane)),
+                    }
                 }
                 let commit = self.picked.filter(|&t| editable && !marked(t));
                 let text = self.picked.map_or_else(|| MARK_NONE.to_owned(), mark_label);
@@ -829,8 +913,7 @@ impl HighlightsView {
                 let text = self.picked.map_or_else(|| MOVE_NONE.to_owned(), move_label);
                 let (left, right) = two_buttons(ui, CANCEL, &text, commit.is_some());
                 if left {
-                    self.mode = MapMode::View;
-                    self.picked = None;
+                    self.leave_mode();
                 }
                 if let (true, Some(t)) = (right, commit) {
                     act = Some(Act::Move(key, t, plane));
@@ -838,6 +921,7 @@ impl HighlightsView {
             }
             (_, _, Some(s)) => {
                 let key = h.markers[s].key.clone();
+                self.snack_line(ui);
                 let mut pressed = (false, false);
                 ui.add_enabled_ui(editable, |ui| {
                     ui.horizontal(|ui| {
@@ -848,7 +932,7 @@ impl HighlightsView {
                 if pressed.0 {
                     self.mode = MapMode::Move { key: key.clone() };
                     self.picked = None;
-                    self.error = None;
+                    self.clear_notes();
                 }
                 if pressed.1 {
                     act = Some(Act::Unmark(key));
@@ -857,6 +941,28 @@ impl HighlightsView {
             _ => {}
         }
         act
+    }
+
+    /// The Undo of the edit just made, as one line of the bar ("Marked tile 3224, 3219"
+    /// and its Undo button), if there is one; whether it was drawn.
+    fn snack_line(&mut self, ui: &mut Ui) -> bool {
+        let Some((text, action)) = &self.snack else { return false };
+        let mut pressed = false;
+        // The Undo at the right, the text in the rest of the line (cut short if need be).
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::right_to_left(Align::Center), |ui| {
+            let r = widgets::button(ui, UNDO);
+            // Read out with what it undoes, as a toast's Undo is.
+            r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{UNDO} {text}")));
+            pressed = r.clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate());
+            });
+        });
+        if pressed {
+            self.undo = Some(action.clone());
+            self.snack = None;
+        }
+        true
     }
 
     /// The marking map's place search: the game's map labels holding what is typed; a
@@ -1145,6 +1251,11 @@ fn ground_line(ui: &mut Ui, h: f32) {
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    let g = painter.layout_no_wrap(GROUND_LINE.to_owned(), TextStyle::Small.resolve(ui.style()), theme::MUTED);
+    // Wrapped to the row (a narrow phone), in as many lines as it has room for.
+    let font = TextStyle::Small.resolve(ui.style());
+    let line_h = ui.text_style_height(&TextStyle::Small);
+    let mut job = egui::text::LayoutJob::simple(GROUND_LINE.to_owned(), font, theme::MUTED, (rect.width() - 2.0 * theme::SPACE_S).max(1.0));
+    job.wrap.max_rows = (((h - theme::SPACE_S) / line_h).floor() as usize).max(1);
+    let g = painter.layout_job(job);
     painter.galley(egui::pos2(rect.left() + theme::SPACE_S, rect.top() + theme::SPACE_S), g, theme::MUTED);
 }
