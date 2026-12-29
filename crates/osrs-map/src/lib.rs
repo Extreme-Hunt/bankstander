@@ -6,8 +6,8 @@
 //! used. Every stream is consumed exactly or refused ([`MapError::Refused`]): a
 //! refused region is never drawn from that data. The shared definitions (underlays,
 //! overlays, textures, locs, map scene sprites) and the ground colours: [`defs`],
-//! [`colour`]. The ground of a region drawn in chunks at a chosen scale: [`draw`], with
-//! the overlay shapes as polygons ([`shapes`]).
+//! [`colour`]. The ground of a region, its walls, doors and map scenes, drawn in chunks
+//! at a chosen scale: [`draw`], with the overlay shapes as polygons ([`shapes`]).
 //!
 //! The formats follow RuneLite (BSD-2-Clause); each file cites its source. RuneLite's
 //! notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.

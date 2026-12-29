@@ -1,8 +1,8 @@
 //! Paletted sprite groups (index 8; RuneLite `definitions/loaders/SpriteLoader.java`,
 //! BSD-2-Clause). The footer, read from the end, holds the frame count, the group size,
 //! the palette and per-frame offsets and sizes; the pixels start at offset 0. Each frame
-//! is a flags byte (bit 0 column-major, bit 1 alpha plane), then its palette indices,
-//! then the optional alpha plane.
+//! is a flags byte (bit 0 column-major, bit 1 alpha plane; any other bit is refused),
+//! then its palette indices, then the optional alpha plane.
 
 use crate::{format_err, Js5Error};
 
@@ -56,6 +56,9 @@ pub fn decode_sprite_group(b: &[u8]) -> Result<SpriteGroup, Js5Error> {
     for i in 0..count {
         let (w, h) = (usize::from(field(2, i)), usize::from(field(3, i)));
         let flags = take(1)?[0];
+        if flags & !3 != 0 {
+            return Err(format_err(format!("sprite frame {i} has unknown flags {flags:#x}")));
+        }
         let mut plane = || -> Result<Vec<u8>, Js5Error> {
             let raw = take(w * h)?;
             if flags & 1 == 0 {
@@ -115,6 +118,19 @@ mod tests {
         let mut b = sprite_group(1, 1, &[5], &[f]);
         b.insert(2, 0); // after the flags and the one pixel, before the palette
         assert_eq!(decode_sprite_group(&b).unwrap().unread, 1);
+    }
+
+    /// Flag bits other than column-major (1) and alpha (2) are refused, not ignored.
+    #[test]
+    fn sprite_group_with_unknown_flag_bits_is_refused() {
+        let f = SpriteFrame { offset_x: 0, offset_y: 0, width: 1, height: 1, indices: vec![1], alpha: None };
+        let b = sprite_group(1, 1, &[5], &[f]);
+        for flags in [4u8, 0x80] {
+            let mut odd = b.clone();
+            odd[0] = flags;
+            let e = decode_sprite_group(&odd).unwrap_err();
+            assert!(e.to_string().contains("flags"), "{e}");
+        }
     }
 
     #[test]

@@ -1,14 +1,20 @@
 //! The map's ground drawn for one chunk of a region, at a chosen number of pixels per
 //! tile, as RuneLite's `MapImageDumper.java` draws it (BSD-2-Clause: `drawMap`,
 //! `drawTile` and the per-plane `drawMap`): underlays blended over their neighbours,
-//! overlays over their shapes ([`overlay_polygon`]), bridges and the settings bits, then
-//! the floors below the one shown darkened beneath it.
+//! overlays over their shapes ([`overlay_polygon`]), bridges and the settings bits; over
+//! each floor's ground its walls, doors and map scene sprites (`drawObjects`); then the
+//! floors below the one shown darkened beneath it.
+//!
+//! Walls and doors are clean shapes a quarter of a tile wide at every scale (the game's
+//! world-map proportions, not RuneLite's 1 px lines), in RuneLite's colours without its
+//! random variation. Map scenes are drawn at RuneLite's pixel positions, scaled by an
+//! integer with nearest neighbour, so they stay pixel-sharp.
 //!
 //! A region is drawn in square chunks of at most [`CHUNK_PX`] pixels: at bucket `b` px
 //! per tile a chunk is [`chunk_tiles`]`(b)` tiles square. Nothing drawn is transparent.
 
 use crate::colour::{blend_mean, blend_terms};
-use crate::{overlay_polygon, Defs, Region, Tile, PLANES, SIDE};
+use crate::{overlay_polygon, Defs, Loc, Region, Sprite, Tile, PLANES, SIDE};
 
 /// The scales chunks are drawn at, in pixels per tile.
 pub const BUCKETS: [u16; 6] = [4, 8, 16, 32, 64, 128];
@@ -86,7 +92,8 @@ pub fn draw_chunk(defs: &Defs, area: &Area, key: ChunkKey) -> Image {
         // Per pixel the topmost layer drawn there, from the floor down; layers below the
         // floor with each channel halved once.
         for z in 0..=floor {
-            let layer = ground.layer(z);
+            let mut layer = ground.layer(z);
+            ground.locs(&mut layer, z);
             for (o, &p) in out.iter_mut().zip(&layer) {
                 if p != 0 {
                     *o = if z < floor { OPAQUE | (p >> 1 & 0x7F_7F7F) } else { p };
@@ -165,11 +172,10 @@ impl Ground<'_> {
         let b = self.b;
         let width = self.n * b;
         let (left, top) = (tx * b, (self.n - 1 - ty) * b);
-        // In units of half a pixel, from the tile's south-west corner: exact.
-        let poly: Option<Vec<(i64, i64)>> = poly.map(|v| v.iter().map(|&(x, y)| ((x * 2.0 * b as f32) as i64, (y * 2.0 * b as f32) as i64)).collect());
+        let poly = poly.map(|v| half_px(v, b));
         for j in 0..b {
             for i in 0..b {
-                let centre = (2 * i as i64 + 1, 2 * (b - j) as i64 - 1);
+                let centre = pixel_centre(i, j, b);
                 let colour = match &poly {
                     Some(poly) if !contains(poly, centre) => outside,
                     _ => inside,
@@ -224,14 +230,183 @@ impl Ground<'_> {
     }
 }
 
+/// RuneLite's `wallColor` and `doorColor`, without the random variation it adds per run.
+const WALL: u32 = 0xEEEEEE;
+const DOOR: u32 = 0xEE0000;
+/// How many tiles outside a chunk the locs drawn into it may stand (a map scene reaches
+/// past its tile).
+const LOC_REACH: i64 = 3;
+
+type Rect = [(f32, f32); 4];
+
+const fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+}
+
+/// A wall's width: a quarter of a tile.
+const Q: f32 = 0.25;
+/// Walls along the tile's west, north, east and south edges (rotations 0 to 3), inside it.
+static EDGES: [Rect; 4] = [rect(0.0, 0.0, Q, 1.0), rect(0.0, 1.0 - Q, 1.0, 1.0), rect(1.0 - Q, 0.0, 1.0, 1.0), rect(0.0, 0.0, 1.0, Q)];
+/// Corner posts in the north-west, north-east, south-east and south-west (rotations 0 to 3).
+static CORNERS: [Rect; 4] = [rect(0.0, 1.0 - Q, Q, 1.0), rect(1.0 - Q, 1.0 - Q, 1.0, 1.0), rect(1.0 - Q, 0.0, 1.0, Q), rect(0.0, 0.0, Q, Q)];
+/// Half a diagonal wall's width along an edge: a band `Q` wide across, centred on the
+/// diagonal, meets the tile's edges `Q / 2 · √2` from the corner.
+const D: f32 = Q / 2.0 * std::f32::consts::SQRT_2;
+/// Diagonal walls, clipped to the tile: south-west to north-east, and north-west to
+/// south-east.
+static SW_NE: [(f32, f32); 6] = [(0.0, 0.0), (D, 0.0), (1.0, 1.0 - D), (1.0, 1.0), (1.0 - D, 1.0), (0.0, D)];
+static NW_SE: [(f32, f32); 6] = [(0.0, 1.0), (D, 1.0), (1.0, D), (1.0, 0.0), (1.0 - D, 0.0), (0.0, 1.0 - D)];
+
+/// The shapes a wall of loc type `kind` (0, 2, 3 or 9) and `rotation` covers in its tile:
+/// type 0 one edge; 2 two (the rotation's edge and the next clockwise); 3 a corner post;
+/// 9 a diagonal (south-west to north-east for rotations 0 and 2).
+fn wall_shapes(kind: u8, rotation: u8) -> [Option<&'static [(f32, f32)]>; 2] {
+    let r = usize::from(rotation & 3);
+    match kind {
+        0 => [Some(&EDGES[r]), None],
+        2 => [Some(&EDGES[r]), Some(&EDGES[(r + 1) & 3])],
+        3 => [Some(&CORNERS[r]), None],
+        9 if r % 2 == 0 => [Some(&SW_NE), None],
+        9 => [Some(&NW_SE), None],
+        _ => [None, None],
+    }
+}
+
+/// Whether loc `l` of region `r` is drawn on layer `z`, by the settings of its own tile
+/// as the ground's (RuneLite's `planeLocs` and `pushDownLocs`): on plane `tz` (`z`, or
+/// `z + 1` under a bridge) unless plane `z` hides the tile (bits 8 or 16), or on plane
+/// `tz + 1` when plane `z + 1` has bit 8 ("shown below").
+fn on_layer(r: &Region, l: &Loc, z: usize) -> bool {
+    let settings = |plane| r.tile(plane, usize::from(l.x), usize::from(l.y)).settings;
+    let tz = z + usize::from(settings(1) & 2 != 0);
+    let plane = usize::from(l.plane);
+    (plane == tz && settings(z) & 24 == 0) || (z < PLANES - 1 && plane == tz + 1 && settings(z + 1) & 8 != 0)
+}
+
+/// The pixels of a chunk's picture that lie on the centre region's tiles.
+struct Clip {
+    /// The picture's side.
+    side: i64,
+    /// Columns before this, rows from `top`.
+    right: i64,
+    top: i64,
+}
+
+impl Clip {
+    fn index(&self, x: i64, y: i64) -> Option<usize> {
+        ((0..self.right).contains(&x) && (self.top..self.side).contains(&y)).then(|| (y * self.side + x) as usize)
+    }
+}
+
+impl Ground<'_> {
+    /// Layer `z`'s walls and doors, then its map scene sprites, over `px` (RuneLite
+    /// `drawObjects`): the locs standing up to [`LOC_REACH`] tiles outside the chunk, the
+    /// neighbours' too, clipped to the chunk. Unknown loc types and ids draw nothing.
+    ///
+    /// A loc's anchor tile is `(x, y + size_y − 1)`. Types 0 to 3 and 9 with a map scene
+    /// draw its sprite there and no line; else types 0, 2, 3 and 9 draw their
+    /// [`wall_shapes`]. Types 10, 11 and 22 with a map scene draw its sprite with
+    /// `max(2, offset_y)` in place of `size_y`. A sprite's top-left is RuneLite's pixel
+    /// with `MAP_SCALE` = `b`: `x·b`, `(64 − size_y − y)·b + b` (region frame, y down),
+    /// and each of its pixels is a block of `b / 4` square.
+    fn locs(&self, px: &mut [u32], z: usize) {
+        let (n, b) = (self.n as i64, self.b as i64);
+        let (x0, y0, side) = (self.x0 as i64, self.y0 as i64, SIDE as i64);
+        let clip = Clip { side: n * b, right: (side - x0).clamp(0, n) * b, top: (n - (side - y0).clamp(0, n)) * b };
+        let mut sprites: Vec<(&Sprite, i64, i64, i64)> = Vec::new();
+        for (dx, column) in self.area.regions.iter().enumerate() {
+            for (dy, r) in column.iter().enumerate() {
+                let Some(r) = r else { continue };
+                for l in &r.locs {
+                    let (x, y) = ((dx as i64 - 1) * side + i64::from(l.x), (dy as i64 - 1) * side + i64::from(l.y));
+                    let near = |v: i64, v0: i64| (v0 - LOC_REACH..v0 + n + LOC_REACH).contains(&v);
+                    if !near(x, x0) || !near(y, y0) || !on_layer(r, l, z) {
+                        continue;
+                    }
+                    let Some(info) = self.defs.loc(l.id) else { continue };
+                    let scene = |id| self.defs.scene(id);
+                    let size_y = i64::from(info.size_y);
+                    match (l.kind, info.map_scene) {
+                        (0..=3 | 9, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, size_y))),
+                        (10 | 11 | 22, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, i64::from(info.offset_y).max(2)))),
+                        (0 | 2 | 3 | 9, None) => {
+                            let rgb = if info.door { DOOR } else { WALL };
+                            let (left, top) = ((x - x0) * b, (n + y0 - size_y - y) * b);
+                            for poly in wall_shapes(l.kind, l.rotation).into_iter().flatten() {
+                                fill(px, &clip, left, top, self.b, poly, rgb);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // The chunk's top in the region frame is (64 − y0 − n)·b.
+        for (s, x, y, rows) in sprites {
+            blit(px, &clip, (x - x0) * b, (n + y0 + 1 - rows - y) * b, s, b / 4);
+        }
+    }
+}
+
+/// Sets the pixels of the tile whose top-left pixel is `left`, `top` (at `b` px per tile)
+/// whose centres `poly` holds to `rgb`, within `clip`.
+fn fill(px: &mut [u32], clip: &Clip, left: i64, top: i64, b: usize, poly: &[(f32, f32)], rgb: u32) {
+    let poly = half_px(poly, b);
+    for j in 0..b {
+        for i in 0..b {
+            if let Some(o) = clip.index(left + i as i64, top + j as i64) {
+                if contains(&poly, pixel_centre(i, j, b)) {
+                    px[o] = OPAQUE | rgb;
+                }
+            }
+        }
+    }
+}
+
+/// Draws sprite `s` with its top-left at `left`, `top`, each pixel a `k`-square block,
+/// within `clip`; its transparent pixels (0) leave what is there.
+fn blit(px: &mut [u32], clip: &Clip, left: i64, top: i64, s: &Sprite, k: i64) {
+    let (w, h) = (i64::from(s.width), i64::from(s.height));
+    if k == 0 || left >= clip.right || top >= clip.side || left + w * k <= 0 || top + h * k <= clip.top {
+        return;
+    }
+    for (idx, &argb) in s.argb.iter().enumerate() {
+        if argb == 0 {
+            continue;
+        }
+        let (i, j) = (idx as i64 % w, idx as i64 / w);
+        for b in 0..k {
+            for a in 0..k {
+                if let Some(o) = clip.index(left + i * k + a, top + j * k + b) {
+                    px[o] = OPAQUE | argb & 0xFF_FFFF;
+                }
+            }
+        }
+    }
+}
+
+/// `poly` (tile units from the south-west corner) in units of half a pixel at `b` px per
+/// tile. Exact for vertices at quarters of a tile; the diagonal walls' irrational ones
+/// are as near as f64 holds them, and no pixel centre lies on those edges.
+fn half_px(poly: &[(f32, f32)], b: usize) -> Vec<(f64, f64)> {
+    let s = 2.0 * b as f64;
+    poly.iter().map(|&(x, y)| (f64::from(x) * s, f64::from(y) * s)).collect()
+}
+
+/// The centre of pixel `i` east, `j` down of a tile's top-left, in half pixels from its
+/// south-west corner.
+fn pixel_centre(i: usize, j: usize, b: usize) -> (f64, f64) {
+    ((2 * i + 1) as f64, (2 * (b - j) - 1) as f64)
+}
+
 /// Whether convex polygon `poly` holds `pt`, a point on an edge counting as inside.
-fn contains(poly: &[(i64, i64)], pt: (i64, i64)) -> bool {
+fn contains(poly: &[(f64, f64)], pt: (f64, f64)) -> bool {
     let (mut pos, mut neg) = (false, false);
     for (k, &(x0, y0)) in poly.iter().enumerate() {
         let (x1, y1) = poly[(k + 1) % poly.len()];
         let cross = (x1 - x0) * (pt.1 - y0) - (y1 - y0) * (pt.0 - x0);
-        pos |= cross > 0;
-        neg |= cross < 0;
+        pos |= cross > 0.0;
+        neg |= cross < 0.0;
     }
     !(pos && neg)
 }
@@ -241,7 +416,7 @@ mod tests {
     use super::*;
     use crate::shapes::area;
     use crate::testutil::{def_groups, locs, region_group, terrain};
-    use crate::{decode_defs, decode_region, Tile, SIDE};
+    use crate::{decode_defs, decode_region, Loc, Tile, SIDE};
 
     /// Underlay 0's colour alone, overlay 0's and overlay 1's (see `testutil::def_groups`).
     const GREEN: u32 = 0x509F30;
@@ -498,9 +673,236 @@ mod tests {
         assert!(draw_chunk(&d, &none, key(0, 4, 0, 0)).rgba.iter().all(|&b| b == 0));
     }
 
-    /// Draws region 50_50's plane 0 from the newest cache on OpenRS2, with its eight
-    /// neighbours, at 4 px per tile. The picture is written only to the path in
-    /// `OSRS_MAP_PNG` (nothing is saved by default).
+    const WALL: u32 = 0xEEEEEE;
+    const DOOR: u32 = 0xEE0000;
+    /// The map scene sprite's colour (see `testutil::def_groups`).
+    const RING: u32 = 0x30A030;
+
+    /// A region with no ground and `placed` locs.
+    fn with_locs(rx: u8, ry: u8, tiles: &[(usize, usize, usize, Tile)], placed: &[Loc]) -> Region {
+        let (info, data) = region_group(&terrain(tiles), &locs(placed));
+        decode_region(rx, ry, &info, &data).unwrap()
+    }
+
+    fn loc(id: u32, kind: u8, rotation: u8, x: u8, y: u8) -> Loc {
+        Loc { id, kind, rotation, plane: 0, x, y }
+    }
+
+    /// The pixels with colour `rgb`.
+    fn count(img: &Image, rgb: u32) -> usize {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        img.rgba.chunks(4).filter(|p| p == &[r, g, b, 255]).count()
+    }
+
+    /// Draws `placed` alone on floor 0 at `bucket`, chunk (0, 0).
+    fn draw_locs(bucket: u16, placed: &[Loc]) -> Image {
+        draw_chunk(&defs(), &Area::alone(&with_locs(50, 50, &[], placed)), key(0, bucket, 0, 0))
+    }
+
+    #[test]
+    fn wall_is_a_quarter_tile_at_every_bucket() {
+        for b in [4u32, 32, 128] {
+            // Tile (1, 1): columns b .. 2b, rows (n − 2)·b .. (n − 1)·b.
+            let img = draw_locs(b as u16, &[loc(1, 0, 0, 1, 1)]);
+            let top = (img.width / b - 2) * b;
+            for j in 0..b {
+                for i in 0..b / 4 {
+                    assert_eq!(px(&img, b + i, top + j), opaque(WALL), "bucket {b}: {i}, {j}");
+                }
+                assert_eq!(px(&img, b + b / 4, top + j), 0, "bucket {b}: column {}", b / 4);
+            }
+            assert_eq!(count(&img, WALL) as u32, b / 4 * b, "bucket {b}");
+            assert_eq!(img.rgba.chunks(4).filter(|p| p[3] != 0).count() as u32, b / 4 * b);
+        }
+        // Each rotation's edge: W, N, E, S, at 32 px (tile (1, 1) of a 16-tile chunk).
+        for (rotation, (i, j)) in [(0, (0, 16)), (1, (16, 0)), (2, (31, 16)), (3, (16, 31))] {
+            let img = draw_locs(32, &[loc(1, 0, rotation, 1, 1)]);
+            assert_eq!(tile_px16(&img, i, j), opaque(WALL), "rotation {rotation}");
+            assert_eq!(tile_px16(&img, 31 - i, 31 - j), 0, "rotation {rotation}");
+        }
+        // Unknown loc types and loc ids draw nothing.
+        let img = draw_locs(32, &[loc(1, 30, 0, 1, 1), loc(1, 63, 0, 2, 2), loc(9, 0, 0, 3, 3)]);
+        assert!(img.rgba.iter().all(|&b| b == 0));
+    }
+
+    /// Pixel `i`, `j` of tile (1, 1) in a 32-px chunk (0, 0).
+    fn tile_px16(img: &Image, i: u32, j: u32) -> u32 {
+        px(img, 32 + i, 14 * 32 + j)
+    }
+
+    #[test]
+    fn corner_wall_and_dot_by_rotation() {
+        let img = draw_locs(32, &[loc(1, 2, 1, 1, 1)]);
+        assert_eq!(count(&img, WALL), 2 * 8 * 32 - 64);
+        for j in 0..32 {
+            for i in 0..32 {
+                let lit = j < 8 || i >= 24;
+                assert_eq!(tile_px16(&img, i, j), if lit { opaque(WALL) } else { 0 }, "{i}, {j}");
+            }
+        }
+        // Type 2 per rotation: W+N, N+E, E+S, S+W, by the corner pixel of the two edges
+        // and the opposite one.
+        for (rotation, (i, j)) in [(0, (0, 0)), (1, (31, 0)), (2, (31, 31)), (3, (0, 31))] {
+            let img = draw_locs(32, &[loc(1, 2, rotation, 1, 1)]);
+            assert_eq!(count(&img, WALL), 448, "rotation {rotation}");
+            assert_eq!(tile_px16(&img, i, j), opaque(WALL), "rotation {rotation}");
+            assert_eq!(tile_px16(&img, 31 - i, 31 - j), 0, "rotation {rotation}");
+        }
+        let img = draw_locs(32, &[loc(1, 3, 2, 1, 1)]);
+        assert_eq!(count(&img, WALL), 64);
+        for j in 24..32 {
+            for i in 24..32 {
+                assert_eq!(tile_px16(&img, i, j), opaque(WALL), "{i}, {j}");
+            }
+        }
+        // Type 3 per rotation: NW, NE, SE, SW.
+        for (rotation, (i, j)) in [(0, (0, 0)), (1, (31, 0)), (2, (31, 31)), (3, (0, 31))] {
+            let img = draw_locs(32, &[loc(1, 3, rotation, 1, 1)]);
+            assert_eq!((count(&img, WALL), tile_px16(&img, i, j)), (64, opaque(WALL)), "rotation {rotation}");
+        }
+    }
+
+    #[test]
+    fn diagonal_wall_is_a_clean_band() {
+        // Tile (1, 1) of an 8-tile chunk at 64 px: columns 64 .. 128, rows 384 .. 448.
+        for rotation in 0..4u8 {
+            let img = draw_locs(64, &[loc(1, 9, rotation, 1, 1)]);
+            let mut lit = 0;
+            for j in 0..64u32 {
+                for i in 0..64u32 {
+                    let (x, y) = ((f64::from(i) + 0.5) / 64.0, (64.0 - f64::from(j) - 0.5) / 64.0);
+                    // SW–NE for rotations 0 and 2, NW–SE for 1 and 3.
+                    let across = if rotation % 2 == 0 { x - y } else { x + y - 1.0 };
+                    let want = across.abs() / std::f64::consts::SQRT_2 <= 0.125;
+                    lit += usize::from(want);
+                    assert_eq!(px(&img, 64 + i, 384 + j), if want { opaque(WALL) } else { 0 }, "rotation {rotation}: {i}, {j}");
+                }
+            }
+            assert_eq!(count(&img, WALL), lit);
+        }
+        // At 4 px it is the tile's diagonal, one pixel wide.
+        let img = draw_locs(4, &[loc(1, 9, 0, 0, 0)]);
+        assert_eq!(count(&img, WALL), 4);
+        assert_eq!((px(&img, 0, 255), px(&img, 3, 252)), (opaque(WALL), opaque(WALL)));
+    }
+
+    #[test]
+    fn door_is_red() {
+        let img = draw_locs(32, &[loc(2, 0, 0, 1, 1)]);
+        assert_eq!((count(&img, DOOR), count(&img, WALL)), (8 * 32, 0));
+        assert_eq!(tile_px16(&img, 0, 0), opaque(DOOR));
+    }
+
+    /// The ring sprite (4×4, the middle 2×2 clear) as it should be at `scale` with its
+    /// top-left at `x`, `y`: every sprite pixel a block of `scale`², nothing else drawn.
+    fn assert_ring(img: &Image, x: u32, y: u32, scale: u32) {
+        for j in 0..4 {
+            for i in 0..4 {
+                let want = if (1..3).contains(&i) && (1..3).contains(&j) { 0 } else { opaque(RING) };
+                for b in 0..scale {
+                    for a in 0..scale {
+                        assert_eq!(px(img, x + i * scale + a, y + j * scale + b), want, "sprite pixel {i}, {j}");
+                    }
+                }
+            }
+        }
+        assert_eq!(count(img, RING) as u32, 12 * scale * scale);
+        assert_eq!(img.rgba.chunks(4).filter(|p| p[3] != 0).count(), count(img, RING));
+    }
+
+    /// RuneLite's position: x = localX·b, y = (64 − max(2, offset_y) − localY)·b + b in
+    /// the region; loc 3 has offset_y 0, so tile (10, 20) at 16 px puts the sprite at
+    /// region (160, 688), chunk (160, 688 − 512).
+    #[test]
+    fn map_scene_is_pixel_sharp_at_integer_scale() {
+        let img = draw_locs(16, &[loc(3, 10, 0, 10, 20)]);
+        assert_ring(&img, 160, 176, 4);
+        for kind in [11, 22] {
+            assert_ring(&draw_locs(16, &[loc(3, kind, 0, 10, 20)]), 160, 176, 4);
+        }
+        // At 4 px the sprite is its own pixels.
+        assert_ring(&draw_locs(4, &[loc(3, 10, 0, 10, 20)]), 40, (64 - 2 - 20) * 4 + 4, 1);
+        // Types 4 to 8 draw no sprite.
+        assert!(draw_locs(16, &[loc(3, 4, 0, 10, 20)]).rgba.iter().all(|&b| b == 0));
+    }
+
+    /// A wall type with a map scene draws its sprite at the walls' anchor, `y = (64 −
+    /// size_y − localY)·b + b`, and no line.
+    #[test]
+    fn wall_with_map_scene_draws_sprite_not_line() {
+        for kind in [0, 1, 2, 3, 9] {
+            let img = draw_locs(16, &[loc(3, kind, 0, 10, 20)]);
+            assert_eq!(count(&img, WALL), 0, "type {kind}");
+            assert_ring(&img, 160, (64 - 1 - 20) * 16 + 16 - 512, 4);
+        }
+        // Type 1 without a map scene draws nothing.
+        assert!(draw_locs(16, &[loc(1, 1, 0, 10, 20)]).rgba.iter().all(|&b| b == 0));
+    }
+
+    /// Ruling P10: an 8×8 sprite at 128 px is two tiles wide, so one anchored a tile west
+    /// of the chunk (in the west neighbour) reaches a tile into it.
+    #[test]
+    fn sprite_from_the_next_tile_over_the_chunk_edge_is_drawn() {
+        let mut owned = def_groups();
+        let frame = osrs_js5::SpriteFrame { offset_x: 0, offset_y: 0, width: 8, height: 8, indices: vec![1; 64], alpha: None };
+        owned.scenes = osrs_js5::testutil::sprite_group(8, 8, &[RING], &[frame]);
+        let d = decode_defs(&owned.groups()).unwrap();
+        let centre = with_locs(50, 50, &[], &[]);
+        let west = with_locs(49, 50, &[], &[loc(3, 10, 0, 63, 1)]);
+        let mut area = Area::alone(&centre);
+        area.regions[0][1] = Some(&west);
+        let img = draw_chunk(&d, &area, key(0, 128, 0, 0));
+        // y = (4 + 0 + 1 − 2 − 1)·128 = 256 in the chunk; x = −128.
+        for y in (0..512).step_by(8) {
+            for x in (0..512).step_by(8) {
+                let want = if x < 128 && y >= 256 { opaque(RING) } else { 0 };
+                assert_eq!(px(&img, x, y), want, "{x}, {y}");
+            }
+        }
+        assert_eq!(count(&img, RING), 128 * 256);
+        assert!(draw_chunk(&d, &Area::alone(&centre), key(0, 128, 0, 0)).rgba.iter().all(|&b| b == 0));
+        // The centre's own loc a tile west of chunk (1, 0) likewise.
+        let own = with_locs(50, 50, &[], &[loc(3, 10, 0, 3, 1)]);
+        let img = draw_chunk(&d, &Area::alone(&own), key(0, 128, 1, 0));
+        assert_eq!((count(&img, RING), px(&img, 127, 256), px(&img, 128, 256)), (128 * 256, opaque(RING), 0));
+    }
+
+    /// Locs follow the tiles' floor rule: a plane-1 wall on a tile whose plane 1 has
+    /// settings bit 8 shows on floor 0, at full colour; without it, only on floor 1. A
+    /// floor-0 wall seen from floor 1 is halved like its ground.
+    #[test]
+    fn pushed_down_locs_show_on_the_floor_below() {
+        let d = defs();
+        let upper = Loc { plane: 1, ..loc(1, 0, 0, 1, 1) };
+        let shown_below = Tile { settings: 8, ..Tile::default() };
+        let r = with_locs(50, 50, &[(1, 1, 1, shown_below)], &[upper]);
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0));
+        assert_eq!((count(&img, WALL), tile_px16(&img, 0, 0)), (8 * 32, opaque(WALL)));
+
+        let r = with_locs(50, 50, &[], &[upper]);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 0);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0)), WALL), 8 * 32);
+
+        let r = with_locs(50, 50, &[], &[loc(1, 0, 0, 1, 1), Loc { plane: 0, ..loc(3, 10, 0, 10, 10) }]);
+        let img = draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0));
+        assert_eq!((count(&img, WALL), count(&img, 0x777777)), (0, 8 * 32));
+        assert_eq!(count(&img, RING >> 1 & 0x7F_7F7F), 12 * 64);
+
+        // Settings 16 on the loc's tile hides it; a bridge (plane 1 bit 2) draws the
+        // plane-1 loc on floor 0.
+        let hidden = Tile { settings: 16, ..Tile::default() };
+        let r = with_locs(50, 50, &[(0, 1, 1, hidden)], &[loc(1, 0, 0, 1, 1)]);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 0);
+        let bridge = Tile { settings: 2, ..Tile::default() };
+        let r = with_locs(50, 50, &[(1, 1, 1, bridge)], &[upper]);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 8 * 32);
+    }
+
+    /// Draws region 50_50's floor 0 (ground, walls, doors and map scenes) from the newest
+    /// cache on OpenRS2, with its eight neighbours, at 4 px per tile, and the castle's
+    /// south-west corner (tiles x 0 to 13, y 18 to 31) at 40 px. The pictures are written
+    /// only to the paths in `OSRS_MAP_PNG` (4 px) and `OSRS_MAP_WALLS_PNG` (40 px):
+    /// nothing is saved by default.
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
     fn live_region_50_50_draws() {
@@ -539,15 +941,47 @@ mod tests {
         let img = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 4, cx: 0, cy: 0 });
         assert_eq!((img.width, img.height), (256, 256));
         let drawn = img.rgba.chunks(4).filter(|p| p[3] == 255).count();
-        eprintln!("cache {}: region 50_50 plane 0 at 4 px, {drawn} of 65536 pixels drawn", cache.id);
+        let (walls, doors) = (count(&img, WALL), count(&img, DOOR));
+        eprintln!("cache {}: region 50_50 floor 0 at 4 px, {drawn} of 65536 pixels drawn, {walls} wall and {doors} door pixels", cache.id);
         assert!(drawn > 60_000, "the ground covers the region");
-        if let Ok(path) = std::env::var("OSRS_MAP_PNG") {
-            let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-            let mut enc = png::Encoder::new(file, img.width, img.height);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().unwrap().write_image_data(&img.rgba).unwrap();
-            eprintln!("written to {path}");
+        assert!(walls > 1000 && doors > 10, "the castle's walls and doors are drawn");
+        save("OSRS_MAP_PNG", &img);
+
+        // At 40 px a chunk is 12 tiles: chunks (0..2, 1..3) hold tiles x 0..24, y 12..36.
+        let (b, n) = (40u32, u32::from(chunk_tiles(40)));
+        assert_eq!(n, 12);
+        let (w, h) = (14 * b, 14 * b);
+        let mut crop = Image { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
+        for cx in 0..2u8 {
+            for cy in 1..3u8 {
+                let c = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 40, cx, cy });
+                // The chunk's top-left tile is (cx·n, cy·n + n − 1); the crop's (0, 31).
+                let (left, top) = (u32::from(cx) * n * b, (31 - i64::from(u32::from(cy) * n + n - 1)) * i64::from(b));
+                for y in 0..c.height {
+                    let cy_px = top + i64::from(y);
+                    if !(0..i64::from(h)).contains(&cy_px) {
+                        continue;
+                    }
+                    for x in 0..c.width.min(w.saturating_sub(left)) {
+                        let (from, to) = (((y * c.width + x) * 4) as usize, ((cy_px as u32 * w + left + x) * 4) as usize);
+                        crop.rgba[to..to + 4].copy_from_slice(&c.rgba[from..from + 4]);
+                    }
+                }
+            }
         }
+        eprintln!("the castle's south-west corner at 40 px: {} wall and {} door pixels", count(&crop, WALL), count(&crop, DOOR));
+        assert!(count(&crop, WALL) > 10_000);
+        save("OSRS_MAP_WALLS_PNG", &crop);
+    }
+
+    /// Writes `img` as a PNG to the path in environment variable `var`, if it is set.
+    fn save(var: &str, img: &Image) {
+        let Ok(path) = std::env::var(var) else { return };
+        let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut enc = png::Encoder::new(file, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&img.rgba).unwrap();
+        eprintln!("written to {path}");
     }
 }
