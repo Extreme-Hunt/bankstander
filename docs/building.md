@@ -329,9 +329,13 @@ the PNGs are committed, never the icons or the RuneScape fonts:
 `cargo test -p bankstander readme_shots -- --ignored`, with `BANKSTANDER_FONTS` unset.
 
 The README's video comes from another ignored test, which needs `ffmpeg` on PATH and
-fetches the item icons the app hasn't cached: `cargo test -p bankstander --lib demo_video
--- --ignored` writes `target/demo/bankstander.mp4`. The phone's
-status bar, keyboard and touches are drawn over the app. GitHub plays only videos uploaded
+the network: it fetches the item icons the app hasn't cached, and builds the game menus
+(for the place names and NPCs) and fetches the Highlights map from archive.openrs2.org
+into `target/demo/cache` (kept for the next run; never committed). `cargo test -p
+bankstander --lib demo_video -- --ignored` writes `target/demo/bankstander.mp4`: menu
+swaps, bank tags, ground items, Highlights and its map, the map symbols setting, then
+Save, on made-up accounts. The phone's status bar, keyboard and touches are drawn over
+the app; a map is filmed only once fully drawn. GitHub plays only videos uploaded
 through its website, so the README's is not in the repo. To renew it, drag the new file into
 a comment on a pull request, post it, and put its link on a line of its own under the
 README's introduction.

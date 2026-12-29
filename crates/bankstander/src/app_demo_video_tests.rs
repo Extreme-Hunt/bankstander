@@ -1,7 +1,14 @@
 //! The demo video (`target/demo/bankstander.mp4`, never committed; the README plays a copy
-//! uploaded to GitHub): the app as on a phone, with an account open, driven with a finger through menu swaps, bank tags and ground
-//! items. Rendered headless with wgpu on the test fixtures (made-up accounts), frame by
-//! frame into ffmpeg (which must be on PATH); nothing is saved in the app.
+//! uploaded to GitHub): the app as on a phone, with an account open, driven with a finger
+//! through menu swaps, bank tags, ground items, Highlights and its map, and the map's
+//! symbols setting, then the changes saved. Rendered headless with wgpu on the test
+//! fixtures (made-up accounts, and made-up NPC highlights and tile markers), frame by
+//! frame into ffmpeg (which must be on PATH); nothing is saved outside the test's memory.
+//!
+//! The map and the place names are the game's, as the app gets them: the game menus are
+//! built from archive.openrs2.org and the map fetched from there, both kept under
+//! `target/demo/cache` (made on the first run, reused after). A map is filmed only once
+//! it is fully drawn: until then the frames are stepped, not filmed.
 //!
 //! What Android draws around the app is drawn here: the status bar, the keyboard and the "show taps" dot. The add dialog is the desktop's (the
 //! phone's is a native one). As in the README's pictures the text is in Noto, and the
@@ -14,10 +21,14 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::accounts_tests::{four, game_file, prefs_named};
 use super::*;
+use crate::drawn_map::DrawnMap;
 use crate::settings::{DisplaySettings, LabelLength};
+use osrs_menus::MenuIndex;
 use eframe::egui::{pos2, Align2, Color32, FontId, LayerId, Order, Painter, Pos2, Stroke, StrokeKind};
 use eframe::egui::accesskit::Role;
 
@@ -47,6 +58,8 @@ struct Stage {
     key: Option<char>,
     /// The finger: where, and how visible (0 to 1).
     touch: Option<(Pos2, f32)>,
+    /// A second finger (a pinch).
+    touch2: Option<(Pos2, f32)>,
 }
 
 fn smooth(t: f32) -> f32 {
@@ -62,7 +75,7 @@ impl Stage {
         status_bar(&p, full);
         let pill = Rect::from_center_size(pos2(full.center().x, full.bottom() - 9.0), vec2(120.0, 4.0));
         p.rect_filled(pill, 2.0, Color32::from_white_alpha(200));
-        if let Some((at, a)) = self.touch {
+        for (at, a) in self.touch.into_iter().chain(self.touch2) {
             p.circle(at, 17.0, Color32::from_white_alpha((90.0 * a) as u8), Stroke::new(1.5, Color32::from_white_alpha((190.0 * a) as u8)));
         }
     }
@@ -140,6 +153,8 @@ struct Film {
     stage: Rc<RefCell<Stage>>,
     ffmpeg: Child,
     fps: f32,
+    /// The game menus built from the game's cache, put in the app for Highlights.
+    menus: Option<Arc<MenuIndex>>,
 }
 
 impl Film {
@@ -174,7 +189,7 @@ impl Film {
             .spawn()
             .expect("ffmpeg on PATH");
         eprintln!("filming {}", out.display());
-        Film { h, stage, ffmpeg, fps }
+        Film { h, stage, ffmpeg, fps, menus: None }
     }
 
     /// The phone's app with four made-up accounts, one open, and medium item labels.
@@ -191,8 +206,20 @@ impl Film {
             fs.put(&game_file(&l, a, FileKind::EntrySwaps), swaps.as_bytes());
             fs.put(&game_file(&l, a, FileKind::EntrySwapsAlt), &fixture("entryswapsalt.dat"));
         }
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/demo/cache");
+        let menus = game_menus(&demo);
+        let main = &four()[1].0;
+        let prefs = game_file(&l, main, FileKind::Preferences2);
+        let dir = prefs.rsplit_once('/').unwrap().0;
+        for (name, data) in highlights_files(&menus) {
+            fs.put(&format!("{dir}/Highlights/{name}"), &data);
+        }
+        self.menus = Some(menus);
         let cache = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("bankstander/cache");
         let a = self.h.state_mut().as_mut().unwrap();
+        // The map as the app has it: fetched from OpenRS2, the newest cache the menus'.
+        let source = crate::menus::Source::OPENRS2;
+        a.drawn_map = DrawnMap::new(&demo, Arc::new(osrs_map::OpenRs2Fetch::new()), crate::app::map_newest(&demo, source.caches_json));
         a.ws = None;
         a.safe_area = [0.0, STATUS, 0.0, NAV];
         a.items.db = osrs_items::load_cache(&cache.join("items.json")).expect("the item list: open the app once so it fetches it");
@@ -239,7 +266,7 @@ impl Film {
             ids.extend(t.items.iter().map(|it| it.id));
         }
         // What is typed, and what typing "big bones" passes.
-        let typed = GEAR.iter().flat_map(|(_, row)| row.iter().map(|(q, _)| *q)).chain(["b", "bi", "big"]);
+        let typed = GEAR.iter().flat_map(|(_, row)| row.iter().map(|(q, _)| *q)).chain(["b", "bi", "big", "r", "ra", "ran", "rana", "ranar", "ranarr"]);
         ids.extend(typed.flat_map(|q| a.items.db.search(q, 10)).map(|i| i.id));
         crate::test_support::wait_until("icons still loading", || {
             for &id in &ids {
@@ -251,8 +278,21 @@ impl Film {
 
     fn frame(&mut self) {
         self.h.step();
+        self.settle_map();
         let img = self.h.render().expect("wgpu render");
         self.ffmpeg.stdin.as_mut().unwrap().write_all(img.as_raw()).expect("ffmpeg takes the frame");
+    }
+
+    /// While a map is shown and still has regions to fetch, draw or upload, steps
+    /// without filming: no frame shows it loading or half drawn.
+    fn settle_map(&mut self) {
+        // The first run fetches the whole map shown: allow for a slow network.
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while self.h.query_by_label("Map").is_some() && app(&self.h).drawn_map.busy() {
+            assert!(Instant::now() < deadline, "the map still loading");
+            std::thread::sleep(Duration::from_millis(2));
+            self.h.step();
+        }
     }
 
     /// Films `secs`, calling `each` before every frame with how far in it is (to 1).
@@ -329,6 +369,58 @@ impl Film {
             f.show_touch(at, 1.0);
         });
         self.lift(from + vec2(0.0, dy));
+    }
+
+    /// Drags from `from` to `to` with no hold first (a map pans at once), held still
+    /// before the lift (a list doesn't coast).
+    fn swipe(&mut self, from: Pos2, to: Pos2, secs: f32) {
+        self.over(0.1, |f, t| f.show_touch(from, t));
+        self.finger(TouchPhase::Start, from);
+        self.frame();
+        self.over(secs, |f, t| {
+            let at = from.lerp(to, smooth(t));
+            f.finger(TouchPhase::Move, at);
+            f.show_touch(at, 1.0);
+        });
+        self.wait(0.15);
+        self.lift(to);
+    }
+
+    /// The second finger's touch event (egui-winit sends pointer events for the first only).
+    fn finger2(&mut self, phase: TouchPhase, pos: Pos2) {
+        self.h.input_mut().events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(2), phase, pos, force: None });
+    }
+
+    /// Two fingers about `at`, `from` points apart (on a diagonal), moved to `to` apart:
+    /// a pinch (closer: zooms out).
+    fn pinch(&mut self, at: Pos2, from: f32, to: f32, secs: f32) {
+        let dir = vec2(0.6, -0.8);
+        let ends = |d: f32| (at - dir * d / 2.0, at + dir * d / 2.0);
+        let show = |f: &mut Film, d: f32, alpha: f32| {
+            let (a, b) = ends(d);
+            let mut s = f.stage.borrow_mut();
+            s.touch = Some((a, alpha));
+            s.touch2 = Some((b, alpha));
+        };
+        self.over(0.12, |f, t| show(f, from, t));
+        let (a, b) = ends(from);
+        self.finger(TouchPhase::Start, a);
+        self.finger2(TouchPhase::Start, b);
+        self.frame();
+        self.over(secs, |f, t| {
+            let d = from + (to - from) * smooth(t);
+            let (a, b) = ends(d);
+            f.finger(TouchPhase::Move, a);
+            f.finger2(TouchPhase::Move, b);
+            show(f, d, 1.0);
+        });
+        self.wait(0.1);
+        let (a, b) = ends(to);
+        self.finger(TouchPhase::End, a);
+        self.finger2(TouchPhase::End, b);
+        self.over(0.16, |f, t| show(f, to, 1.0 - t));
+        let mut s = self.stage.borrow_mut();
+        (s.touch, s.touch2) = (None, None);
     }
 
     fn keyboard_up(&mut self) {
@@ -424,8 +516,232 @@ fn demo_video() {
     bank_tags(&mut f);
     new_tag(&mut f);
     ground_items(&mut f);
-    f.wait(1.2);
+    npc_highlights(&mut f);
+    tile_markers(&mut f);
+    the_map(&mut f);
+    mark_a_tile(&mut f);
+    map_symbols(&mut f);
+    save(&mut f);
+    f.wait(1.5);
     f.cut();
+}
+
+/// The game menus built from the newest game cache into `cache` (as "Build menus" does),
+/// or those built there already.
+fn game_menus(cache: &Path) -> Arc<MenuIndex> {
+    let dir = crate::menus::menus_dir(cache);
+    let saved = std::fs::read(osrs_menus::index_path(&dir)).ok().and_then(|b| osrs_menus::parse_index(&b));
+    if let Some(ix) = saved.filter(|ix| crate::menus::place_names(ix).is_some() && ix.npc_tags().is_some()) {
+        return Arc::new(ix);
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    eprintln!("building the game menus into {}", dir.display());
+    let source = crate::menus::Source::OPENRS2;
+    match crate::menus::rebuild(&dir, std::time::SystemTime::now(), None, source.caches_json, source.build) {
+        Ok(crate::menus::Refreshed::Built(ix)) => {
+            assert!(crate::menus::place_names(&ix).is_some() && ix.npc_tags().is_some(), "menus with place names and NPCs");
+            Arc::new(ix)
+        }
+        other => panic!("building the game menus: {other:?}"),
+    }
+}
+
+/// The NPCs tagged in the made-up account: by name, the one of that name with this
+/// option (as the menus have them); and its tile markers, by region file.
+const TAGGED: [(&str, &str); 4] = [("Banker", "Bank"), ("Cow (level-2)", "Attack"), ("Guard (level-21)", "Pickpocket"), ("Hill Giant (level-28)", "Attack")];
+const MARKERS: [(&str, &[&str]); 6] = [
+    // Lumbridge Castle's hall, and upstairs.
+    ("50_50_thl.json", &["0,8,20", "1,9,22"]),
+    ("50_53_thl.json", &["0,12,32"]),
+    ("49_54_thl.json", &["0,28,31"]),
+    ("46_52_thl.json", &["0,21,52"]),
+    ("48_50_thl.json", &["0,38,55"]),
+    ("48_54_thl.json", &["0,22,36"]),
+];
+
+/// The made-up account's `Highlights/` files.
+fn highlights_files(menus: &MenuIndex) -> Vec<(String, Vec<u8>)> {
+    let npcs = menus.npc_tags().unwrap();
+    let lines: Vec<String> = TAGGED
+        .iter()
+        .map(|(name, option)| {
+            let t = npcs.iter().find(|t| t.name == *name && t.options.iter().any(|o| o == option)).unwrap_or_else(|| panic!("no NPC {name} with {option}"));
+            osrs_formats::tag_line(&t.name, &t.options).unwrap()
+        })
+        .collect();
+    let mut out = vec![("groups_hl.json".to_string(), serde_json::json!({ "6": lines }).to_string().into_bytes())];
+    for (file, lines) in MARKERS {
+        out.push((file.to_string(), serde_json::json!({ "6": lines }).to_string().into_bytes()));
+    }
+    out
+}
+
+/// The tab whose label starts with `name` ("Tile markers · 7").
+fn tab(f: &Film, name: &str) -> Pos2 {
+    let prefix = format!("{name} \u{b7} ");
+    f.find(name, |l| l.starts_with(&prefix))
+}
+
+/// Highlights, with the game menus: the NPCs tagged, searched, and one more tagged.
+fn npc_highlights(f: &mut Film) {
+    let menus = f.menus.clone();
+    f.h.state_mut().as_mut().unwrap().menus.index = menus;
+    f.tap_on("Highlights");
+    f.wait(1.6);
+    let search = f.fields()[0].center();
+    f.tap(search);
+    f.type_text("giant");
+    f.keyboard_done();
+    f.wait(1.2);
+    f.tap_on("Clear Search NPC highlights");
+    f.wait(0.6);
+    f.tap_on(crate::ui::highlights::TAG_ALL);
+    f.bottom_inset(KEYBOARD);
+    f.type_text("abyssal dem");
+    f.wait(0.5);
+    let demon = f.find("an abyssal demon", |l| l.starts_with("Abyssal demon"));
+    f.tap(demon);
+    f.wait(0.8);
+    f.dialog_done();
+    f.wait(1.6);
+}
+
+/// The tile markers, grouped by place; one tapped opens the map on it.
+fn tile_markers(f: &mut Film) {
+    let at = tab(f, "Tile markers");
+    f.tap(at);
+    f.wait(1.8);
+    f.flick(pos2(206.0, 640.0), -240.0);
+    f.wait(1.2);
+    f.tap_on("3208, 3220");
+    f.wait(1.8);
+}
+
+/// The middle of the map shown.
+fn map_centre(f: &Film) -> Pos2 {
+    f.h.get_by_label("Map").rect().center()
+}
+
+/// The map: in to the closest zoom, upstairs, then out to the farthest and across the
+/// world.
+fn the_map(f: &mut Film) {
+    use crate::ui::map::{least_ppt, MAX_PPT};
+    let c = map_centre(f);
+    let up = f.find("Floor 1", |l| l.starts_with("Floor 1,"));
+    f.tap(up);
+    f.wait(2.4);
+    let ground = f.find("Ground", |l| l.starts_with("Ground,"));
+    f.tap(ground);
+    f.wait(1.0);
+    // In about the hall's doors and the stairs beside it.
+    let rect = f.h.get_by_label("Map").rect();
+    let wall = crate::ui::map::to_screen(&app(&f.h).highlights.map_for_test(), rect, pos2(3211.0, 3219.5));
+    f.pinch(wall, 70.0, 210.0, 1.0);
+    f.wait(0.4);
+    f.pinch(wall, 150.0, 260.0, 0.8);
+    assert_eq!(app(&f.h).highlights.map_for_test().ppt, MAX_PPT, "the closest zoom");
+    f.wait(2.4);
+    for (from, to) in [(280.0, 50.0), (300.0, 40.0), (300.0, 60.0)] {
+        f.pinch(c, from, to, 0.9);
+        f.wait(0.3);
+    }
+    let rect = f.h.get_by_label("Map").rect();
+    assert_eq!(app(&f.h).highlights.map_for_test().ppt, least_ppt(rect.size()), "the farthest zoom");
+    f.wait(1.6);
+    f.swipe(c + vec2(-120.0, -150.0), c + vec2(120.0, 150.0), 1.6);
+    f.wait(1.0);
+    f.swipe(c + vec2(150.0, 0.0), c + vec2(-150.0, 0.0), 1.2);
+    f.wait(1.5);
+    f.tap_on(crate::ui::highlights::BACK_TO_LIST);
+    f.wait(0.8);
+}
+
+/// Mark a tile: a place found by name, the map there, a tile marked.
+fn mark_a_tile(f: &mut Film) {
+    f.tap_on(crate::ui::highlights::MARK_A_TILE);
+    f.wait(0.6);
+    // Opened where the map last looked, as far out: in a little first.
+    let c = map_centre(f);
+    f.pinch(c, 28.0, 280.0, 1.1);
+    f.wait(0.8);
+    let search = f.fields()[0].center();
+    f.tap(search);
+    f.bottom_inset(KEYBOARD);
+    f.type_text("god wars");
+    f.wait(0.6);
+    // The first: its entrance, on the surface.
+    let place = f.h.query_all_by(|n| n.label().is_some_and(|l| l == "God Wars Dungeon")).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("God Wars Dungeon found").center();
+    f.tap_then(place, |f| f.bottom_inset(NAV));
+    f.keyboard_down();
+    f.wait(1.4);
+    let c = map_centre(f);
+    f.pinch(c, 150.0, 240.0, 0.7);
+    f.wait(1.2);
+    // A tile by the dungeon's entrance.
+    let rect = f.h.get_by_label("Map").rect();
+    let by_entrance = crate::ui::map::to_screen(&app(&f.h).highlights.map_for_test(), rect, pos2(2917.5, 3745.5));
+    f.tap(by_entrance);
+    f.wait(1.0);
+    let mark = f.find("Mark x, y", |l| l.starts_with("Mark ") && l[5..].starts_with(|c: char| c.is_ascii_digit()));
+    f.tap(mark);
+    f.wait(1.8);
+    f.tap_on("Done");
+    f.wait(1.0);
+}
+
+/// Settings › Show map symbols: off, and the map without them; on again.
+fn map_symbols(f: &mut Film) {
+    let symbols = |f: &mut Film| {
+        f.tap_on("Settings");
+        f.wait(0.8);
+        // Dragged up and held still before the lift, so it doesn't coast past.
+        for _ in 0..6 {
+            // Not laid out yet: further down.
+            let y = f.h.query_by_label("Show map symbols").map_or(2000.0, |n| n.rect().center().y);
+            if (300.0..=560.0).contains(&y) {
+                break;
+            }
+            let dy = (440.0 - y).clamp(-420.0, 420.0);
+            f.swipe(pos2(206.0, 660.0), pos2(206.0, 660.0 + dy), 0.6);
+            f.wait(0.3);
+        }
+        let y = f.find("Show map symbols", |l| l == "Show map symbols").y;
+        assert!((300.0..=560.0).contains(&y), "Show map symbols in view: {y}");
+        f.wait(0.6);
+        f.tap_on("Show map symbols");
+        f.wait(1.2);
+    };
+    symbols(f);
+    assert!(!app(&f.h).display.settings.map_symbols);
+    f.tap_on("Highlights");
+    f.wait(0.6);
+    f.tap_on("3208, 3220");
+    f.wait(2.2);
+    f.tap_on(crate::ui::highlights::BACK_TO_LIST);
+    f.wait(0.5);
+    symbols(f);
+    assert!(app(&f.h).display.settings.map_symbols);
+}
+
+/// Back on Highlights: the changes made, and Save.
+fn save(f: &mut Film) {
+    f.tap_on("Highlights");
+    f.wait(1.0);
+    let count = f.find("the change count", |l| l.starts_with("\u{2022} "));
+    f.tap(count);
+    f.wait(2.4);
+    f.tap_on("Save");
+    wait_for(f, |f| f.changes().is_empty());
+    f.wait(1.5);
+}
+
+/// Films until `done`.
+fn wait_for(f: &mut Film, done: impl Fn(&Film) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done(f) {
+        assert!(Instant::now() < deadline, "still waiting");
+        f.wait(0.1);
+    }
 }
 
 fn menu_swaps(f: &mut Film) {
@@ -561,4 +877,14 @@ fn ground_items(f: &mut Film) {
     f.wait(0.7);
     f.dialog_done();
     f.wait(1.2);
+    let at = tab(f, "Highlighted");
+    f.tap(at);
+    f.wait(0.8);
+    f.tap_on("+ Highlight items\u{2026}");
+    f.bottom_inset(KEYBOARD);
+    f.type_text("ranarr");
+    f.tap_on("Ranarr seed");
+    f.wait(0.7);
+    f.dialog_done();
+    f.wait(1.4);
 }
