@@ -1,6 +1,6 @@
 # Todo
 
-Active plan: [Highlights (2026-12-28)](plans/2026-12-28-npc-highlights.md), under Open below
+Active plan: [Own map drawing (2026-12-29)](plans/2026-12-29-own-map-drawing.md), under Open below
 (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)). The last
 finished one: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
 The findings are in [`reviews/2026-12-17-full-review-3.md`](reviews/2026-12-17-full-review-3.md);
@@ -66,6 +66,17 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
     - Known (rare): a remove pending for a Highlights file the game has since truly deleted writes nothing and lingers as a hidden edit: the start-up restore question keeps offering its draft until "Discard draft" or a save, and reopening the account without restoring drops it
     - Torn reads on the phone (0.1.7, a4a8263): a file the game is rewriting is read again after 200 ms; one gone by then is absent, with its pending removes kept. To try on the phone: switch to the game and back while it writes markers.
     - Known (rare): if a marker moved off a tile to another region and another marker is then moved onto that tile, the two halves of the first move are no longer paired; if one file is then kept, the other is saved alone
+- [ ] Own map drawing ([plan](plans/2026-12-29-own-map-drawing.md), [design](superpowers/specs/2026-12-29-own-map-drawing-design.md)), approved 2026-12-29:
+  - [ ] Task 1: gate: OpenRS2's terms and region fetch times on the phone (STOP point)
+  - [ ] Task 2: raw containers and paletted sprites in osrs-js5
+  - [ ] Task 3: the osrs-map crate and region groups
+  - [ ] Task 4: definitions and colours
+  - [ ] Task 5: drawing the ground of a chunk
+  - [ ] Task 6: walls, doors and map scenes
+  - [ ] Task 7: store and versions
+  - [ ] Task 8: the app's drawn map (workers, chunks, textures)
+  - [ ] Task 9: the Highlights map on the drawn map (device STOP point)
+  - [ ] Task 10: mejrs pictures removed
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
