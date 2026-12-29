@@ -1,6 +1,6 @@
 # Todo
 
-Active plan: [Own map drawing (2026-12-29)](plans/2026-12-29-own-map-drawing.md), under Open below
+Active plan: [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md), under Open below
 (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)). The last
 finished one: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
 The findings are in [`reviews/2026-12-17-full-review-3.md`](reviews/2026-12-17-full-review-3.md);
@@ -94,6 +94,11 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
       live check of the real font data first.
     - Known: with symbols on, a chunk is redrawn when its region's south neighbour
       arrives (a symbol can stand up to 64 tiles north of its loc).
+- [ ] Download the whole map ([plan](plans/2026-12-29-download-whole-map.md)), approved 2026-12-29:
+  - [ ] Settings › Map: Download the whole map (~12 MB), progress, Stop, resume
+  - [ ] Old game versions removed after a full download (kept only for regions the new one can't read)
+  - [ ] Version-aware pruning (files no version in use needs go first)
+  - [ ] Phone check: download, airplane mode, pan anywhere
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
