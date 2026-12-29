@@ -30,7 +30,7 @@ pub use defs::{decode_defs, DefGroups, Defs, LocInfo, Sprite};
 pub use draw::{bucket_for, chunk_reach, chunk_tiles, draw_chunk, Area, ChunkKey, Image, BUCKETS, CHUNK_PX};
 pub use region::{decode_locs, decode_region, decode_terrain, region_id, Loc, Region, Tile, PLANES, SIDE};
 pub use shapes::overlay_polygon;
-pub use store::{Fetch, Found, OpenRs2Fetch, Store, Version, Versions, Whole, CACHE_CAP};
+pub use store::{DropError, Fetch, Found, OpenRs2Fetch, Store, Version, Versions, Whole, CACHE_CAP};
 
 /// Why map data could not be had.
 #[derive(Debug, Clone, PartialEq, Eq)]

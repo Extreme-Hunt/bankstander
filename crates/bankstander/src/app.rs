@@ -107,6 +107,12 @@ impl Screen {
 
 /// "16 265 items": thousands grouped, joined by no-break spaces so it never wraps.
 pub fn count_label(n: usize, noun: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{}\u{a0}{noun}{s}", group_thousands(n))
+}
+
+/// `n` with its thousands set off by no-break spaces ("16 265"), as [`count_label`] does.
+pub fn group_thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -115,8 +121,7 @@ pub fn count_label(n: usize, noun: &str) -> String {
         }
         out.push(c);
     }
-    let s = if n == 1 { "" } else { "s" };
-    format!("{out}\u{a0}{noun}{s}")
+    out
 }
 
 /// Loads the cached item list at once, or downloads it and caches it when there is

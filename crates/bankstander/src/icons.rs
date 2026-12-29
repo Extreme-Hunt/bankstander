@@ -58,6 +58,8 @@ struct Queue<K> {
     /// The newest frame the UI asked in.
     now: u64,
     seq: u64,
+    /// Workers running a job.
+    busy: usize,
     /// The [`Pool`] is gone: the workers stop.
     closed: bool,
 }
@@ -97,8 +99,9 @@ pub(crate) enum Done<R> {
 /// Background workers that run the jobs the frames ask for (icons, the map): those
 /// asked for in the newest frame first, and a queued job no frame asked for in
 /// [`STALE_FRAMES`] dropped unrun. With none queued, a worker runs a background job if
-/// the pool's `idle` hands it one (the map's whole-map download), so the frames' jobs
-/// always go first. A panicking job fails only itself.
+/// the pool's `idle` hands it one (the map's whole-map download), and only while another
+/// worker stays idle, so the frames' jobs always go first and a job a frame asks for
+/// always finds a worker free. A panicking job fails only itself.
 pub(crate) struct Pool<K> {
     shared: Arc<Shared<K>>,
 }
@@ -123,8 +126,9 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
         Pool::start_with_idle(workers, done, job, || None)
     }
 
-    /// [`Pool::start`], and a worker with no job queued asks `idle` for one of the
-    /// background's (run decoded, its context asked to repaint when done). `idle` is
+    /// [`Pool::start`], and a worker with no job queued, while another stays idle, asks
+    /// `idle` for one of the background's (run decoded, its context asked to repaint when
+    /// done). `idle` is
     /// called with the queue locked: it may lock what it needs, but nothing that is held
     /// while the pool is asked to do anything (see [`Pool::kick`]).
     pub(crate) fn start_with_idle<R: Send + 'static>(
@@ -133,7 +137,7 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
         job: impl Fn(K, bool) -> R + Send + Sync + 'static,
         idle: impl Fn() -> Option<(K, egui::Context)> + Send + Sync + 'static,
     ) -> Pool<K> {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting: HashMap::new(), now: 0, seq: 0, closed: false }), ready: Condvar::new() });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting: HashMap::new(), now: 0, seq: 0, busy: 0, closed: false }), ready: Condvar::new() });
         let (job, idle) = (Arc::new(job), Arc::new(idle));
         for _ in 0..workers {
             let shared = Arc::clone(&shared);
@@ -148,13 +152,18 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                             return;
                         }
                         if let Some((key, w)) = q.take(&mut dropped) {
+                            q.busy += 1;
                             break Some((key, w.decode, w.ctx));
                         }
                         if !dropped.is_empty() {
                             break None;
                         }
-                        if let Some((key, ctx)) = idle() {
-                            break Some((key, true, ctx));
+                        // Another worker must stay idle for the frames' next job.
+                        if q.busy + 1 < workers {
+                            if let Some((key, ctx)) = idle() {
+                                q.busy += 1;
+                                break Some((key, true, ctx));
+                            }
                         }
                         q = match shared.ready.wait(q) {
                             Ok(q) => q,
@@ -170,6 +179,16 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                     ctx.request_repaint();
                 }
                 let Some((key, decode, ctx)) = next else { continue };
+                /// Counts the worker idle again however the job ends.
+                struct Busy<'a, K>(&'a Mutex<Queue<K>>);
+                impl<K> Drop for Busy<'_, K> {
+                    fn drop(&mut self) {
+                        if let Ok(mut q) = self.0.lock() {
+                            q.busy -= 1;
+                        }
+                    }
+                }
+                let busy = Busy(&shared.queue);
                 // A panic (a bad PNG in the decoder, say) fails this job only: the
                 // worker lives on, and the key is never left loading.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(key, decode))).map(Done::Ran).unwrap_or_else(|p| {
@@ -177,6 +196,7 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                     let m = crate::background::panic_message(p.as_ref());
                     Done::Panicked(crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED))
                 });
+                drop(busy);
                 if done_tx.send((key, result)).is_err() {
                     return;
                 }

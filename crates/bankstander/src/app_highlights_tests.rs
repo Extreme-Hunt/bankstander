@@ -2652,3 +2652,17 @@ fn download_the_whole_map_offline_says_stopped() {
     step_until_label(&mut h, DOWNLOAD_OFFLINE, true);
     assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some(), "tap again to go on");
 }
+
+/// A map file that can't be written stops the download and says so.
+#[test]
+fn download_the_whole_map_that_cant_be_saved_says_stopped() {
+    use crate::ui::settings::{DOWNLOAD_MAP, DOWNLOAD_SAVE_FAILED};
+    let mut h = settings_with_map("map-download-save", pictures());
+    let groups = tiles_dir("map-download-save").join("map/groups");
+    std::fs::remove_dir_all(&groups).unwrap();
+    std::fs::write(&groups, b"not a folder").unwrap();
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    press_label(&mut h, DOWNLOAD_MAP);
+    step_until_label(&mut h, DOWNLOAD_SAVE_FAILED, true);
+    assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some(), "tap again to try again");
+}

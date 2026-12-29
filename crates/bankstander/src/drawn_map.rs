@@ -34,9 +34,10 @@
 //!
 //! Settings › Map downloads the whole map ([`DrawnMap::download_all`]): every region of
 //! the good version, one at a time, as background jobs of the fetch workers, taken only
-//! when no job of the map's is queued and never on the last free worker, so a region the
-//! map shows never waits behind it. Its requests go through the same [`Backoff`]: offline
-//! it stops, and a tap goes on from what is on disk. Done, what the good version doesn't
+//! when no job of the map's is queued and another worker stays idle, so a region the map
+//! asks for always finds a worker free. Its requests go through the same [`Backoff`]:
+//! offline it stops, as it does when a file can't be saved; a tap goes on from what is on
+//! disk. A newer version adopted meanwhile plans it again. Done, what the good version doesn't
 //! use is deleted (`Store::drop_old`). Its progress is in shared counters; what is on disk
 //! is counted on a thread of its own, reading only. Nothing is drawn by it.
 //!
@@ -52,7 +53,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use osrs_js5::{GroupInfo, Js5Error};
-use osrs_map::{bucket_for, chunk_reach, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, CACHE_CAP, SIDE};
+use osrs_map::{DropError, bucket_for, chunk_reach, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, CACHE_CAP, SIDE};
 
 use crate::backoff::Backoff;
 use crate::icons::{Done, Pool, RETRY_AFTER, STALE_FRAMES};
@@ -112,6 +113,8 @@ pub enum DownloadState {
     Done(u32),
     /// The whole map of an older game version was downloaded; some regions changed since.
     Changed,
+    /// Stopped: a map file couldn't be written (the disk full, say).
+    SaveFailed,
 }
 
 /// The whole-map download, shared by the UI and the fetch workers.
@@ -138,6 +141,8 @@ struct Download {
     /// What is on disk is to be counted (at first, and after the versions change).
     count_due: bool,
     counting: bool,
+    /// Plans made again since the tap, its download not coming out whole.
+    replans: u8,
 }
 
 impl Default for Download {
@@ -155,6 +160,7 @@ impl Default for Download {
             ctx: None,
             count_due: true,
             counting: false,
+            replans: 0,
         }
     }
 }
@@ -505,6 +511,7 @@ impl DrawnMap {
         dl.restart(DownloadState::Running);
         // The run's plan counts what is on disk.
         dl.count_due = false;
+        dl.replans = 0;
         dl.ctx = Some(ctx.clone());
         drop(dl);
         if let Some(running) = &self.running {
@@ -580,16 +587,13 @@ impl DrawnMap {
                     Fetched::Region { found: job_store.find_region(&vs, rx, ry), generation, epoch }
                 }
                 Job::Plan(run) => {
-                    // The map's versions; with none opened yet, opened here (and sent back
-                    // for the map to take).
-                    let (_, vs) = lock(&shared.versions).clone();
-                    let (vs, opened) = if vs.good.is_some() { (Ok(vs), false) } else { (open(), true) };
+                    // The versions of version.txt as they are now (a newer one adopted
+                    // since the map last asked included), sent back for the map to take. A
+                    // panic is a refusal: the download is never left running on nothing.
+                    let vs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open))
+                        .unwrap_or_else(|_| Err(MapError::Refused("opening the versions for the whole-map download panicked".into())));
                     plan(&shared, &job_store, run, vs.clone());
-                    if opened {
-                        Fetched::Versions(vs, epoch)
-                    } else {
-                        Fetched::Downloaded
-                    }
+                    Fetched::Versions(vs, epoch)
                 }
                 Job::Download { rx, ry, run, on_disk } => {
                     let vs = {
@@ -598,15 +602,18 @@ impl DrawnMap {
                     };
                     let found = vs.map(|vs| {
                         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job_store.find_region(&vs, rx, ry)));
-                        found.unwrap_or_else(|_| Err(MapError::Refused(format!("reading region {rx}_{ry} panicked"))))
+                        let found = found.unwrap_or_else(|_| Err(MapError::Refused(format!("reading region {rx}_{ry} panicked"))));
+                        // Read from the good version but not on disk: its write failed.
+                        let saved = !matches!(found, Ok(Found::Here { older: false, .. })) || vs.good.as_ref().is_some_and(|g| job_store.on_disk(g, rx, ry));
+                        (found, saved)
                     });
                     downloaded(&shared, &job_store, run, (rx, ry), on_disk, found);
                     Fetched::Downloaded
                 }
             }
         };
-        // At most one download job at a time, so another worker is always free for the
-        // map's own.
+        // At most one download job at a time (and the pool hands one out only while
+        // another worker stays idle, for the map's own).
         let (shared, at_once) = (Arc::clone(&self.shared), self.fetch_workers.saturating_sub(1).max(1));
         let idle = move || {
             let mut dl = lock(&shared.download);
@@ -708,12 +715,11 @@ impl DrawnMap {
                     Done::Ran(Fetched::Region { .. } | Fetched::Downloaded) | Done::Dropped => self.versions_due = true,
                 }
             }
-            // The download opened the versions before the map did: the map takes them.
+            // The download opened the versions: the map takes them (other versions than
+            // its own plan the download again).
             (Job::Plan(_), Done::Ran(Fetched::Versions(Ok(vs), _))) => {
-                if self.versions.is_none() {
-                    self.versions_failed = None;
-                    self.adopt(vs);
-                }
+                self.versions_failed = None;
+                self.adopt(vs);
             }
             (Job::Plan(_) | Job::Download { .. }, _) => {}
             (Job::Region(rx, ry), done) => {
@@ -1052,12 +1058,19 @@ fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>
 }
 
 /// Region `r` of the download's run `run` was looked for (`None`: the run was over
-/// before): counted in (read, or refused by the good version), or, offline, put back
-/// and the download stopped. The last done finishes the run.
-fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, found: Option<Result<Found, MapError>>) {
+/// before), and saved or not: counted in (read, or refused by the good version); offline,
+/// put back and the download stopped; not saved (the disk full), put back and stopped
+/// too. The last done finishes the run.
+fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, found: Option<(Result<Found, MapError>, bool)>) {
     let mut dl = lock(&shared.download);
     dl.in_flight -= 1;
-    let Some(found) = found.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
+    let Some((found, saved)) = found.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
+    if !saved {
+        log::warn!("map: the whole-map download stopped: region {}_{} couldn't be saved", r.0, r.1);
+        dl.todo.push_front((r, on_disk));
+        dl.state = DownloadState::SaveFailed;
+        return;
+    }
     match found {
         Ok(Found::Here { older: false, .. } | Found::Absent) => {}
         Ok(Found::Here { older: true, .. }) | Err(MapError::Refused(_)) => {
@@ -1088,7 +1101,7 @@ fn finish(shared: &Shared, store: &Store, run: u32) {
         (vs, dl.refused.clone())
     };
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.drop_old(&vs, &refused)))
-        .unwrap_or_else(|_| Err(MapError::Refused("deleting the old map files panicked".into())));
+        .unwrap_or_else(|_| Err(osrs_map::DropError::Disk("deleting the old map files panicked".into())));
     let mut dl = lock(&shared.download);
     if dl.run != run || dl.state != DownloadState::Running {
         return;
@@ -1098,19 +1111,31 @@ fn finish(shared: &Shared, store: &Store, run: u32) {
             dl.done = dl.total;
             dl.restart(DownloadState::Done(good.cache_id));
         }
-        (Err(e), Some(good)) => {
-            // Whole all the same (and recorded): the old files wait for the next one.
-            log::warn!("map: deleting the old game versions' map files: {e}");
-            dl.done = dl.total;
-            dl.restart(DownloadState::Done(good.cache_id));
+        // Not done: a tap tries again (and the next prune finishes a clean-up recorded).
+        (Err(e), _) => {
+            log::warn!("map: finishing the whole-map download: {e}");
+            let state = match e {
+                DropError::Offline(_) => DownloadState::Offline,
+                DropError::Disk(_) => DownloadState::SaveFailed,
+            };
+            dl.restart(state);
         }
-        // A newer version adopted meanwhile (the map plans again), or not whole after all.
+        // A newer version adopted meanwhile, or not whole after all (a file deleted
+        // since): planned again from version.txt and the disk, a few times at most.
+        _ if dl.replans < MAX_REPLANS => {
+            dl.replans += 1;
+            dl.restart(DownloadState::Running);
+        }
         _ => {
+            log::warn!("map: the whole-map download never came out whole; stopped");
             dl.restart(DownloadState::Idle);
             dl.count_due = true;
         }
     }
 }
+
+/// How many times one tap's download is planned again when it doesn't come out whole.
+const MAX_REPLANS: u8 = 3;
 
 /// The chunks of `key` at `bucket` that `shown` (world tiles) touches.
 fn chunks_in(key: TileKey, bucket: u16, shown: egui::Rect) -> Vec<ChunkKey> {
@@ -2101,5 +2126,91 @@ mod tests {
         m.download_all(&ctx);
         assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(8)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a region job of the map holds one worker, the download doesn't take the
+    /// other: a region the map asks for next must find a worker free.
+    #[test]
+    fn the_download_waits_while_the_map_holds_a_worker() {
+        static GATE: Gate = Gate::new();
+        static HELD: AtomicBool = AtomicBool::new(false);
+        let dir = tmp_dir("download-busy");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(55, 50) });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        wait_until("the map's region job held", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(55, 50), 4.0, whole(55, 50));
+            HELD.load(Ordering::SeqCst)
+        });
+        let base = inner.requests();
+        m.download_all(&ctx);
+        for _ in 0..20 {
+            next_frame(&ctx);
+            m.download_progress(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(inner.requests(), base, "no download request while the map holds a worker");
+        assert_eq!(m.download_progress(&ctx), (0, 0, DownloadState::Running), "not even planned");
+        GATE.open();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A newer version adopted while the download runs: it plans again with it and ends
+    /// with that version's whole map.
+    #[test]
+    fn a_version_change_during_the_download_plans_again() {
+        static GATE: Gate = Gate::new();
+        let dir = tmp_dir("download-replan");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(GatedGroup { inner: inner.clone(), gate: &GATE, group: region_id(52, 50) });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        wait_until("51_50 downloaded", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx).0 == 2
+        });
+        let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        regions.push(plain(57, 50));
+        inner.add_cache(8, &def_groups(), &regions);
+        m.newest_known(8);
+        wait_until("cache 8 adopted", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            m.versions.as_ref().and_then(|v| v.good.as_ref()).is_some_and(|g| g.cache_id == 8)
+        });
+        GATE.open();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(8)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A map file that can't be written (the disk full, say) stops the download with
+    /// "couldn't save", never counted in or called done.
+    #[test]
+    fn a_failed_save_stops_the_download() {
+        // A region file can't be written: `groups` is a file.
+        let dir = tmp_dir("download-save");
+        let fetch = seven_regions();
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        std::fs::remove_dir_all(dir.join("map/groups")).unwrap();
+        std::fs::write(dir.join("map/groups"), b"not a folder").unwrap();
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (0, 7, DownloadState::SaveFailed));
+        // whole.txt can't be written: every region is in, but it isn't done.
+        let dir2 = tmp_dir("download-save-whole");
+        Store::new(&dir2, fetch.clone()).versions(Some(7)).unwrap();
+        std::fs::create_dir_all(dir2.join("map/whole.txt")).unwrap();
+        let mut m = DrawnMap::new(&dir2, fetch, newest(Some(7)));
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx).2, DownloadState::SaveFailed);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

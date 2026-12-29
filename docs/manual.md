@@ -497,17 +497,19 @@ way the other way round: a PC account's copy goes to the phone's accounts.
 - **Map**: **Download the whole map** fetches every region of the game version the map is
   drawn from (about 12 MB; "About 12 MB. Wi-Fi recommended."), so the whole world draws
   offline at every zoom. It runs in the background while you use the rest of the app: a
-  progress bar, how many regions are in ("1,240 of 2,964 regions") and **Stop**. Regions
+  progress bar, how many regions are in ("1 240 of 2 964 regions") and **Stop**. Regions
   already on the device cost nothing, and the map you look at goes first: the download
-  uses one of the map's two fetch workers, never the last free one. Nothing is drawn by
-  it, so memory doesn't grow. Offline (or when a region can't be fetched) it stops:
-  "Stopped: offline. Downloaded so far is kept"; tapping again goes on from what is on the
-  device, as after Stop. How much is in is counted from what is on the device, so it is
+  takes one of the map's two fetch workers only while the other is idle, so a region the
+  map asks for always finds one free. Nothing is drawn by it, so memory doesn't grow.
+  Offline (or when a region can't be fetched) it stops: "Stopped: offline. Downloaded so
+  far is kept"; when a file can't be written (the storage full), "Stopped: couldn't save
+  the map files". Tapping again goes on from what is on the device, as after Stop. How much is in is counted from what is on the device, so it is
   right after a restart too. Done, the line says "The whole map is on this device (game
   version 2807)" and everything that version doesn't use is deleted: the older game
   versions' reference tables and the region files they alone used (a region unchanged
   between versions is one file). A region the new version can't read yet keeps the old
-  version's file and is drawn from it, with the "older game version" strip. When the game
+  version's file and is drawn from it, offline too, with the "older game version" strip.
+  If the app is closed before that clean-up is done, the next start finishes it. When the game
   updates and a newer version adds or changes regions, the line says "Some regions
   changed: download again", and a tap fetches only those.
 - **Item list, fonts and menus**: a row each, with its status and its own button:

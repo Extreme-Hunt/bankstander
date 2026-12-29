@@ -753,6 +753,8 @@ pub(crate) const DOWNLOAD_MAP: &str = "Download the whole map";
 pub(crate) const DOWNLOAD_HINT: &str = "About 12 MB. Wi-Fi recommended.";
 /// The download stopped offline (or a region couldn't be fetched).
 pub(crate) const DOWNLOAD_OFFLINE: &str = "Stopped: offline. Downloaded so far is kept";
+/// A map file couldn't be written.
+pub(crate) const DOWNLOAD_SAVE_FAILED: &str = "Stopped: couldn't save the map files";
 /// The whole map of an older game version is on the device.
 pub(crate) const DOWNLOAD_CHANGED: &str = "Some regions changed: download again";
 
@@ -761,26 +763,15 @@ pub(crate) fn download_done(cache_id: u32) -> String {
     format!("The whole map is on this device (game version {cache_id})")
 }
 
-/// "1,240 of 2,964 regions".
+/// "1 240 of 2 964 regions", the thousands set off as the app's other counts are
+/// (`count_label`).
 pub(crate) fn regions_text(done: usize, total: usize) -> String {
-    format!("{} of {} regions", with_commas(done), with_commas(total))
-}
-
-/// `n` with its thousands set off by commas.
-fn with_commas(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    format!("{} of {}", crate::app::group_thousands(done), crate::app::count_label(total, "region"))
 }
 
 /// "Map": "Download the whole map" and its hint; while it runs, a progress bar, how many
-/// regions are in and Stop; stopped part way, how many are in; offline, that it stopped;
+/// regions are in and Stop; stopped part way, how many are in; offline (or a file that
+/// couldn't be saved), that it stopped;
 /// the whole map of an older game version, that some regions changed; done, which game
 /// version's whole map is on the device.
 fn map_section(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
@@ -804,6 +795,9 @@ fn map_section(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
                     }
                     DownloadState::Changed => {
                         ui.label(RichText::new(DOWNLOAD_CHANGED).color(theme::GOLD_INK));
+                    }
+                    DownloadState::SaveFailed => {
+                        ui.label(RichText::new(DOWNLOAD_SAVE_FAILED).color(FAIL));
                     }
                     _ => {}
                 }
@@ -880,9 +874,9 @@ mod tests {
     /// used (chosen and usable), counting the three the text uses.
     #[test]
     fn regions_text_sets_off_thousands() {
-        assert_eq!(regions_text(1240, 2964), "1,240 of 2,964 regions");
-        assert_eq!(regions_text(0, 117), "0 of 117 regions");
-        assert_eq!(regions_text(1_234_567, 1_000_000), "1,234,567 of 1,000,000 regions");
+        assert_eq!(regions_text(1240, 2964), "1\u{a0}240 of 2\u{a0}964\u{a0}regions");
+        assert_eq!(regions_text(0, 117), "0 of 117\u{a0}regions");
+        assert_eq!(regions_text(1, 1), "1 of 1\u{a0}region");
     }
 
     #[test]
