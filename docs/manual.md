@@ -169,7 +169,8 @@ How the app works, in detail. What it is and how to install it is in the
   and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)):
   a region still coming is the plain map and its grid until it is in, and only when
   nothing on screen has been drawn for a second and a half (a first open on a slow
-  network) does a strip say "Loading map…", gone as soon as anything is drawn. Offline
+  network) does a strip say "Loading map…", gone as soon as anything is drawn or one of
+  the strips below takes its place. Offline
   the strip says "Map pictures can't be fetched (offline): your markers on a grid." and
   they are asked again every half minute (what was fetched before is drawn offline too);
   a region with no map data (open sea, or data this version can't read) says "No map

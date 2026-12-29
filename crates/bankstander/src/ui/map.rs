@@ -69,7 +69,7 @@ pub(crate) const OLDER_STRIP: &str = "Map from an older game version: the newest
 const LOADING_DELAY: f64 = 1.5;
 /// How long a failure strip's cause lasts before it shows, and how long it stays after
 /// the cause ends (in seconds): no strip blinks on and off while panning.
-const STRIP_SETTLE: f64 = 1.0;
+pub(crate) const STRIP_SETTLE: f64 = 1.0;
 
 /// The markers' colour (the game's default tile marker colour).
 const MARKER: Color32 = Color32::from_rgb(0x00, 0xff, 0xff);
@@ -289,7 +289,8 @@ impl Settle {
 /// The strips over a map, kept from frame to frame (in egui's memory, by the map's id):
 /// a failure (offline, no picture, older version) shows once it has lasted
 /// [`STRIP_SETTLE`] and stays as long after; loading shows only after [`LOADING_DELAY`]
-/// with nothing in view drawn, and goes the frame anything is.
+/// with nothing in view drawn, and goes the frame anything is, or the frame a failure's
+/// strip shows instead.
 #[derive(Debug, Clone, Copy, Default)]
 struct Strips {
     /// The pass they were last settled in: a map not shown a pass starts afresh.
@@ -306,15 +307,15 @@ fn strips(ui: &Ui, id: egui::Id, waiting: &Waiting) -> Waiting {
     let (now, pass) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
     let mut s: Strips = ui.data(|d| d.get_temp(id)).filter(|s: &Strips| pass.saturating_sub(s.pass) <= 1).unwrap_or_default();
     s.pass = pass;
-    let due = [
+    let failures = [
         s.older.update(waiting.older, now, STRIP_SETTLE, STRIP_SETTLE),
         s.offline.update(waiting.offline, now, STRIP_SETTLE, STRIP_SETTLE),
         s.no_picture.update(waiting.no_picture, now, STRIP_SETTLE, STRIP_SETTLE),
-        s.loading.update(waiting.loading && !waiting.drawn, now, LOADING_DELAY, 0.0),
-    ]
-    .into_iter()
-    .flatten()
-    .min_by(f64::total_cmp);
+    ];
+    // Loading, once said, hands over to a failure still settling: no frame of neither.
+    let failing = (waiting.offline || waiting.no_picture) && !(s.offline.shown || s.no_picture.shown);
+    let loading = !waiting.drawn && (waiting.loading || (s.loading.shown && failing));
+    let due = failures.into_iter().chain([s.loading.update(loading, now, LOADING_DELAY, 0.0)]).flatten().min_by(f64::total_cmp);
     if let Some(at) = due {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at - now));
     }

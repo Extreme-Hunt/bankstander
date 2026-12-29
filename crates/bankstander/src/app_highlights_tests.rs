@@ -6,7 +6,7 @@ use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
 use crate::drawn_map::{no_network, DrawnMap, Newest};
 use crate::session::HighlightsRead;
-use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LEAST_PPT, LOADING_STRIP, MAX_PPT, NO_PICTURE_STRIP, OFFLINE_STRIP, OLDER_STRIP, OPEN_PPT};
+use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LEAST_PPT, LOADING_STRIP, MAX_PPT, NO_PICTURE_STRIP, OFFLINE_STRIP, OLDER_STRIP, OPEN_PPT, STRIP_SETTLE};
 use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE, TRY_AGAIN, UNREADABLE};
 use crate::ui::map::Tile;
 use eframe::egui::accesskit::Role;
@@ -786,13 +786,18 @@ fn step_until_painted(h: &mut AppHarness, text: &str, shown: bool) {
 }
 
 /// Steps until the map has nothing left to open, fetch, draw or upload (a region shows
-/// as soon as part of it is in: the review PNGs want it whole).
+/// as soon as part of it is in: the review PNGs want it whole), then past
+/// [`STRIP_SETTLE`], so that any strip its regions call for shows (and none checked
+/// absent could still come).
 fn settle_map(h: &mut AppHarness) {
     crate::test_support::wait_until("the map settled", || {
         h.run_steps(1);
         !app(h).drawn_map.busy()
     });
-    h.run_steps(2);
+    let idle = now(h);
+    while now(h) < idle + STRIP_SETTLE + 0.2 {
+        h.run_steps(1);
+    }
 }
 
 /// The last frame's rects outlined in the markers' cyan.
@@ -997,7 +1002,7 @@ fn offline_strip_unchanged() {
     assert!(r.contains_rect(strip), "the strip is over the map: {strip:?} in {r:?}");
     assert!(!shows(&h, NO_PICTURE_STRIP), "offline is not no picture");
     assert!(!shows(&h, OLDER_STRIP), "offline is not an older version");
-    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
     let (lines, pictures) = lines_and_pictures(&h, theme::BORDER, r);
     assert!(lines > 10, "a grid on the plain background: {lines} lines");
     assert_eq!(pictures, 0);
@@ -1011,8 +1016,7 @@ fn offline_map_asks_again_after_30s() {
     let mut h = on_map("hl-map-retry", PHONE, sample(), no_network());
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
-    step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(1);
+    settle_map(&mut h);
     let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     // At most: other tests' native text requests (a global) may ask for sooner.
     assert!(delay <= std::time::Duration::from_secs(31), "asked again within about 30 s: {delay:?}");
@@ -1027,7 +1031,7 @@ fn missing_region_says_no_picture() {
     let mut h = on_map_with("hl-map-none", PHONE, sample(), fetch, newest(Some(PICTURES)));
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, NO_PICTURE_STRIP, true);
-    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
     assert!(!shows(&h, OFFLINE_STRIP), "no picture is not offline");
     assert!(!shows(&h, OLDER_STRIP));
     let r = map_rect(&h);
@@ -1058,7 +1062,7 @@ fn loading_while_pending() {
     // The workers ask for the repaint themselves: no frame is run until they have.
     crate::test_support::wait_until("a repaint asked for once a region is in", || h.ctx.has_requested_repaint());
     step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(2);
+    settle_map(&mut h);
     let r = map_rect(&h);
     assert!(lines_and_pictures(&h, theme::BORDER, r).1 > 0, "the pictures are drawn");
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP));
@@ -1217,6 +1221,94 @@ fn failure_strip_does_not_blink() {
     assert!((1.0..1.3).contains(&after), "kept a second after its cause ended: {after:.2} s");
 }
 
+/// A [`FakeFetch`] whose regions wait at `gate`, then fail as offline: a slow network
+/// that goes away.
+struct SlowOffline {
+    inner: Arc<FakeFetch>,
+    gate: &'static crate::test_support::Gate,
+}
+
+impl osrs_map::Fetch for SlowOffline {
+    fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        self.inner.reference_table(cache, index)
+    }
+
+    fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        if index == 5 {
+            self.gate.pass();
+            return Err(osrs_js5::Js5Error::Http("no network".into()));
+        }
+        self.inner.group(cache, index, g)
+    }
+}
+
+/// A slow first open that then fails offline: "Loading map…" stays until the offline
+/// strip takes over, the same frame, with no frame of neither (nor of both).
+#[test]
+fn loading_hands_over_to_offline_without_a_gap() {
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let fetch = Arc::new(SlowOffline { inner: pictures(), gate: &GATE });
+    let mut h = on_map_with("hl-map-handover", PHONE, sample(), fetch, newest(Some(PICTURES)));
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, LOADING_STRIP, true);
+    GATE.open();
+    let from = now(&h);
+    while !shows(&h, OFFLINE_STRIP) {
+        assert!(now(&h) - from < 10.0, "offline said once the regions fail");
+        h.run_steps(1);
+        let (loading, offline) = (shows(&h, LOADING_STRIP), shows(&h, OFFLINE_STRIP));
+        assert!(loading != offline, "one strip at a time, never none (loading {loading}, offline {offline}) at {:.2} s", now(&h) - from);
+    }
+    // Steady after.
+    for _ in 0..15 {
+        h.run_steps(1);
+        assert!(shows(&h, OFFLINE_STRIP) && !shows(&h, LOADING_STRIP));
+    }
+}
+
+/// The map left with a strip shown, or one due, and opened again: no strip at once; it
+/// takes its full second again.
+#[test]
+fn reopened_map_settles_its_strips_afresh() {
+    let mut h = on_map("hl-map-reopen", PHONE, sample(), no_network());
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    // Out and back in: no strip at once.
+    fn reopen(h: &mut AppHarness) -> f64 {
+        press_button(h, "Back to tile markers");
+        h.run_steps(2);
+        assert!(!map_shown(h), "the map page closed");
+        // A while on the list.
+        h.run_steps(20);
+        press_label(h, "3203, 3205");
+        while !map_shown(h) {
+            h.run_steps(1);
+        }
+        assert!(!shows(h, OFFLINE_STRIP), "no strip as the map opens again");
+        now(h)
+    }
+    // Shown a second after opening, not before.
+    fn a_second_on(h: &mut AppHarness, opened: f64) {
+        while !shows(h, OFFLINE_STRIP) {
+            assert!(now(h) - opened < 2.0, "offline said again");
+            h.run_steps(1);
+        }
+        let after = now(h) - opened;
+        assert!((1.0..1.3).contains(&after), "a second after it opened again: {after:.2} s");
+    }
+    // Left with the strip shown.
+    let opened = reopen(&mut h);
+    a_second_on(&mut h, opened);
+    // Left with it due in half a second.
+    reopen(&mut h);
+    for _ in 0..5 {
+        h.run_steps(1);
+        assert!(!shows(&h, OFFLINE_STRIP));
+    }
+    let opened = reopen(&mut h);
+    a_second_on(&mut h, opened);
+}
+
 /// At the closest zoom on a phone (2.625 pixels a point, 48 pt a tile: 126 px a tile) the
 /// map is drawn at 128 px a tile.
 #[test]
@@ -1302,7 +1394,6 @@ fn only_visible_regions_fetched() {
     let mut h = on_map_with("hl-map-asked", PHONE, sample(), fetch.clone(), newest(Some(PICTURES)));
     assert!(fetch.regions().is_empty(), "nothing before a map shows");
     press_label(&mut h, "3203, 3205");
-    step_until_painted(&mut h, LOADING_STRIP, false);
     // The neighbours are asked for once a chunk is drawn without them: all of them in.
     settle_map(&mut h);
     let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[])).into_iter().collect();
@@ -1314,7 +1405,6 @@ fn only_visible_regions_fetched() {
     assert!(once.iter().all(near), "else only their neighbours: {once:?}");
     assert!(in_view.len() <= 20);
     press_label(&mut h, "Floor 1, 1 here");
-    step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     assert_eq!(fetch.regions(), asked, "floor 1 fetches nothing more");
 }
@@ -1335,7 +1425,6 @@ fn far_zoom_fetches_each_region_once() {
         h.run_steps(1);
     }
     assert_eq!(view(&h).ppt, LEAST_PPT, "a phone goes out to a tile a point");
-    step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     // A while longer at the same place: nothing let go and asked for again.
     for _ in 0..20 {
@@ -1357,7 +1446,6 @@ fn far_zoom_fetches_each_region_once() {
     // Back there the chunks drawn before are still shown; floor 1 draws every region in
     // view again, from the decoded regions kept.
     press_label(&mut h, "Floor 1, 1 here");
-    step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     for _ in 0..20 {
         h.run_steps(1);
@@ -1466,7 +1554,6 @@ fn map_asks_for_the_cache_list_only_without_a_record() {
     assert_eq!(asked(), 1, "a check recorded: the list never asked for");
     use_map(&mut h, "hl-map-list-drawn", pictures());
     h.run_steps(1);
-    step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     assert!(lines_and_pictures(&h, theme::BORDER, map_rect(&h)).1 > 0, "drawn from the recorded cache");
     for strip in [OLDER_STRIP, OFFLINE_STRIP, NO_PICTURE_STRIP] {
@@ -2388,7 +2475,6 @@ fn map_screenshots() {
         h.run_steps(2);
         to_markers(&mut h);
         press_label(&mut h, "2934, 3282");
-        step_until_painted(&mut h, LOADING_STRIP, false);
         settle_map(&mut h);
         let at = map_rect(&h).center() + vec2(40.0, 30.0);
         h.hover_at(at);
@@ -2403,7 +2489,7 @@ fn map_screenshots() {
     to_markers(&mut h);
     press_label(&mut h, "2934, 3282");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
-    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "hl-4.5-offline-phone.png");
@@ -2442,7 +2528,6 @@ fn editing_screenshots() {
         press_button(&mut h, MARK_A_TILE);
         h.run_steps(2);
         tap_map(&mut h, 2.0 * OPEN_PPT, -OPEN_PPT);
-        step_until_painted(&mut h, LOADING_STRIP, false);
         settle_map(&mut h);
         shot(&mut h, "mark-pick");
         let t = tile_off_middle(&h, 2.0 * OPEN_PPT, -OPEN_PPT);
@@ -2458,7 +2543,6 @@ fn editing_screenshots() {
         press_button(&mut h, MOVE);
         h.run_steps(2);
         tap_map(&mut h, OPEN_PPT, -OPEN_PPT);
-        step_until_painted(&mut h, LOADING_STRIP, false);
         settle_map(&mut h);
         shot(&mut h, "move");
         h.key_press(egui::Key::Escape);
