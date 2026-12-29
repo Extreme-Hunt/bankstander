@@ -434,4 +434,22 @@ menus.rs: `newest_cache_shares_the_weekly_record` (a check then `newest_cache` w
 
 ## Task 1 result
 
-(To be written by Task 1: OpenRS2's guidance quoted, GO or STOP.)
+**GO** (checked 2026-12-29). Nothing found restricts per-user app fetching or asks for contact first. No terms were found at all, so this is absence of a restriction, not a stated permission.
+
+API page (https://archive.openrs2.org/api):
+
+- "All endpoints accept requests from any origin. Range requests are not supported by any endpoint."
+- On `/caches/<scope>/archives/<archive>/groups/<group>/versions/<version>/checksums/<checksum>.dat`: "This is faster than the previous endpoint as it doesn't need to look the group's version and checksum up in the JS5 index. If you need to download more than a handful of groups, you should use this endpoint."
+
+Front page (https://archive.openrs2.org/):
+
+- "Please contact Graham in OpenRS2's Discord server if you have data (old clients/gamepacks, loaders, native libraries, caches and XTEA keys - ideally original or only lightly modified copies) to contribute." (Contact is asked of contributors only.)
+- Under Mirroring: "An rsync server is available at `rsync://archive.openrs2.org/pub`. Daily Postgres dumps are available in the `db` subdirectory in the custom dump format."
+
+Rate limits, attribution, app or automated traffic, contact before use: nothing said. The only attribution-like text is the site thanking its own sources. Responses carry `Cache-Control` (`max-age=900` on `/caches.json`, `max-age=86400` on a group) and no rate-limit headers were seen.
+
+The OpenRS2 repository's ISC licence covers its software, not the archive service or the game data.
+
+Looked at: the front page, `/api`, `/caches`, `/keys`, `/pub/` and `/pub/docs/` listings; `/robots.txt`, `/terms`, `/faq`, `/about`, `/contact`, `/legal`, `/privacy` (all 404); in github.com/openrs2/openrs2 the README, LICENSE, CONTRIBUTING, `share/doc/faq.md` and the web server source (no rate limiting in `WebServer.kt`); an issue search for "rate limit" (no results). The Discord server was not read.
+
+**Follow-up for the fetch code (advice from OpenRS2, not a condition):** `crates/osrs-js5/src/openrs2.rs` builds the by-cache-id group URL. A map view fetches more than "a handful" of groups, so map fetches should use the `versions/<version>/checksums/<checksum>` URL, with both values taken from the index 5 reference table.
