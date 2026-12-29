@@ -410,9 +410,9 @@ mod tests {
     #[test]
     fn map_scene_sheet_too_large_refuses() {
         let one = SpriteFrame { offset_x: 0, offset_y: 0, width: 1, height: 1, indices: vec![1], alpha: None };
-        assert_eq!(decode_scenes(&sprite_group(64, 64, &[5], &[one.clone()])).unwrap()[0].argb.len(), 64 * 64);
+        assert_eq!(decode_scenes(&sprite_group(64, 64, &[5], std::slice::from_ref(&one))).unwrap()[0].argb.len(), 64 * 64);
         for (w, h) in [(65, 1), (1, 65), (65, 65)] {
-            assert!(is_refused(decode_scenes(&sprite_group(w, h, &[5], &[one.clone()]))), "{w}×{h}");
+            assert!(is_refused(decode_scenes(&sprite_group(w, h, &[5], std::slice::from_ref(&one)))), "{w}×{h}");
         }
         let empty = SpriteFrame { offset_x: 0, offset_y: 0, width: 0, height: 0, indices: vec![], alpha: None };
         assert_eq!(decode_scenes(&sprite_group(64, 64, &[5], &vec![empty.clone(); 1024])).unwrap().len(), 1024);

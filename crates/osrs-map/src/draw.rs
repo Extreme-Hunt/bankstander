@@ -367,7 +367,7 @@ impl Ground<'_> {
                     let (x, y) = ((dx as i64 - 1) * side + i64::from(l.x), (dy as i64 - 1) * side + i64::from(l.y));
                     // Nothing a loc draws lies west of its tile or more than SCENE_TILES east,
                     // nor more than SCENE_TILES + 1 south of it: the rest cannot meet the chunk.
-                    if !meets(4 * x, 4 * (x + SCENE_TILES), x0) || y >= y0 + n + SCENE_TILES + 1 {
+                    if !meets(4 * x, 4 * (x + SCENE_TILES), x0) || y > y0 + n + SCENE_TILES {
                         continue;
                     }
                     let Some(info) = self.defs.loc(l.id) else { continue };
@@ -1034,7 +1034,7 @@ mod tests {
             .collect();
         assert_eq!(fine.iter().map(|c| count(c, RING)).sum::<usize>(), sprite_px * 32 * 32, "every sprite pixel at 128 px");
         for b in [8u16, 16, 32] {
-            let chunks = (64 / chunk_tiles(b)) as u8;
+            let chunks = 64 / chunk_tiles(b);
             let whole = assemble(&d, &area, b, 0..chunks, 0..chunks);
             let scale = u32::from(b) / 4;
             assert_eq!(count(&whole, RING), sprite_px * (scale * scale) as usize, "bucket {b}");
