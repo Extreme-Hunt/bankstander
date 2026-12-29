@@ -115,7 +115,7 @@ impl DragHold {
 }
 
 /// Settings > Display: the herb labels on item slots, the holds before dragging, the
-/// interface size and the font.
+/// interface size, the font and the map's symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DisplaySettings {
     pub seeds: bool,
@@ -140,11 +140,14 @@ pub(crate) struct DisplaySettings {
     /// "Tell me when there is a new version": the daily check runs and the banner shows
     /// (on by default). Off, nothing is sent but when asked.
     pub update_notify: bool,
+    /// "Show map symbols": the Highlights map draws its map scene sprites (trees, rocks,
+    /// ladders…); off by default.
+    pub map_symbols: bool,
 }
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false, update_notify: true }
+        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false, update_notify: true, map_symbols: false }
     }
 }
 
@@ -157,7 +160,7 @@ fn key(name: &str) -> String {
 }
 
 /// The Display settings' keys (after [`DEVICE`]).
-const DISPLAY_KEYS: [&str; 11] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered", "update_notify"];
+const DISPLAY_KEYS: [&str; 12] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered", "update_notify", "map_symbols"];
 
 impl DisplaySettings {
     /// This device's Display settings in `d`: a missing key, or one with a bad value, is
@@ -209,6 +212,7 @@ impl DisplaySettings {
             },
             "build_offered" => flag(&mut self.build_offered),
             "update_notify" => flag(&mut self.update_notify),
+            "map_symbols" => flag(&mut self.map_symbols),
             "ui_scale" => self.ui_scale = v.parse::<u16>().ok().filter(|p| UI_SCALES.contains(p)),
             _ => {}
         }
@@ -237,6 +241,7 @@ impl DisplaySettings {
             font.to_string(),
             self.build_offered.to_string(),
             self.update_notify.to_string(),
+            self.map_symbols.to_string(),
         ];
         DISPLAY_KEYS.iter().zip(values).map(|(name, v)| (key(name), if v.is_empty() { Vec::new() } else { vec![v] })).collect()
     }
@@ -971,6 +976,27 @@ mod tests {
         assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), off);
     }
 
+    /// "Show map symbols" is off until this device's key says true (no key, from a build
+    /// before it, is off); a bad value is the default; it is saved and read back as any
+    /// Display setting.
+    #[test]
+    fn map_symbols_defaults_off_and_reads_on() {
+        assert!(!DisplaySettings::default().map_symbols);
+        assert!(!DisplaySettings::from_doc(&Doc::default()).map_symbols);
+        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=true\n"))).map_symbols);
+        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=maybe\n"))).map_symbols);
+        let other = if DEVICE == "pc." { "phone." } else { "pc." };
+        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{other}map_symbols=true\n"))).map_symbols, "the other device's");
+        let off = DisplaySettings::default();
+        let on = DisplaySettings { map_symbols: true, ..off };
+        assert_eq!(on.changes_from(&off), vec![(format!("{DEVICE}map_symbols"), vec!["true".to_string()])]);
+        let mut d = Doc::default();
+        for (k, v) in on.edits() {
+            d.set(&k, &v);
+        }
+        assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), on);
+    }
+
     /// Every setting reads back as saved; earlier builds' words and a hold past the range
     /// still read; Interface size is saved only once picked.
     #[test]
@@ -978,7 +1004,7 @@ mod tests {
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (i, (bank_drag_hold, swaps_drag_hold)) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))).enumerate() {
             let font = if i % 2 == 0 { FontChoice::NotoSans } else { FontChoice::RuneScape };
-            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % (UI_SCALES.len() + 1)).copied(), font, build_offered: bank_drag_hold.ms() == 0, update_notify: i % 3 == 0 };
+            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % (UI_SCALES.len() + 1)).copied(), font, build_offered: bank_drag_hold.ms() == 0, update_notify: i % 3 == 0, map_symbols: i % 4 == 1 };
             let mut d = Doc::default();
             for (k, v) in s.edits() {
                 d.set(&k, &v);

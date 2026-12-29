@@ -733,8 +733,11 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     ui.add_space(theme::SPACE_S);
 }
 
+/// Under "Show map symbols".
+pub(crate) const MAP_SYMBOLS_HINT: &str = "Trees, rocks, ladders and other small drawings on the Highlights map.";
+
 /// "Display": the font, the interface size, "Item labels" (the herb labels on item slots
-/// and their length) and the drag holds.
+/// and their length), the drag holds and "Show map symbols".
 fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
@@ -754,6 +757,9 @@ fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool,
             ui.add_space(theme::SPACE_S);
             hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
             hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
+            ui.add_space(theme::SPACE_S);
+            widgets::checkbox(ui, &mut s.map_symbols, "Show map symbols");
+            widgets::muted(ui, MAP_SYMBOLS_HINT);
             if s != display {
                 out.display = Some(s);
             }

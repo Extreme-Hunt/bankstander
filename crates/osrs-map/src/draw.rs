@@ -11,7 +11,8 @@
 //! (a quarter of a tile rounds to nothing). Map scenes are drawn at RuneLite's pixel
 //! positions, scaled by an integer with nearest neighbour, so they stay pixel-sharp; below
 //! [`SPRITES_FROM`] px a tile (a screen showing 4 px a tile or fewer) they would be specks
-//! and are left out.
+//! and are left out, and with symbols off (the app's "Show map symbols") they are left out
+//! at every scale.
 //!
 //! A region is drawn in square chunks of at most [`CHUNK_PX`] pixels: at bucket `b` px
 //! per tile a chunk is [`chunk_tiles`]`(b)` tiles square. Nothing drawn is transparent.
@@ -81,17 +82,18 @@ pub struct Image {
 /// RuneLite's `BLEND`: the reach of the underlay blend.
 const BLEND: i32 = 5;
 
-/// Draws the ground of chunk `key` of `area`'s centre (which passed [`Defs::check`]).
-/// The floor is at most 3 and the bucket 1 to [`CHUNK_PX`] (so a side is at most
-/// `CHUNK_PX`); tiles past the region's edge, and an area without a centre, draw nothing.
-pub fn draw_chunk(defs: &Defs, area: &Area, key: ChunkKey) -> Image {
+/// Draws the ground of chunk `key` of `area`'s centre (which passed [`Defs::check`]),
+/// with its map scene sprites only if `symbols`. The floor is at most 3 and the bucket 1
+/// to [`CHUNK_PX`] (so a side is at most `CHUNK_PX`); tiles past the region's edge, and
+/// an area without a centre, draw nothing.
+pub fn draw_chunk(defs: &Defs, area: &Area, key: ChunkKey, symbols: bool) -> Image {
     let b = key.bucket.clamp(1, CHUNK_PX as u16);
     let n = usize::from(chunk_tiles(b));
     let side = n * usize::from(b);
     let mut out = vec![0u32; side * side];
     if let Some(centre) = area.regions[1][1] {
         let floor = usize::from(key.floor).min(PLANES - 1);
-        let mut ground = Ground { defs, area, centre, x0: usize::from(key.cx) * n, y0: usize::from(key.cy) * n, n, b: usize::from(b), blends: Default::default() };
+        let mut ground = Ground { defs, area, centre, x0: usize::from(key.cx) * n, y0: usize::from(key.cy) * n, n, b: usize::from(b), symbols, blends: Default::default() };
         // Per pixel the topmost layer drawn there, from the floor down; layers below the
         // floor with each channel halved once.
         for z in 0..=floor {
@@ -120,6 +122,8 @@ struct Ground<'a> {
     y0: usize,
     n: usize,
     b: usize,
+    /// Map scene sprites are drawn (from [`SPRITES_FROM`] px a tile).
+    symbols: bool,
     /// Per plane, once needed: the blended underlay colour of each chunk tile (x major),
     /// 0 for none. A blend is never 0 (`hsl_to_rgb_full` gives black as 1), so 0 is
     /// free, as in RuneLite's `underlayRgb != 0` test.
@@ -319,8 +323,8 @@ impl Ground<'_> {
     /// `max(2, offset_y)` in place of `size_y`. A sprite's top-left is RuneLite's pixel
     /// with `MAP_SCALE` = `b`: `x·b`, `(64 − size_y − y)·b + b` (region frame, y down),
     /// and each of its pixels is a block of `b / 4` square. Below [`WALLS_FROM`] px a tile
-    /// no wall is drawn, below [`SPRITES_FROM`] no sprite (a wall type with a map scene
-    /// then draws nothing).
+    /// no wall is drawn, below [`SPRITES_FROM`] (or with symbols off) no sprite (a wall
+    /// type with a map scene then draws nothing).
     fn locs(&self, px: &mut [u32], z: usize) {
         let (n, b) = (self.n as i64, self.b as i64);
         if b < WALLS_FROM {
@@ -328,6 +332,7 @@ impl Ground<'_> {
         }
         let (x0, y0, side) = (self.x0 as i64, self.y0 as i64, SIDE as i64);
         let clip = Clip { side: n * b, right: (side - x0).clamp(0, n) * b, top: (n - (side - y0).clamp(0, n)) * b };
+        let sprites_drawn = self.symbols && b >= SPRITES_FROM;
         let mut sprites: Vec<(&Sprite, i64, i64, i64)> = Vec::new();
         for (dx, column) in self.area.regions.iter().enumerate() {
             for (dy, r) in column.iter().enumerate() {
@@ -342,7 +347,7 @@ impl Ground<'_> {
                     let scene = |id| self.defs.scene(id);
                     let size_y = i64::from(info.size_y);
                     match (l.kind, info.map_scene) {
-                        (0..=3 | 9 | 10 | 11 | 22, Some(_)) if b < SPRITES_FROM => {}
+                        (0..=3 | 9 | 10 | 11 | 22, Some(_)) if !sprites_drawn => {}
                         (0..=3 | 9, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, size_y))),
                         (10 | 11 | 22, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, i64::from(info.offset_y).max(2)))),
                         (0 | 2 | 3 | 9, None) => {
@@ -494,7 +499,7 @@ mod tests {
     #[test]
     fn a_lone_underlay_tile_is_its_colour() {
         let r = region(50, 50, &[(0, 10, 20, under(0))]);
-        let img = draw_chunk(&defs(), &Area::alone(&r), key(0, 8, 0, 0));
+        let img = draw_chunk(&defs(), &Area::alone(&r), key(0, 8, 0, 0), true);
         assert_eq!((img.width, img.height, img.rgba.len()), (512, 512, 512 * 512 * 4));
         for y in 0..512 {
             for x in 0..512 {
@@ -516,20 +521,20 @@ mod tests {
         let d = defs();
         let centre = ground(50, 50, 0);
         let other = ground(0, 0, 1);
-        let alone = draw_chunk(&d, &Area::alone(&centre), key(0, 8, 0, 0));
+        let alone = draw_chunk(&d, &Area::alone(&centre), key(0, 8, 0, 0), true);
         let at = |img: &Image, x| tile_px(img, 8, x, 30, 3, 3);
         assert_eq!((at(&alone, 63), at(&alone, 0)), (opaque(GREEN), opaque(GREEN)));
 
         let mut east = Area::alone(&centre);
         east.regions[2][1] = Some(&other);
-        let east = draw_chunk(&d, &east, key(0, 8, 0, 0));
+        let east = draw_chunk(&d, &east, key(0, 8, 0, 0), true);
         assert_ne!(at(&east, 63), opaque(GREEN));
         assert_ne!(at(&east, 59), opaque(GREEN));
         assert_eq!(at(&east, 58), opaque(GREEN));
 
         let mut west = Area::alone(&centre);
         west.regions[0][1] = Some(&other);
-        let west = draw_chunk(&d, &west, key(0, 8, 0, 0));
+        let west = draw_chunk(&d, &west, key(0, 8, 0, 0), true);
         assert_ne!(at(&west, 3), opaque(GREEN));
         assert_eq!(at(&west, 4), opaque(GREEN));
 
@@ -537,19 +542,19 @@ mod tests {
         let at = |img: &Image, y| tile_px(img, 8, 30, y, 3, 3);
         let mut north = Area::alone(&centre);
         north.regions[1][2] = Some(&other);
-        let north = draw_chunk(&d, &north, key(0, 8, 0, 0));
+        let north = draw_chunk(&d, &north, key(0, 8, 0, 0), true);
         assert_ne!(at(&north, 59), opaque(GREEN));
         assert_eq!(at(&north, 58), opaque(GREEN));
         let mut south = Area::alone(&centre);
         south.regions[1][0] = Some(&other);
-        let south = draw_chunk(&d, &south, key(0, 8, 0, 0));
+        let south = draw_chunk(&d, &south, key(0, 8, 0, 0), true);
         assert_ne!(at(&south, 3), opaque(GREEN));
         assert_eq!(at(&south, 4), opaque(GREEN));
 
         // A diagonal neighbour counts too: the corner tile reaches it.
         let mut corner = Area::alone(&centre);
         corner.regions[2][2] = Some(&other);
-        let corner = draw_chunk(&d, &corner, key(0, 8, 0, 0));
+        let corner = draw_chunk(&d, &corner, key(0, 8, 0, 0), true);
         assert_ne!(tile_px(&corner, 8, 63, 63, 3, 3), opaque(GREEN));
         assert_eq!(tile_px(&corner, 8, 63, 58, 3, 3), opaque(GREEN));
     }
@@ -565,7 +570,7 @@ mod tests {
     #[test]
     fn two_underlays_blend_as_runelite() {
         let r = region(50, 50, &[(0, 10, 10, under(0)), (0, 11, 10, under(1))]);
-        let img = draw_chunk(&defs(), &Area::alone(&r), key(0, 8, 0, 0));
+        let img = draw_chunk(&defs(), &Area::alone(&r), key(0, 8, 0, 0), true);
         assert_eq!(tile_px(&img, 8, 10, 10, 0, 0), opaque(0x888F38));
         assert_eq!(tile_px(&img, 8, 11, 10, 7, 7), opaque(0x888F38));
         assert_ne!(crate::hsl_to_rgb_full(53, 111, 100), 0x888F38);
@@ -577,7 +582,7 @@ mod tests {
         for shape in 1..=11u8 {
             for rotation in 0..4u8 {
                 let r = region(50, 50, &[(0, 5, 5, over(0, shape, rotation))]);
-                let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0));
+                let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0), true);
                 assert_eq!(img.width, 32 * 16);
                 let lit = img.rgba.chunks(4).filter(|p| p == &[0x1C, 0x4A, 0xAB, 255]).count();
                 let others = img.rgba.chunks(4).filter(|p| p[3] != 0).count() - lit;
@@ -587,7 +592,7 @@ mod tests {
             }
         }
         let r = region(50, 50, &[(0, 0, 31, over(0, 1, 0))]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0));
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0), true);
         // Tile (0, 31) is the chunk's north-west tile: rows 0 to 15.
         assert_eq!(px(&img, 0, 15), opaque(BLUE), "south-west pixel");
         assert_eq!(px(&img, 15, 0) >> 24, 0, "north-east pixel");
@@ -600,7 +605,7 @@ mod tests {
         let (sw, se, ne, nw) = ((0, 15), (15, 15), (15, 0), (0, 0));
         for (rotation, lit, unlit) in [(0, sw, ne), (1, nw, se), (2, ne, sw), (3, se, nw)] {
             let r = region(50, 50, &[(0, 0, 31, over(0, 1, rotation))]);
-            let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0));
+            let img = draw_chunk(&d, &Area::alone(&r), key(0, 16, 0, 0), true);
             assert_eq!(px(&img, lit.0, lit.1), opaque(BLUE), "rotation {rotation}");
             assert_eq!(px(&img, unlit.0, unlit.1) >> 24, 0, "rotation {rotation}");
         }
@@ -613,7 +618,7 @@ mod tests {
         let hidden = Tile { settings: 16, ..under(0) };
         let shown_below = Tile { settings: 8, ..over(0, 0, 0) };
         let r = region(50, 50, &[(0, 1, 1, under(0)), (1, 1, 1, bridge), (0, 2, 2, hidden), (0, 3, 3, under(0)), (1, 3, 3, shown_below), (0, 4, 4, under(0))]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(0, 8, 0, 0));
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 8, 0, 0), true);
         let at = |x, y| tile_px(&img, 8, x, y, 4, 4);
         assert_eq!(at(1, 1), opaque(TEXTURED), "a bridge shows plane 1 on floor 0");
         assert_eq!(at(2, 2) >> 24, 0, "settings 16 hides the tile");
@@ -623,7 +628,7 @@ mod tests {
         // A bridge's plane-1 part with a partial overlay lies over plane 0.
         let half = Tile { settings: 2, ..over(0, 1, 0) };
         let r = region(50, 50, &[(0, 1, 1, under(1)), (1, 1, 1, half)]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(0, 8, 0, 0));
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 8, 0, 0), true);
         assert_eq!(tile_px(&img, 8, 1, 1, 0, 7), opaque(BLUE));
         assert_eq!(tile_px(&img, 8, 1, 1, 7, 0), opaque(0x7F5E40), "plane 0's underlay 1 under the bridge");
     }
@@ -633,7 +638,7 @@ mod tests {
         let d = defs();
         let r = region(50, 50, &[(0, 0, 0, under(0)), (0, 1, 0, over(1, 0, 0)), (0, 2, 0, Tile { underlay: Some(1), ..over(0, 3, 1) }), (0, 3, 0, under(1)), (1, 5, 5, over(0, 0, 0))]);
         let a = Area::alone(&r);
-        let (lower, upper) = (draw_chunk(&d, &a, key(0, 8, 0, 0)), draw_chunk(&d, &a, key(1, 8, 0, 0)));
+        let (lower, upper) = (draw_chunk(&d, &a, key(0, 8, 0, 0), true), draw_chunk(&d, &a, key(1, 8, 0, 0), true));
         let mut seen = 0;
         for y in 0..512 {
             for x in 0..512 {
@@ -655,7 +660,7 @@ mod tests {
     fn chunk_geometry_north_up() {
         let d = defs();
         let r = region(50, 50, &[(0, 0, 63, under(0)), (0, 3, 60, over(0, 0, 0)), (0, 4, 63, under(0)), (0, 0, 59, under(0))]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(0, 128, 0, 15));
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 128, 0, 15), true);
         assert_eq!((img.width, img.height), (512, 512));
         for y in 0..512 {
             for x in 0..512 {
@@ -676,19 +681,19 @@ mod tests {
         let r = ground(50, 50, 0);
         let a = Area::alone(&r);
         // Buckets are held to 1 ..= CHUNK_PX: a side is never past CHUNK_PX.
-        let zero = draw_chunk(&d, &a, key(0, 0, 0, 0));
+        let zero = draw_chunk(&d, &a, key(0, 0, 0, 0), true);
         assert_eq!((zero.width, px(&zero, 0, 0)), (64, opaque(GREEN)));
         for bucket in [513, 4096, u16::MAX] {
-            let big = draw_chunk(&d, &a, key(0, bucket, 0, 0));
+            let big = draw_chunk(&d, &a, key(0, bucket, 0, 0), true);
             assert_eq!((big.width, big.height, big.rgba.len()), (512, 512, 512 * 512 * 4), "bucket {bucket}");
             assert_eq!(px(&big, 0, 0), opaque(GREEN));
         }
-        let far = draw_chunk(&d, &a, key(9, 128, 255, 255));
+        let far = draw_chunk(&d, &a, key(9, 128, 255, 255), true);
         assert_eq!((far.width, far.rgba.iter().filter(|&&b| b != 0).count()), (512, 0));
-        let odd = draw_chunk(&d, &a, key(0, 5, 0, 0));
+        let odd = draw_chunk(&d, &a, key(0, 5, 0, 0), true);
         assert_eq!(px(&odd, 0, 0), opaque(GREEN));
         let none = Area { regions: [[None; 3]; 3] };
-        assert!(draw_chunk(&d, &none, key(0, 4, 0, 0)).rgba.iter().all(|&b| b == 0));
+        assert!(draw_chunk(&d, &none, key(0, 4, 0, 0), true).rgba.iter().all(|&b| b == 0));
     }
 
     const WALL: u32 = 0xEEEEEE;
@@ -714,7 +719,7 @@ mod tests {
 
     /// Draws `placed` alone on floor 0 at `bucket`, chunk (0, 0).
     fn draw_locs(bucket: u16, placed: &[Loc]) -> Image {
-        draw_chunk(&defs(), &Area::alone(&with_locs(50, 50, &[], placed)), key(0, bucket, 0, 0))
+        draw_chunk(&defs(), &Area::alone(&with_locs(50, 50, &[], placed)), key(0, bucket, 0, 0), true)
     }
 
     #[test]
@@ -851,6 +856,24 @@ mod tests {
         assert!(draw_locs(16, &[loc(3, 4, 0, 10, 20)]).rgba.iter().all(|&b| b == 0));
     }
 
+    /// With symbols off no map scene sprite is drawn at any bucket, nor the line of a
+    /// wall type with a map scene; ground, walls and doors are drawn as with them on.
+    #[test]
+    fn symbols_off_draws_no_sprites() {
+        let ground: Vec<_> = (0..SIDE * SIDE).map(|i| (0, i / SIDE, i % SIDE, under(0))).collect();
+        let scenes = [loc(3, 10, 0, 2, 2), loc(3, 22, 0, 1, 3), loc(3, 0, 0, 3, 0)];
+        let plain = [loc(1, 0, 0, 1, 1), loc(1, 9, 0, 5, 5), loc(2, 0, 0, 40, 40)];
+        let all: Vec<Loc> = scenes.iter().chain(&plain).copied().collect();
+        let (with, without) = (with_locs(50, 50, &ground, &all), with_locs(50, 50, &ground, &plain));
+        for b in BUCKETS {
+            let on = draw_chunk(&defs(), &Area::alone(&with), key(0, b, 0, 0), true);
+            let off = draw_chunk(&defs(), &Area::alone(&with), key(0, b, 0, 0), false);
+            assert_eq!(count(&off, RING), 0, "bucket {b}: no sprite");
+            assert_eq!(off, draw_chunk(&defs(), &Area::alone(&without), key(0, b, 0, 0), true), "bucket {b}: the rest unchanged");
+            assert_eq!(count(&on, RING) > 0, b >= 8, "bucket {b}: symbols on draw sprites from 8 px");
+        }
+    }
+
     /// Zoomed far out (1 and 2 px a tile) a chunk is the whole region: its ground drawn,
     /// no map scene sprite (a speck); walls a pixel wide at 2 px, left out at 1 px (a
     /// quarter of a tile rounds to nothing there).
@@ -860,7 +883,7 @@ mod tests {
         let placed = [loc(3, 10, 0, 10, 20), loc(3, 0, 0, 30, 30), loc(1, 0, 0, 1, 1), loc(1, 9, 0, 5, 5), loc(2, 0, 0, 40, 40)];
         let r = with_locs(50, 50, &ground, &placed);
         for b in [1u32, 2] {
-            let img = draw_chunk(&defs(), &Area::alone(&r), key(0, b as u16, 0, 0));
+            let img = draw_chunk(&defs(), &Area::alone(&r), key(0, b as u16, 0, 0), true);
             assert_eq!((img.width, img.height), (64 * b, 64 * b), "bucket {b}: the whole region");
             assert_eq!(count(&img, RING), 0, "bucket {b}: no sprite");
             assert!(img.rgba.chunks(4).all(|p| p[3] == 255), "bucket {b}: every pixel drawn");
@@ -904,7 +927,7 @@ mod tests {
         let west = with_locs(49, 50, &[], &[loc(3, 10, 0, 63, 1)]);
         let mut area = Area::alone(&centre);
         area.regions[0][1] = Some(&west);
-        let img = draw_chunk(&d, &area, key(0, 128, 0, 0));
+        let img = draw_chunk(&d, &area, key(0, 128, 0, 0), true);
         // y = (4 + 0 + 1 − 2 − 1)·128 = 256 in the chunk; x = −128.
         for y in (0..512).step_by(8) {
             for x in (0..512).step_by(8) {
@@ -913,10 +936,10 @@ mod tests {
             }
         }
         assert_eq!(count(&img, RING), 128 * 256);
-        assert!(draw_chunk(&d, &Area::alone(&centre), key(0, 128, 0, 0)).rgba.iter().all(|&b| b == 0));
+        assert!(draw_chunk(&d, &Area::alone(&centre), key(0, 128, 0, 0), true).rgba.iter().all(|&b| b == 0));
         // The centre's own loc a tile west of chunk (1, 0) likewise.
         let own = with_locs(50, 50, &[], &[loc(3, 10, 0, 3, 1)]);
-        let img = draw_chunk(&d, &Area::alone(&own), key(0, 128, 1, 0));
+        let img = draw_chunk(&d, &Area::alone(&own), key(0, 128, 1, 0), true);
         assert_eq!((count(&img, RING), px(&img, 127, 256), px(&img, 128, 256)), (128 * 256, opaque(RING), 0));
     }
 
@@ -929,15 +952,15 @@ mod tests {
         let upper = Loc { plane: 1, ..loc(1, 0, 0, 1, 1) };
         let shown_below = Tile { settings: 8, ..Tile::default() };
         let r = with_locs(50, 50, &[(1, 1, 1, shown_below)], &[upper]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0));
+        let img = draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0), true);
         assert_eq!((count(&img, WALL), tile_px16(&img, 0, 0)), (8 * 32, opaque(WALL)));
 
         let r = with_locs(50, 50, &[], &[upper]);
-        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 0);
-        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0)), WALL), 8 * 32);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0), true), WALL), 0);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0), true), WALL), 8 * 32);
 
         let r = with_locs(50, 50, &[], &[loc(1, 0, 0, 1, 1), Loc { plane: 0, ..loc(3, 10, 0, 10, 10) }]);
-        let img = draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0));
+        let img = draw_chunk(&d, &Area::alone(&r), key(1, 32, 0, 0), true);
         assert_eq!((count(&img, WALL), count(&img, 0x777777)), (0, 8 * 32));
         assert_eq!(count(&img, RING >> 1 & 0x7F_7F7F), 12 * 64);
 
@@ -945,10 +968,10 @@ mod tests {
         // plane-1 loc on floor 0.
         let hidden = Tile { settings: 16, ..Tile::default() };
         let r = with_locs(50, 50, &[(0, 1, 1, hidden)], &[loc(1, 0, 0, 1, 1)]);
-        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 0);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0), true), WALL), 0);
         let bridge = Tile { settings: 2, ..Tile::default() };
         let r = with_locs(50, 50, &[(1, 1, 1, bridge)], &[upper]);
-        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0)), WALL), 8 * 32);
+        assert_eq!(count(&draw_chunk(&d, &Area::alone(&r), key(0, 32, 0, 0), true), WALL), 8 * 32);
     }
 
     /// Draws region 50_50's floor 0 (ground, walls, doors and map scenes) from the newest
@@ -991,7 +1014,7 @@ mod tests {
             }
         }
         d.check(area.regions[1][1].unwrap()).unwrap();
-        let img = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 4, cx: 0, cy: 0 });
+        let img = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 4, cx: 0, cy: 0 }, true);
         assert_eq!((img.width, img.height), (256, 256));
         let drawn = img.rgba.chunks(4).filter(|p| p[3] == 255).count();
         let (walls, doors) = (count(&img, WALL), count(&img, DOOR));
@@ -1007,7 +1030,7 @@ mod tests {
         let mut crop = Image { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
         for cx in 0..2u8 {
             for cy in 1..3u8 {
-                let c = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 40, cx, cy });
+                let c = draw_chunk(&d, &area, ChunkKey { floor: 0, rx: 50, ry: 50, bucket: 40, cx, cy }, true);
                 // The chunk's top-left tile is (cx·n, cy·n + n − 1); the crop's (0, 31).
                 let (left, top) = (u32::from(cx) * n * b, (31 - i64::from(u32::from(cy) * n + n - 1)) * i64::from(b));
                 for y in 0..c.height {

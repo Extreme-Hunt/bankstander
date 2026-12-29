@@ -1552,6 +1552,7 @@ impl App {
             Screen::Highlights => {
                 // No margin, as Ground items: the action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+                    self.drawn_map.set_symbols(self.display.settings.map_symbols);
                     if let Some(w) = &mut self.ws {
                         let map_at = crate::settings::map_at(self.ctl.settings());
                         let labels = self.menus.labels().cloned();

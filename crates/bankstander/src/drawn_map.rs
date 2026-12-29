@@ -12,6 +12,10 @@
 //! drawn without within [`REACH`] tiles of its edge, asks for them after the regions in
 //! view, and is drawn again when one arrives, its old picture shown until then.
 //!
+//! Map scene sprites are drawn only with the symbols choice on (Settings › "Show map
+//! symbols", off by default, see [`DrawnMap::set_symbols`]); switched, every chunk is drawn
+//! again with the new choice, its old picture shown until then.
+//!
 //! The versions are opened once (successfully) on a fetch worker, and again when the
 //! menus learn of a newer cache ([`DrawnMap::newest_known`]); with none to draw from the
 //! map is offline (or has no picture, if the newest is refused) and tries again after
@@ -27,7 +31,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -87,8 +91,9 @@ pub enum RegionState {
 /// The newest game cache id known (the menus' weekly check), asked off the UI thread.
 pub(crate) type Newest = Arc<dyn Fn() -> Option<u32> + Send + Sync>;
 
-/// Draws a chunk (`osrs_map::draw_chunk`; the tests swap it).
-type Draw = fn(&Defs, &Area, ChunkKey) -> Image;
+/// Draws a chunk, with its map scene sprites or not (`osrs_map::draw_chunk`; the tests
+/// swap it).
+type Draw = fn(&Defs, &Area, ChunkKey, bool) -> Image;
 
 /// A region (`rx`, `ry`).
 type Rx = (u8, u8);
@@ -110,6 +115,8 @@ struct Shared {
     regions: Mutex<HashMap<Rx, Arc<Kept>>>,
     /// The newest cache the menus learnt of (0: none).
     known: AtomicU32,
+    /// Chunks are drawn with their map scene sprites (see [`DrawnMap::set_symbols`]).
+    symbols: AtomicBool,
 }
 
 /// `m`'s guard, also after a thread panicked holding it.
@@ -132,14 +139,16 @@ enum Fetched {
 }
 
 /// A chunk drawn: its picture, the neighbours missing from it, the version and `older`
-/// of its region, and the generation of the versions when it was begun (one drawn from
-/// versions replaced meanwhile is drawn again).
+/// of its region, the generation of the versions when it was begun (one drawn from
+/// versions replaced meanwhile is drawn again) and the symbols choice it was drawn with
+/// (likewise).
 struct Drawn {
     image: egui::ColorImage,
     without: Vec<Rx>,
     version: u32,
     older: bool,
     generation: u64,
+    symbols: bool,
 }
 
 /// The workers and what they send back, once started.
@@ -159,7 +168,10 @@ struct Chunk {
     without: Vec<Rx>,
     version: u32,
     older: bool,
-    /// To be drawn again (a neighbour arrived, the versions changed); shown meanwhile.
+    /// Drawn with its map scene sprites.
+    symbols: bool,
+    /// To be drawn again (a neighbour arrived, the versions or the symbols choice
+    /// changed); shown meanwhile.
     stale: bool,
 }
 
@@ -374,6 +386,23 @@ impl DrawnMap {
         self.shared.known.fetch_max(cache_id, Ordering::SeqCst);
         self.versions_due = true;
         self.versions_failed = None;
+    }
+
+    /// Draws the map scene sprites (trees, rocks, ladders…) or not, from now on (Settings ›
+    /// "Show map symbols"; off until set). A change draws every chunk drawn with the other
+    /// choice again, each shown until its new picture is in, as a version change does.
+    pub fn set_symbols(&mut self, on: bool) {
+        if self.shared.symbols.swap(on, Ordering::SeqCst) != on {
+            for c in self.chunks.values_mut().filter(|c| c.symbols != on) {
+                c.stale = true;
+            }
+        }
+    }
+
+    /// Whether the map scene sprites are drawn (see [`DrawnMap::set_symbols`]).
+    #[cfg(test)]
+    pub fn symbols(&self) -> bool {
+        self.shared.symbols.load(Ordering::SeqCst)
     }
 
     /// Whether anything is still being opened, fetched, drawn or uploaded (tests: the map
@@ -664,15 +693,16 @@ impl DrawnMap {
             if frame.saturating_sub(wanted) > STALE_FRAMES {
                 continue;
             }
-            // Drawn from versions replaced meanwhile, or without a neighbour that arrived
-            // while it was drawn: drawn again (shown until then).
-            let stale = d.generation != lock(&self.shared.versions).0 || {
+            // Drawn from versions replaced meanwhile, with the other symbols choice, or
+            // without a neighbour that arrived while it was drawn: drawn again (shown
+            // until then).
+            let stale = d.generation != lock(&self.shared.versions).0 || d.symbols != self.shared.symbols.load(Ordering::SeqCst) || {
                 let regions = lock(&self.shared.regions);
                 d.without.iter().any(|nb| regions.get(nb).is_some_and(|r| r.version.cache_id == d.version))
             };
             let name = format!("map-{}-{}-{}-{}-{}-{}", k.floor, k.rx, k.ry, k.bucket, k.cx, k.cy);
             let tex = ctx.load_texture(name, d.image, egui::TextureOptions::LINEAR);
-            self.chunks.insert(k, Chunk { tex, used: frame, without: d.without, version: d.version, older: d.older, stale });
+            self.chunks.insert(k, Chunk { tex, used: frame, without: d.without, version: d.version, older: d.older, symbols: d.symbols, stale });
             self.uploaded.1 += 1;
         }
         if !self.uploads.is_empty() {
@@ -773,12 +803,14 @@ fn neighbour(r: Rx, dx: usize, dy: usize) -> Option<Rx> {
 }
 
 /// A draw worker's job: chunk `k` of its region, with the neighbours of the same version
-/// kept; `None` when the region itself is not kept (any more).
+/// kept and the symbols choice as it is now; `None` when the region itself is not kept
+/// (any more).
 fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
     // Read before the regions: `adopt` clears them under the versions' lock, so regions
     // read after an older generation are at worst newer (one drawing too many), never
     // older ones passed off as current.
     let generation = lock(&shared.versions).0;
+    let symbols = shared.symbols.load(Ordering::SeqCst);
     let near: [[Option<Arc<Kept>>; 3]; 3] = {
         let regions = lock(&shared.regions);
         std::array::from_fn(|dx| std::array::from_fn(|dy| neighbour((k.rx, k.ry), dx, dy).and_then(|nb| regions.get(&nb).cloned())))
@@ -810,9 +842,9 @@ fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
             }
         }
     }
-    let image = draw(&v.defs, &Area { regions }, k);
+    let image = draw(&v.defs, &Area { regions }, k, symbols);
     let size = [image.width as usize, image.height as usize];
-    Some(Drawn { image: egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba), without, version: v.cache_id, older: centre.older, generation })
+    Some(Drawn { image: egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba), without, version: v.cache_id, older: centre.older, generation, symbols })
 }
 
 #[cfg(test)]
@@ -991,9 +1023,9 @@ mod tests {
     fn neighbour_arrival_redraws_edge_chunk() {
         static GATE: Gate = Gate::new();
         static DRAWN: Mutex<Vec<ChunkKey>> = Mutex::new(Vec::new());
-        fn counted(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+        fn counted(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
             DRAWN.lock().unwrap().push(k);
-            draw_chunk(defs, area, k)
+            draw_chunk(defs, area, k, symbols)
         }
         let draws = |k: ChunkKey| DRAWN.lock().unwrap().iter().filter(|&&d| d == k).count();
         let dir = tmp_dir("neighbour");
@@ -1024,11 +1056,11 @@ mod tests {
     #[test]
     fn zoom_change_keeps_old_bucket_until_new_ready() {
         static GATE: Gate = Gate::new();
-        fn gated(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+        fn gated(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
             if k.bucket == 128 {
                 GATE.pass();
             }
-            draw_chunk(defs, area, k)
+            draw_chunk(defs, area, k, symbols)
         }
         let dir = tmp_dir("zoom");
         let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, gated);
@@ -1135,7 +1167,7 @@ mod tests {
     /// the bytes come back under it, those shown kept.
     #[test]
     fn texture_cap_keeps_those_drawn() {
-        fn blank(_: &Defs, _: &Area, k: ChunkKey) -> Image {
+        fn blank(_: &Defs, _: &Area, k: ChunkKey, _: bool) -> Image {
             let side = u32::from(chunk_tiles(k.bucket)) * u32::from(k.bucket);
             Image { width: side, height: side, rgba: vec![255; (side * side * 4) as usize] }
         }
@@ -1361,12 +1393,12 @@ mod tests {
         static GATE: Gate = Gate::new();
         static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
         static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn held(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+        fn held(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
             if HOLD.load(std::sync::atomic::Ordering::SeqCst) {
                 STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 GATE.pass();
             }
-            draw_chunk(defs, area, k)
+            draw_chunk(defs, area, k, symbols)
         }
         // Cache 8 refuses 50_50, so it is drawn from 7 (older); cache 9 draws it itself.
         let dir = tmp_dir("version-race");
@@ -1395,6 +1427,86 @@ mod tests {
             !m.busy() && chunk_versions(&m, 4) == [(9, false)]
         });
         assert!(!m.older(), "the picture is cache 9's own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The symbols choice of each chunk at `bucket` kept, and whether it is to be drawn
+    /// again.
+    fn chunk_symbols(m: &DrawnMap, bucket: u16) -> Vec<(bool, bool)> {
+        m.chunks.iter().filter(|(k, _)| k.bucket == bucket).map(|(_, c)| (c.symbols, c.stale)).collect()
+    }
+
+    /// Without symbols by default. Switching them on (and off again) draws the chunks
+    /// shown again with the new choice, the old pictures shown until the new are in
+    /// (never "loading").
+    #[test]
+    fn symbols_switch_redraws_shown_chunks_keeping_the_old_picture() {
+        static GATE: Gate = Gate::new();
+        fn gated(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
+            if symbols {
+                GATE.pass();
+            }
+            draw_chunk(defs, area, k, symbols)
+        }
+        let dir = tmp_dir("symbols");
+        let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, gated);
+        let ctx = egui::Context::default();
+        let shown = tiles(50, 50, 0.0, 0.0, 64.0, 32.0);
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 16.0, shown)).map(<[Piece]>::len), Some(2));
+        assert_eq!(chunk_symbols(&m, 16), [(false, false); 2], "no symbols by default");
+        m.set_symbols(true);
+        for _ in 0..10 {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 16.0, shown);
+            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{} while drawn again", name(&s));
+        }
+        assert_eq!(chunk_symbols(&m, 16), [(false, true); 2], "the old pictures kept, to be drawn again");
+        GATE.open();
+        wait_until("drawn again with symbols", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 16.0, shown);
+            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{}", name(&s));
+            !m.busy() && chunk_symbols(&m, 16) == [(true, false); 2]
+        });
+        m.set_symbols(false);
+        wait_until("drawn again without", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 16.0, shown);
+            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{}", name(&s));
+            !m.busy() && chunk_symbols(&m, 16) == [(false, false); 2]
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chunk being drawn without symbols when they are switched on is not kept as
+    /// final: it is drawn again with them.
+    #[test]
+    fn chunk_drawn_across_a_symbols_switch_is_drawn_again() {
+        static GATE: Gate = Gate::new();
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn held(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
+            if !symbols {
+                STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                GATE.pass();
+            }
+            draw_chunk(defs, area, k, symbols)
+        }
+        let dir = tmp_dir("symbols-race");
+        let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, held);
+        let ctx = egui::Context::default();
+        wait_until("the chunk being drawn without symbols", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            STARTED.load(std::sync::atomic::Ordering::SeqCst) == 1
+        });
+        m.set_symbols(true);
+        GATE.open();
+        wait_until("drawn again with symbols", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            !m.busy() && chunk_symbols(&m, 4) == [(true, false)]
+        });
+        assert_eq!(STARTED.load(std::sync::atomic::Ordering::SeqCst), 1, "drawn once without");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
