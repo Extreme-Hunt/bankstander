@@ -391,8 +391,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The map asks for the newest cache from the same weekly record as the start-up
-    /// check: within the week, nothing is fetched.
     /// The map's newest cache: the record's, however old, and nothing asked.
     #[test]
     fn newest_recorded_reads_any_age_and_never_asks() {

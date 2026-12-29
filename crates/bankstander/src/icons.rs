@@ -379,46 +379,21 @@ impl Icons {
     }
 }
 
-/// Item `id`'s icon, decoded: from the cache, or fetched with `fetch` and cached (see
-/// [`load_or_fetch_at`]).
+/// Item `id`'s icon, decoded: from the cache, or fetched with `fetch` and cached.
+///
+/// - Only bytes that [`decode`] takes are cached; a cached file it doesn't take (or panics
+///   on) is deleted and fetched again.
+/// - "RuneLite has none" ([`IconError::NotFound`]) is remembered by an empty file next to
+///   it; until it is [`NO_ICON_RECHECK`] old (by `now`), the answer is given without
+///   asking. Any other failure is not remembered.
+/// - A failed cache write is not an error: the picture is still returned.
 pub fn load_or_fetch(
     cache_dir: &Path,
     id: i32,
     fetch: impl Fn(i32) -> Result<Vec<u8>, IconError>,
     now: SystemTime,
 ) -> Result<egui::ColorImage, IconError> {
-    let at = Cached { png: &cache_path(cache_dir, id), none: &none_path(cache_dir, id), what: &format!("icon {id}"), source: "RuneLite" };
-    load_or_fetch_at(&at, || fetch(id), decode, now)
-}
-
-/// Where a fetched picture is cached, and how the log names it.
-pub(crate) struct Cached<'a> {
-    /// The picture.
-    pub png: &'a Path,
-    /// The mark that `source` has none.
-    pub none: &'a Path,
-    /// "icon 995".
-    pub what: &'a str,
-    /// "RuneLite".
-    pub source: &'a str,
-}
-
-/// A picture, decoded with `decode`: from the cache at `at.png`, or fetched with `fetch`
-/// and cached.
-///
-/// - Only bytes that `decode` takes are cached; a cached file it doesn't take (or panics
-///   on) is deleted and fetched again.
-/// - "The source has none" ([`IconError::NotFound`]) is remembered by an empty file at
-///   `at.none`; until it is [`NO_ICON_RECHECK`] old (by `now`), the answer is given
-///   without asking. Any other failure is not remembered.
-/// - A failed cache write is not an error: the picture is still returned.
-pub(crate) fn load_or_fetch_at(
-    at: &Cached,
-    fetch: impl FnOnce() -> Result<Vec<u8>, IconError>,
-    decode: impl Fn(&[u8]) -> Result<egui::ColorImage, String>,
-    now: SystemTime,
-) -> Result<egui::ColorImage, IconError> {
-    let Cached { png: path, none, what, source } = *at;
+    let (path, none, what, source) = (&cache_path(cache_dir, id), &none_path(cache_dir, id), &format!("icon {id}"), "RuneLite");
     if let Ok(bytes) = std::fs::read(path) {
         // A cached file the decoder panics on is as unusable as one it refuses: deleted
         // and fetched afresh, so it can't fail every try.
@@ -444,7 +419,7 @@ pub(crate) fn load_or_fetch_at(
     if checked.is_ok_and(fresh) {
         return Err(IconError::NotFound);
     }
-    let bytes = match fetch() {
+    let bytes = match fetch(id) {
         Err(IconError::NotFound) => {
             if let Err(e) = write_atomic(none, b"") {
                 log::warn!("remembering that {source} has no {what}: {e}");
@@ -473,22 +448,13 @@ fn none_path(cache_dir: &Path, id: i32) -> PathBuf {
 
 /// The PNG `png` as an image. One bigger than [`MAX_ICON_SIDE`] a side is refused from its
 /// header, before its pixels are decoded.
-pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
-    decode_sized(png, |w, h| {
-        if w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
-            return Err(format!("{w}×{h} is too big for an icon (at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE})"));
-        }
-        Ok(())
-    })
-}
-
-/// The PNG `png` as an image, if `size(width, height)` accepts its header's size: else
-/// refused before its pixels are decoded.
-pub(crate) fn decode_sized(png: &[u8], size: impl Fn(u32, u32) -> Result<(), String>) -> Result<egui::ColorImage, String> {
+fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
     let reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
     let decoder = reader.into_decoder().map_err(|e| format!("bad png: {e}"))?;
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
-    size(w, h)?;
+    if w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+        return Err(format!("{w}×{h} is too big for an icon (at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE})"));
+    }
     let img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("bad png: {e}"))?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))

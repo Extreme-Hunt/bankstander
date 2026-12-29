@@ -2,8 +2,10 @@
 //! data), after a request fails for want of the network no request goes out
 //! until [`RETRY_AFTER`] has passed since, then one each [`RETRY_AFTER`] (whether or
 //! not the one before has ended: on a network change a request can hang on a connection
-//! to the network left behind until its own timeout, minutes on); one that reaches the
-//! server ends the spell. A request that began before the spell's end failing after it
+//! to the network left behind until its own timeout, minutes on). Which failures count as
+//! offline is the caller's to say: the map counts every HTTP error, an error answer from
+//! the server (404, 503 and the like) as much as no answer, so only a reply the client
+//! accepts ends the spell. A request that began before the spell's end failing after it
 //! says nothing about the network now, and starts no spell. Only requests are held back:
 //! what is cached on disk is read as ever.
 

@@ -56,7 +56,7 @@ const ZOOM_BUTTON: f32 = 44.0;
 const LEGEND_FROM_H: f32 = 220.0;
 
 /// Over the map while a region in view can't be fetched.
-pub(crate) const OFFLINE_STRIP: &str = "Map pictures can't be fetched (offline): your markers on a grid.";
+pub(crate) const OFFLINE_STRIP: &str = "The map can't be fetched (offline): your markers on a grid.";
 /// Over the map while a region in view has no picture.
 pub(crate) const NO_PICTURE_STRIP: &str = "No map picture for part of this area: your markers on a grid.";
 /// Over the map while nothing in view is drawn yet and some of it is read, fetched or

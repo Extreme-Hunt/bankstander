@@ -171,7 +171,7 @@ How the app works, in detail. What it is and how to install it is in the
   nothing on screen has been drawn for a second and a half (a first open on a slow
   network) does a strip say "Loading map…", gone as soon as anything is drawn or one of
   the strips below takes its place. Offline
-  the strip says "Map pictures can't be fetched (offline): your markers on a grid." and
+  the strip says "The map can't be fetched (offline): your markers on a grid." and
   they are asked again every half minute (what was fetched before is drawn offline too);
   a region with no map data (open sea, or data this version can't read) says "No map
   picture for part of this area: your markers on a grid.". When the game has updated and
