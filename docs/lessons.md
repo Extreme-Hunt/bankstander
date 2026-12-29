@@ -159,3 +159,16 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **The game saves Highlights when it chooses.** Clearing NPC highlights in its settings
   changed only its memory; it deleted `groups_hl.json` later. Tile markers it rewrote empty
   at once. The app shows the files, so a lag there is the game's.
+
+## Own map drawing (2026-12-29)
+
+- **No migration, in code or in words.** The user is the app's only user while it is a
+  prototype: no code that removes or converts old files or settings, and no "you may
+  delete the old folder" notes in the manual, README or release notes. Clean-up comes later.
+- **Check worked examples in a brief against its own rule.** A brief said "ppt 0.4 → bucket
+  1" next to the rule "smallest bucket at or above px per tile"; 0.4 × 2.625 = 1.05 gives
+  bucket 2. Compute every example before handing a brief over.
+- **A network request needs a bound on every step.** ureq's connect timeout starts only
+  after the name lookup, so a lookup on a dead network waited up to the whole 300 s
+  deadline and held the map offline after a manual mobile-data toggle. Set a resolve
+  timeout too, and test a request that hangs, not only one that fails at once.

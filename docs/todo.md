@@ -66,7 +66,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
     - Known (rare): a remove pending for a Highlights file the game has since truly deleted writes nothing and lingers as a hidden edit: the start-up restore question keeps offering its draft until "Discard draft" or a save, and reopening the account without restoring drops it
     - Torn reads on the phone (0.1.7, a4a8263): a file the game is rewriting is read again after 200 ms; one gone by then is absent, with its pending removes kept. To try on the phone: switch to the game and back while it writes markers.
     - Known (rare): if a marker moved off a tile to another region and another marker is then moved onto that tile, the two halves of the first move are no longer paired; if one file is then kept, the other is saved alone
-- [ ] Own map drawing ([plan](plans/2026-12-29-own-map-drawing.md), [design](superpowers/specs/2026-12-29-own-map-drawing-design.md)), approved 2026-12-29:
+- [x] Own map drawing ([plan](plans/2026-12-29-own-map-drawing.md), [design](superpowers/specs/2026-12-29-own-map-drawing-design.md)), approved 2026-12-29:
   - [x] Task 1: gate: OpenRS2's terms (STOP point; phone fetch times are checked at Task 9)
   - [x] Task 2: raw containers and paletted sprites in osrs-js5
   - [x] Task 3: the osrs-map crate and region groups
@@ -81,6 +81,19 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   - [x] Task 9d: calm status strips while panning
   - [x] Offline recovery: the map recovers after a network switch
   - [x] Task 10: mejrs pictures removed
+  - Review (2026-12-29): every task reviewed (spec and quality) with its fix rounds; a
+    whole-branch review found 3 must-fix (map symbols cut at chunk edges at close zoom, an
+    unbounded allocation from a corrupt symbol sheet, the backoff comment) and they were
+    fixed and re-reviewed. Phone (0.1.10 test builds): sharp walls at the closest zoom,
+    pinch and pan, floors, the cache in airplane mode, mobile data, recovery after a
+    network switch, zoom out, the symbols switch: all good. Still to try on the phone: the
+    calm status strips (18d h) and the symbols fix at chunk edges.
+    - Known: any HTTP error from OpenRS2, a 404 included, counts as offline, so a region
+      that is permanently missing keeps the map retrying every 30 s while in use.
+    - Known: the fonts' sprite reader still accepts unread bytes; refusing them needs a
+      live check of the real font data first.
+    - Known: with symbols on, a chunk is redrawn when its region's south neighbour
+      arrives (a symbol can stand up to 64 tiles north of its loc).
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
