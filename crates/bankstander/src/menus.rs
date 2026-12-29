@@ -5,6 +5,7 @@
 //! repo or APK.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use osrs_menus::{CachesJson, MenuError, MenuIndex, Validators};
@@ -133,7 +134,7 @@ pub fn check(
 }
 
 /// The newest game cache on OpenRS2, as the weekly check finds it (the start-up check's;
-/// the map reads its record with [`newest_recorded`]): within [`CHECK_EVERY`] of the last check (kept in
+/// the map's only with no check recorded, see [`map_newest`]): within [`CHECK_EVERY`] of the last check (kept in
 /// `dir`) that check's finding, with nothing downloaded; otherwise `caches_json` is
 /// asked, with the last list's validators ("not modified" is the last check's finding
 /// again), and the check is noted.
@@ -164,10 +165,56 @@ pub fn newest_cache(dir: &Path, now: SystemTime, caches_json: impl FnOnce(&Valid
 }
 
 /// The newest game cache the last weekly check found, whatever its age; `None` with no
-/// check recorded in `dir`. Reads the record only: never asks the network (the map's
-/// newest cache, so the start-up check stays the one request for the list).
+/// check recorded in `dir`. Reads the record only: never asks the network.
 pub fn newest_recorded(dir: &Path) -> Option<u32> {
     last_check(dir).map(|c| c.newest)
+}
+
+/// After the map's own check (with no check recorded) failed, the map asks again no
+/// sooner than this in the run.
+pub const NO_RECORD_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// The map's newest game cache, asked off the UI thread: the one the last weekly check
+/// recorded in `dir`, however old, with nothing asked (the start-up check stays the one
+/// request for the list, and tells the map of a newer cache). With no check recorded (a
+/// fresh install) it checks itself, as [`newest_cache`] does with `caches_json` (a success
+/// is the weekly record from then on); after a failure, not again for
+/// [`NO_RECORD_RETRY`] by `clock`.
+pub fn map_newest(
+    dir: PathBuf,
+    caches_json: fn(&Validators) -> Result<CachesJson, MenuError>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+) -> Arc<dyn Fn() -> Option<u32> + Send + Sync> {
+    let failed: Mutex<Option<SystemTime>> = Mutex::new(None);
+    Arc::new(move || {
+        if let Some(id) = newest_recorded(&dir) {
+            return Some(id);
+        }
+        let now = clock();
+        let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+        // A failure "in the future" (the clock was turned back) waits from now.
+        if let Some(at) = *failed {
+            match now.duration_since(at) {
+                Ok(waited) if waited >= NO_RECORD_RETRY => {}
+                Ok(_) => return None,
+                Err(_) => {
+                    *failed = Some(now);
+                    return None;
+                }
+            }
+        }
+        match newest_cache(&dir, now, caches_json) {
+            Ok(id) => {
+                *failed = None;
+                Some(id)
+            }
+            Err(e) => {
+                log::warn!("map: {}", e.message);
+                *failed = Some(now);
+                None
+            }
+        }
+    })
 }
 
 /// Writes `index` into `dir` (whole, with the app's one atomic write).
@@ -354,6 +401,74 @@ mod tests {
         let long_ago = SystemTime::now() - hours(10 * WEEK);
         assert_eq!(newest_cache(&dir, long_ago, |_: &Validators| changed(2778)), Ok(2778));
         assert_eq!(newest_recorded(&dir), Some(2778), "a stale record still names it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clock tests move by hand, from `start`.
+    fn hand_clock(start: SystemTime) -> (Arc<Mutex<SystemTime>>, Arc<dyn Fn() -> SystemTime + Send + Sync>) {
+        let t = Arc::new(Mutex::new(start));
+        let read = Arc::clone(&t);
+        (t, Arc::new(move || *read.lock().unwrap()))
+    }
+
+    /// No check recorded, the network up: the map checks itself, and its finding is the
+    /// weekly record from then on (asked once).
+    #[test]
+    fn map_newest_without_record_checks_and_records() {
+        static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn list(_: &Validators) -> Result<CachesJson, MenuError> {
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            changed(2778)
+        }
+        let dir = scratch("map-newest-up");
+        let (_, clock) = hand_clock(SystemTime::now());
+        let newest = map_newest(dir.clone(), list, clock);
+        assert_eq!(newest(), Some(2778));
+        assert_eq!(newest_recorded(&dir), Some(2778), "recorded for the menus' check too");
+        assert_eq!(newest(), Some(2778));
+        assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 1, "then read from the record");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No check recorded, the network down: one request, none more for 5 minutes, then one.
+    #[test]
+    fn map_newest_without_record_waits_after_a_failure() {
+        static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn down(_: &Validators) -> Result<CachesJson, MenuError> {
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(MenuError::Http("archive.openrs2.org: no network".into()))
+        }
+        let asked = || ASKED.load(std::sync::atomic::Ordering::SeqCst);
+        let dir = scratch("map-newest-down");
+        let t0 = SystemTime::now();
+        let (t, clock) = hand_clock(t0);
+        let newest = map_newest(dir.clone(), down, clock);
+        for s in [0, 30, 60, 150, 299] {
+            *t.lock().unwrap() = t0 + Duration::from_secs(s);
+            assert_eq!(newest(), None);
+        }
+        assert_eq!(asked(), 1, "one request in the first 5 minutes");
+        *t.lock().unwrap() = t0 + NO_RECORD_RETRY;
+        assert_eq!(newest(), None);
+        assert_eq!(asked(), 2, "one more after 5 minutes");
+        *t.lock().unwrap() = t0 + NO_RECORD_RETRY + Duration::from_secs(30);
+        assert_eq!(newest(), None);
+        assert_eq!(asked(), 2);
+        assert_eq!(newest_recorded(&dir), None, "a failure records nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A check recorded, however old: the map reads it and asks nothing.
+    #[test]
+    fn map_newest_with_record_never_asks() {
+        let dir = scratch("map-newest-record");
+        let long_ago = SystemTime::now() - hours(10 * WEEK);
+        assert_eq!(newest_cache(&dir, long_ago, |_: &Validators| changed(2777)), Ok(2777));
+        let (_, clock) = hand_clock(SystemTime::now());
+        let newest = map_newest(dir.clone(), |_| panic!("asked for the list with a check recorded"), clock);
+        for _ in 0..3 {
+            assert_eq!(newest(), Some(2777));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

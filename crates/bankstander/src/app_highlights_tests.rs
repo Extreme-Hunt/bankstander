@@ -1168,46 +1168,54 @@ fn only_visible_regions_fetched() {
     assert_eq!(fetch.regions(), asked, "floor 1 fetches nothing more");
 }
 
-/// The map never asks for the list of caches itself (the menus' weekly check does, and
-/// tells it of a newer one): offline with no check recorded, opened again and again, the
-/// list is never asked for; with a check recorded, however old, the map draws its cache.
+/// The map asks for the list of caches only with no weekly check recorded (a fresh
+/// install), once, then not for 5 minutes; with a check recorded, however old, never (the
+/// menus' check does, and tells it of a newer cache), and it draws the recorded cache.
 #[test]
-fn map_never_asks_for_the_cache_list() {
+fn map_asks_for_the_cache_list_only_without_a_record() {
     static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     fn counted(_: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
         ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into()))
     }
-    let tag = "hl-map-no-list";
+    let asked = || ASKED.load(std::sync::atomic::Ordering::SeqCst);
+    let tag = "hl-map-list";
     let mut h = on_highlights(tag, PHONE, sample());
     let cache = app(&h).cache_dir.clone();
-    let _ = std::fs::remove_dir_all(crate::menus::menus_dir(&cache));
-    {
+    let menus = crate::menus::menus_dir(&cache);
+    let _ = std::fs::remove_dir_all(&menus);
+    let use_map = |h: &mut AppHarness, tag: &str, fetch: Arc<dyn osrs_map::Fetch>| {
         let a = h.state_mut().as_mut().unwrap();
         a.menus.source = crate::menus::Source { caches_json: counted, build: |_| unreachable!() };
         let _ = std::fs::remove_dir_all(tiles_dir(tag));
-        a.drawn_map = DrawnMap::new(&tiles_dir(tag), no_network(), crate::app::map_newest(&cache));
-    }
+        a.drawn_map = DrawnMap::new(&tiles_dir(tag), fetch, crate::app::map_newest(&cache, a.menus.source.caches_json));
+    };
+    // Opened again at once (as when the menus learn of a newer cache), three times.
+    let reopen = |h: &mut AppHarness| {
+        for _ in 0..3 {
+            h.state_mut().as_mut().unwrap().drawn_map.newest_known(0);
+            h.run_steps(1);
+            settle_map(h);
+            assert!(shows(h, OFFLINE_STRIP));
+        }
+    };
+    use_map(&mut h, tag, no_network());
     to_markers(&mut h);
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
-    for _ in 0..3 {
-        // Opened again at once (as when the menus learn of a newer cache).
-        h.state_mut().as_mut().unwrap().drawn_map.newest_known(0);
-        h.run_steps(1);
-        settle_map(&mut h);
-        assert!(shows(&h, OFFLINE_STRIP));
-    }
-    assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 0, "the list of caches never asked for");
+    reopen(&mut h);
+    assert_eq!(asked(), 1, "no check recorded: asked once, not again within 5 minutes");
 
-    // A check recorded long ago names cache 7: the map draws it.
-    let menus = crate::menus::menus_dir(&cache);
+    // A check recorded long ago (1970) names cache 7: never asked.
     std::fs::create_dir_all(&menus).unwrap();
     std::fs::write(menus.join("menus-checked.txt"), format!("0 {PICTURES}\n")).unwrap();
     assert_eq!(crate::menus::newest_recorded(&menus), Some(PICTURES));
-    let tag2 = "hl-map-recorded";
-    let _ = std::fs::remove_dir_all(tiles_dir(tag2));
-    h.state_mut().as_mut().unwrap().drawn_map = DrawnMap::new(&tiles_dir(tag2), pictures(), crate::app::map_newest(&cache));
+    use_map(&mut h, "hl-map-list-offline", no_network());
+    h.run_steps(1);
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    reopen(&mut h);
+    assert_eq!(asked(), 1, "a check recorded: the list never asked for");
+    use_map(&mut h, "hl-map-list-drawn", pictures());
     h.run_steps(1);
     step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
@@ -1215,7 +1223,7 @@ fn map_never_asks_for_the_cache_list() {
     for strip in [OLDER_STRIP, OFFLINE_STRIP, NO_PICTURE_STRIP] {
         assert!(!shows(&h, strip), "{strip:?}");
     }
-    assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(asked(), 1);
 }
 
 /// The folder read again while the map page shows: the page closes (its marker may be

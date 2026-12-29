@@ -379,12 +379,11 @@ pub struct App {
     open_page: fn() -> Result<(), String>,
 }
 
-/// The map's newest game cache: the one the menus' last weekly check recorded, however
-/// old; it only reads that record (the menus' check is the one request for the list, and
-/// tells the map of a newer cache with [`DrawnMap::newest_known`]).
-pub(crate) fn map_newest(cache_dir: &Path) -> drawn_map::Newest {
-    let dir = menus::menus_dir(cache_dir);
-    Arc::new(move || menus::newest_recorded(&dir))
+/// The map's newest game cache (see [`menus::map_newest`]): the menus' weekly record,
+/// or with none, the map's own check with `caches_json`. The menus' check tells the map
+/// of a newer cache with [`DrawnMap::newest_known`].
+pub(crate) fn map_newest(cache_dir: &Path, caches_json: fn(&osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError>) -> drawn_map::Newest {
+    menus::map_newest(menus::menus_dir(cache_dir), caches_json, Arc::new(std::time::SystemTime::now))
 }
 
 impl App {
@@ -394,7 +393,7 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         // Only the real app goes online; every test has `styled`'s Offline.
         app.update = Updates::new(update::dir_for(&app.cache_dir), Arc::new(update::net::HttpWeb::new()));
-        app.drawn_map = DrawnMap::new(&app.cache_dir, Arc::new(osrs_map::OpenRs2Fetch::new()), map_newest(&app.cache_dir));
+        app.drawn_map = DrawnMap::new(&app.cache_dir, Arc::new(osrs_map::OpenRs2Fetch::new()), map_newest(&app.cache_dir, app.menus.source.caches_json));
         app.open_page = update::open::open_release_page;
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
