@@ -120,15 +120,24 @@ pub struct MenusJob {
 }
 
 /// The start-up check, on a background thread: is a newer cache than `saved`'s out?
-/// Within [`CHECK_EVERY`] of the last check (kept in `dir`) the answer is that check's,
-/// with nothing downloaded; otherwise `caches_json` is asked, with the last list's
-/// validators: "not modified" is the last check's finding again. Nothing is built.
+/// [`newest_cache`] says which is the newest. Nothing is built.
 pub fn check(
     dir: &Path,
     saved: &MenuIndex,
     now: SystemTime,
     caches_json: impl FnOnce(&Validators) -> Result<CachesJson, MenuError>,
 ) -> Result<Refreshed, Failed> {
+    let newest = newest_cache(dir, now, caches_json)?;
+    // The saved cache was the newest when it was built, so any other newest is newer.
+    Ok(if newest == saved.cache_id { Refreshed::UpToDate } else { Refreshed::Available(newest) })
+}
+
+/// The newest game cache on OpenRS2, as the weekly check finds it (the start-up check's
+/// and the map's, sharing one record): within [`CHECK_EVERY`] of the last check (kept in
+/// `dir`) that check's finding, with nothing downloaded; otherwise `caches_json` is
+/// asked, with the last list's validators ("not modified" is the last check's finding
+/// again), and the check is noted.
+pub fn newest_cache(dir: &Path, now: SystemTime, caches_json: impl FnOnce(&Validators) -> Result<CachesJson, MenuError>) -> Result<u32, Failed> {
     let last = last_check(dir);
     // A check from the future (the clock was turned back) is not trusted.
     let recent = last.as_ref().filter(|c| now.duration_since(c.at).is_ok_and(|age| age < CHECK_EVERY)).map(|c| c.newest);
@@ -151,8 +160,7 @@ pub fn check(
             }
         }
     };
-    // The saved cache was the newest when it was built, so any other newest is newer.
-    Ok(if newest == saved.cache_id { Refreshed::UpToDate } else { Refreshed::Available(newest) })
+    Ok(newest)
 }
 
 /// Writes `index` into `dir` (whole, with the app's one atomic write).
@@ -327,6 +335,23 @@ mod tests {
         // A check noted in the future (the clock went back) is not trusted.
         assert_eq!(check(&dir, &index(2778), t, |_: &Validators| changed(2780)), Ok(Refreshed::Available(2780)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The map asks for the newest cache from the same weekly record as the start-up
+    /// check: within the week, nothing is fetched.
+    #[test]
+    fn newest_cache_shares_the_weekly_record() {
+        let dir = scratch("newest");
+        let t = SystemTime::now();
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the week") };
+        assert_eq!(check(&dir, &index(2777), t, |_: &Validators| changed(2778)), Ok(Refreshed::Available(2778)));
+        assert_eq!(newest_cache(&dir, t + hours(WEEK - 1), never), Ok(2778));
+        // And a check of its own is the start-up check's record too.
+        let dir2 = scratch("newest-first");
+        assert_eq!(newest_cache(&dir2, t, |_: &Validators| changed(2779)), Ok(2779));
+        assert_eq!(check(&dir2, &index(2779), t + hours(1), never), Ok(Refreshed::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     /// After a week the list is asked for with the last list's validators; a 304 counts

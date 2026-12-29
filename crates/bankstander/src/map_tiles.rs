@@ -19,14 +19,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use osrs_items::IconError;
 
+use crate::backoff::Backoff;
 use crate::icons::{decode_sized, load_or_fetch_at, Cached, Done, Pool, RETRY_AFTER, STALE_FRAMES};
 
 /// Decoding threads.
@@ -42,12 +42,7 @@ pub(crate) const CACHE_CAP: u64 = 40 << 20;
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One map picture: region (`rx`, `ry`) on `floor` (0 to 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TileKey {
-    pub floor: u8,
-    pub rx: u8,
-    pub ry: u8,
-}
+pub use crate::drawn_map::TileKey;
 
 /// Gets a map picture's PNG (GitHub; tests use their own and never the network).
 pub(crate) type Fetch = fn(TileKey) -> Result<Vec<u8>, IconError>;
@@ -107,82 +102,6 @@ enum Fail {
 struct Running {
     pool: Pool<TileKey>,
     done: Receiver<(TileKey, Done<Result<egui::ColorImage, Fail>>)>,
-}
-
-/// Shared by the workers, so that offline the app doesn't keep asking: after a fetch
-/// fails (other than a 404), no tile is fetched until [`RETRY_AFTER`] has passed since,
-/// then one at a time; one that reaches the server ends the spell.
-#[derive(Default)]
-struct Backoff {
-    spell: Mutex<Spell>,
-    /// Offline spells that have ended.
-    recoveries: AtomicU64,
-}
-
-#[derive(Default)]
-struct Spell {
-    /// The last failure of the spell going on.
-    failed_at: Option<Instant>,
-    /// A fetch is trying whether the spell is over.
-    probing: bool,
-}
-
-impl Backoff {
-    /// Whether a fetch may go out at `now`: always outside a spell; in one, a single
-    /// fetch once [`RETRY_AFTER`] has passed since its last failure.
-    fn begin(&self, now: Instant) -> bool {
-        let Ok(mut s) = self.spell.lock() else { return true };
-        match s.failed_at {
-            None => true,
-            Some(at) if !s.probing && now.saturating_duration_since(at) >= RETRY_AFTER => {
-                s.probing = true;
-                true
-            }
-            Some(_) => false,
-        }
-    }
-
-    /// A fetch [`Backoff::begin`] let out ended: it `reached` the server (a picture or a
-    /// 404) or not. True when this failure starts a spell: the one to log.
-    fn end(&self, reached: bool, now: Instant) -> bool {
-        let Ok(mut s) = self.spell.lock() else { return false };
-        s.probing = false;
-        if reached {
-            if s.failed_at.take().is_some() {
-                self.recoveries.fetch_add(1, Ordering::SeqCst);
-            }
-            false
-        } else {
-            s.failed_at.replace(now).is_none()
-        }
-    }
-
-    fn recoveries(&self) -> u64 {
-        self.recoveries.load(Ordering::SeqCst)
-    }
-
-    /// `fetch(k)` if the spell lets it go out (else offline without asking); a failure
-    /// that starts a spell is logged.
-    fn fetch(&self, k: TileKey, fetch: Fetch) -> Result<Vec<u8>, IconError> {
-        if !self.begin(Instant::now()) {
-            return Err(IconError::Failed("offline: waiting before asking again".into()));
-        }
-        let r = match std::panic::catch_unwind(|| fetch(k)) {
-            Ok(r) => r,
-            Err(p) => {
-                self.end(false, Instant::now());
-                std::panic::resume_unwind(p)
-            }
-        };
-        if let Err(IconError::Failed(e)) = &r {
-            if self.end(false, Instant::now()) {
-                log::warn!("map pictures can't be fetched (asking again in {} s): {e}", RETRY_AFTER.as_secs());
-            }
-        } else if self.end(true, Instant::now()) {
-            log::info!("map pictures can be fetched again");
-        }
-        r
-    }
 }
 
 pub struct MapTiles {
@@ -294,7 +213,8 @@ impl MapTiles {
                 let epoch = backoff.recoveries();
                 let mut offline = false;
                 let fetched = |k| {
-                    let r = backoff.fetch(k, fetch);
+                    let held = || IconError::Failed("offline: waiting before asking again".into());
+                    let r = backoff.request("map pictures", || fetch(k), |e| matches!(e, IconError::Failed(_)), held);
                     offline = matches!(r, Err(IconError::Failed(_)));
                     r
                 };
@@ -758,23 +678,6 @@ mod tests {
         settle(&mut tiles, &ctx);
         assert_eq!(logged(), 2);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn backoff_spells() {
-        let b = Backoff::default();
-        let t = Instant::now();
-        assert!(b.begin(t));
-        assert!(b.end(false, t), "the first failure starts a spell");
-        assert!(!b.begin(t + Duration::from_secs(29)), "held back");
-        assert!(b.begin(t + RETRY_AFTER), "one tried");
-        assert!(!b.begin(t + RETRY_AFTER), "only one at a time");
-        assert!(!b.end(false, t + RETRY_AFTER), "the same spell");
-        assert!(!b.begin(t + RETRY_AFTER + Duration::from_secs(1)), "held back again");
-        assert!(b.begin(t + 2 * RETRY_AFTER));
-        assert!(!b.end(true, t + 2 * RETRY_AFTER));
-        assert_eq!(b.recoveries(), 1);
-        assert!(b.begin(t + 2 * RETRY_AFTER) && b.begin(t + 2 * RETRY_AFTER), "free again");
     }
 
     /// A cached file the decoder panics on is deleted and fetched afresh.

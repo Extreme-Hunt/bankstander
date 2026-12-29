@@ -1,0 +1,1196 @@
+//! The Highlights map drawn by the app from the game cache (`osrs_map`): region data
+//! fetched and decoded on [`FETCH_WORKERS`] threads, chunks drawn on [`DRAW_WORKERS`],
+//! at most [`MAX_UPLOADS`] chunk textures uploaded a frame; nothing of it on the UI
+//! thread.
+//!
+//! A region on screen at `px_per_tile` is drawn at the bucket `osrs_map::bucket_for`
+//! gives, in chunks of `osrs_map::chunk_tiles` tiles (at most 512 px a side), only those in
+//! view. While a chunk is drawn, a ready chunk of the same region and floor at another
+//! bucket covering it is shown instead (larger buckets first); "loading" only when a
+//! region shows nothing. A chunk is drawn as soon as its own region decodes, with the
+//! neighbours already in; each remembers the neighbours (in its version's index 5) it was
+//! drawn without within [`REACH`] tiles of its edge, asks for them after the regions in
+//! view, and is drawn again when one arrives, its old picture shown until then.
+//!
+//! The versions are opened once (successfully) on a fetch worker, and again when the
+//! menus learn of a newer cache ([`DrawnMap::newest_known`]); with none to draw from the
+//! map is offline (or has no picture, if the newest is refused) and tries again after
+//! [`RETRY_AFTER`]. A region not in index 5, or refused (in the good version and the
+//! previous), has no picture for the run; one that can't be fetched is offline, asked
+//! again after [`RETRY_AFTER`], and at once when the network is back. Only requests wait
+//! on the [`Backoff`]: what is on disk is read and drawn offline too.
+//!
+//! About [`MAX_TEXTURE_BYTES`] of chunk textures are kept and [`MAX_REGIONS_KEPT`]
+//! decoded regions (about 200 KB each), the least recently drawn let go first, never one
+//! drawn this frame or the last. The map's files are pruned once a run, off the UI thread.
+//! Nothing starts (no thread, no request, no prune) until a region is first asked for.
+
+// The Highlights map draws from it from the next change on; until then only the tests do.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use eframe::egui;
+use osrs_js5::{GroupInfo, Js5Error};
+use osrs_map::{bucket_for, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, SIDE};
+
+use crate::backoff::Backoff;
+use crate::icons::{Done, Pool, RETRY_AFTER, STALE_FRAMES};
+
+/// Threads fetching and decoding region data (so at most 2 requests in flight).
+const FETCH_WORKERS: usize = 2;
+/// Threads drawing chunks.
+const DRAW_WORKERS: usize = 2;
+/// Chunk textures uploaded a frame, at most.
+pub(crate) const MAX_UPLOADS: usize = 4;
+/// The chunk textures kept, in bytes, more only while more are drawn.
+pub(crate) const MAX_TEXTURE_BYTES: usize = 64 << 20;
+/// Decoded regions kept.
+pub(crate) const MAX_REGIONS_KEPT: usize = 64;
+/// How far past a chunk's edge its drawing reads, in tiles: the underlay blend's 5 (map
+/// scenes reach 3).
+const REACH: i32 = 5;
+
+/// One region of the map on one floor: region (`rx`, `ry`) on `floor` (0 to 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileKey {
+    pub floor: u8,
+    pub rx: u8,
+    pub ry: u8,
+}
+
+/// A picture to draw: the part `uv` of `tex` over `world`, in tiles (`min` the
+/// south-west corner: y grows north); `uv` is in the texture's own frame (row 0 north).
+#[derive(Clone)]
+pub struct Piece {
+    pub tex: egui::TextureHandle,
+    pub world: egui::Rect,
+    pub uv: egui::Rect,
+}
+
+/// What the map can draw for a region this frame.
+pub enum RegionState {
+    /// The pictures of the part shown that are in (maybe not all of it yet).
+    Ready(Vec<Piece>),
+    /// Being fetched, decoded or drawn, with nothing to show yet.
+    Loading,
+    /// No picture: not in the game's map data, or its data is refused.
+    NoPicture,
+    /// It couldn't be fetched; asked again after a while.
+    Offline,
+}
+
+/// The newest game cache id known (the menus' weekly check), asked off the UI thread.
+pub(crate) type Newest = Arc<dyn Fn() -> Option<u32> + Send + Sync>;
+
+/// Draws a chunk (`osrs_map::draw_chunk`; the tests swap it).
+type Draw = fn(&Defs, &Area, ChunkKey) -> Image;
+
+/// A region (`rx`, `ry`).
+type Rx = (u8, u8);
+
+/// A decoded region, from `version` (`older`: the previous one, the good one refusing it).
+struct Kept {
+    version: Arc<Version>,
+    region: Region,
+    older: bool,
+}
+
+/// What the UI and the workers share.
+#[derive(Default)]
+struct Shared {
+    /// The versions drawn from, with their generation (one more each time they change):
+    /// a region found with older ones is not kept.
+    versions: Mutex<(u64, Versions)>,
+    /// The decoded regions kept.
+    regions: Mutex<HashMap<Rx, Arc<Kept>>>,
+    /// The newest cache the menus learnt of (0: none).
+    known: AtomicU32,
+}
+
+/// `m`'s guard, also after a thread panicked holding it.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A fetch worker's job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Job {
+    Versions,
+    Region(u8, u8),
+}
+
+/// What a fetch worker found, with the backoff's recoveries when it began (an offline
+/// failure from a spell over since is not one).
+enum Fetched {
+    Versions(Result<Versions, MapError>, u64),
+    Region { found: Result<Found, MapError>, generation: u64, epoch: u64 },
+}
+
+/// A chunk drawn: its picture, the neighbours missing from it, and the version and
+/// `older` of its region.
+struct Drawn {
+    image: egui::ColorImage,
+    without: Vec<Rx>,
+    version: u32,
+    older: bool,
+}
+
+/// The workers and what they send back, once started.
+struct Running {
+    fetches: Pool<Job>,
+    fetched: Receiver<(Job, Done<Fetched>)>,
+    draws: Pool<ChunkKey>,
+    drawn: Receiver<(ChunkKey, Done<Option<Drawn>>)>,
+}
+
+/// An uploaded chunk.
+struct Chunk {
+    tex: egui::TextureHandle,
+    /// The last frame it was drawn in.
+    used: u64,
+    /// The neighbours it was drawn without (see [`Drawn`]).
+    without: Vec<Rx>,
+    version: u32,
+    older: bool,
+    /// To be drawn again (a neighbour arrived, the versions changed); shown meanwhile.
+    stale: bool,
+}
+
+/// [`osrs_map::Fetch`] through the [`Backoff`]: offline, requests wait; reads from disk
+/// never come here.
+struct Gated {
+    inner: Arc<dyn osrs_map::Fetch>,
+    backoff: Arc<Backoff>,
+}
+
+impl Gated {
+    fn request(&self, f: impl FnOnce() -> Result<Vec<u8>, Js5Error>) -> Result<Vec<u8>, Js5Error> {
+        let held = || Js5Error::Http("offline: waiting before asking again".into());
+        self.backoff.request("map data", f, |e| matches!(e, Js5Error::Http(_)), held)
+    }
+}
+
+impl osrs_map::Fetch for Gated {
+    fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, Js5Error> {
+        self.request(|| self.inner.reference_table(cache, index))
+    }
+
+    fn group(&self, cache: u32, index: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        self.request(|| self.inner.group(cache, index, g))
+    }
+}
+
+/// The fetch of an app built without the network (every test's): every request fails
+/// as offline.
+struct NoNetwork;
+
+impl osrs_map::Fetch for NoNetwork {
+    fn reference_table(&self, _: u32, _: u32) -> Result<Vec<u8>, Js5Error> {
+        Err(Js5Error::Http("no network".into()))
+    }
+
+    fn group(&self, _: u32, _: u32, _: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        Err(Js5Error::Http("no network".into()))
+    }
+}
+
+/// Every request fails as offline.
+pub(crate) fn no_network() -> Arc<dyn osrs_map::Fetch> {
+    Arc::new(NoNetwork)
+}
+
+pub struct DrawnMap {
+    /// The app's cache folder (the map's files in `<dir>/map`).
+    dir: PathBuf,
+    fetch: Arc<dyn osrs_map::Fetch>,
+    newest: Newest,
+    fetch_workers: usize,
+    draw: Draw,
+    /// Started at the first [`DrawnMap::get`].
+    running: Option<Running>,
+    shared: Arc<Shared>,
+    backoff: Arc<Backoff>,
+    /// The backoff's spells ended, as last seen: one more, and what was offline is asked
+    /// for again at once.
+    recoveries: u64,
+    /// The frame regions were last asked in.
+    frame: u64,
+    /// The versions drawn from, once opened.
+    versions: Option<Versions>,
+    /// The versions are to be opened (again): at first, after a failure or when a newer
+    /// cache is known.
+    versions_due: bool,
+    versions_asked: bool,
+    /// The last failure to open any version, and whether it was offline (else refused).
+    versions_failed: Option<(Instant, bool)>,
+    /// Regions queued or being fetched, with the last frame each was wanted in.
+    fetching: HashMap<Rx, u64>,
+    /// The last frame each kept region was used in.
+    region_used: HashMap<Rx, u64>,
+    /// No picture (absent or refused): not asked again this run.
+    none: HashSet<Rx>,
+    /// When each region last failed (offline): asked again after [`RETRY_AFTER`].
+    offline: HashMap<Rx, Instant>,
+    chunks: HashMap<ChunkKey, Chunk>,
+    /// Chunks queued, being drawn or waiting for upload, with the last frame each was
+    /// wanted in.
+    drawing: HashMap<ChunkKey, u64>,
+    /// Chunks drawn, waiting for upload (at most [`MAX_UPLOADS`] a frame).
+    uploads: VecDeque<(ChunkKey, Drawn)>,
+    /// The frame of the last upload, and the uploads in it.
+    uploaded: (u64, usize),
+    /// Chunks whose drawing panicked: not drawn again this run.
+    broken: HashSet<ChunkKey>,
+    /// The last frame a region from the previous version was shown in.
+    older_in: Option<u64>,
+}
+
+impl DrawnMap {
+    /// The map drawn from data cached under `cache_dir/map`, what is missing got with
+    /// `fetch` (the app: `osrs_map::OpenRs2Fetch`), the newest cache from `newest`. Starts
+    /// nothing: the workers start, and the files are pruned, at the first
+    /// [`DrawnMap::get`].
+    pub fn new(cache_dir: &Path, fetch: Arc<dyn osrs_map::Fetch>, newest: Newest) -> DrawnMap {
+        DrawnMap::with(cache_dir, fetch, newest, FETCH_WORKERS, osrs_map::draw_chunk)
+    }
+
+    fn with(cache_dir: &Path, fetch: Arc<dyn osrs_map::Fetch>, newest: Newest, fetch_workers: usize, draw: Draw) -> DrawnMap {
+        DrawnMap {
+            dir: cache_dir.to_path_buf(),
+            fetch,
+            newest,
+            fetch_workers,
+            draw,
+            running: None,
+            shared: Arc::default(),
+            backoff: Arc::default(),
+            recoveries: 0,
+            frame: 0,
+            versions: None,
+            versions_due: true,
+            versions_asked: false,
+            versions_failed: None,
+            fetching: HashMap::new(),
+            region_used: HashMap::new(),
+            none: HashSet::new(),
+            offline: HashMap::new(),
+            chunks: HashMap::new(),
+            drawing: HashMap::new(),
+            uploads: VecDeque::new(),
+            uploaded: (0, 0),
+            broken: HashSet::new(),
+            older_in: None,
+        }
+    }
+
+    /// What there is to draw of `key` this frame, `shown` (the world rect of this region
+    /// in view, in tiles, y north) at `px_per_tile` screen pixels a tile. Never blocks:
+    /// what is missing is queued.
+    pub fn get(&mut self, ctx: &egui::Context, key: TileKey, px_per_tile: f32, shown: egui::Rect) -> RegionState {
+        self.start();
+        self.collect(ctx);
+        self.ask_versions(ctx);
+        let frame = self.frame;
+        let r = (key.rx, key.ry);
+        let wanted = chunks_in(key, bucket_for(px_per_tile), shown);
+        if wanted.is_empty() {
+            return RegionState::Ready(Vec::new());
+        }
+        let (mut pieces, mut to_draw, mut need, mut older) = (Vec::new(), Vec::new(), Vec::new(), false);
+        for k in wanted {
+            if let Some(c) = self.chunks.get_mut(&k) {
+                c.used = frame;
+                older |= c.older;
+                need.extend_from_slice(&c.without);
+                if c.stale {
+                    to_draw.push(k);
+                }
+                pieces.push(piece(&c.tex, k, k));
+            } else {
+                to_draw.push(k);
+                pieces.extend(self.fallback(k, &mut older));
+            }
+        }
+        let loaded = lock(&self.shared.regions).get(&r).cloned();
+        if let Some(kept) = &loaded {
+            older |= kept.older;
+            self.touch_around(r);
+            for k in to_draw {
+                self.ask_draw(ctx, k);
+            }
+        } else if !to_draw.is_empty() {
+            self.ask_region(ctx, r, frame);
+        }
+        // Neighbours after the regions in view: wanted a frame back.
+        for nb in need {
+            if lock(&self.shared.regions).contains_key(&nb) {
+                self.region_used.insert(nb, frame);
+            } else {
+                self.ask_region(ctx, nb, frame.saturating_sub(1));
+            }
+        }
+        if older {
+            self.older_in = Some(frame);
+        }
+        if !pieces.is_empty() {
+            RegionState::Ready(pieces)
+        } else if self.none.contains(&r) {
+            RegionState::NoPicture
+        } else if self.versions.is_none() {
+            match self.versions_failed {
+                Some((_, true)) => RegionState::Offline,
+                Some((_, false)) => RegionState::NoPicture,
+                None => RegionState::Loading,
+            }
+        } else if self.offline.contains_key(&r) {
+            RegionState::Offline
+        } else {
+            RegionState::Loading
+        }
+    }
+
+    /// Whether the map is from an older game version: the newest is refused, or a region
+    /// shown this frame came from the previous version.
+    pub fn older(&self) -> bool {
+        self.versions.as_ref().is_some_and(|v| v.newest_refused) || self.older_in == Some(self.frame)
+    }
+
+    /// The menus learnt of a newer cache: the versions are opened again in the background
+    /// (what is drawn stays until they are).
+    pub fn newest_known(&mut self, cache_id: u32) {
+        self.shared.known.fetch_max(cache_id, Ordering::SeqCst);
+        self.versions_due = true;
+        self.versions_failed = None;
+    }
+
+    /// Whether anything is still being opened, fetched, drawn or uploaded (tests: the map
+    /// needs no repaints of its own, the workers ask for one when a job is done).
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.versions_asked || !self.fetching.is_empty() || !self.drawing.is_empty()
+    }
+
+    /// The workers, started (and the files pruned, on a thread of their own) if they
+    /// weren't.
+    fn start(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        let cache = self.dir.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = osrs_map::prune(&cache, osrs_map::CACHE_CAP) {
+                log::warn!("pruning the map's files: {e}");
+            }
+        });
+        let gated: Arc<dyn osrs_map::Fetch> = Arc::new(Gated { inner: Arc::clone(&self.fetch), backoff: Arc::clone(&self.backoff) });
+        let store = Store::new(&self.dir, gated);
+        let (tx, fetched) = channel();
+        let (shared, backoff, newest) = (Arc::clone(&self.shared), Arc::clone(&self.backoff), Arc::clone(&self.newest));
+        let fetches = Pool::start(self.fetch_workers, tx, move |job, _| {
+            let epoch = backoff.recoveries();
+            match job {
+                Job::Versions => {
+                    let known = Some(shared.known.load(Ordering::SeqCst)).filter(|&k| k != 0);
+                    let n = newest().max(known);
+                    Fetched::Versions(store.versions(n), epoch)
+                }
+                Job::Region(rx, ry) => {
+                    let (generation, vs) = lock(&shared.versions).clone();
+                    Fetched::Region { found: store.find_region(&vs, rx, ry), generation, epoch }
+                }
+            }
+        });
+        let (tx, drawn) = channel();
+        let (shared, draw) = (Arc::clone(&self.shared), self.draw);
+        let draws = Pool::start(DRAW_WORKERS, tx, move |k, _| draw_job(&shared, draw, k));
+        self.running = Some(Running { fetches, fetched, draws, drawn });
+    }
+
+    fn collect(&mut self, ctx: &egui::Context) {
+        let Some(running) = &self.running else { return };
+        let frame = ctx.cumulative_frame_nr();
+        if frame != self.frame {
+            self.frame = frame;
+            running.fetches.now(frame);
+            running.draws.now(frame);
+        }
+        let recoveries = self.backoff.recoveries();
+        if recoveries != self.recoveries {
+            // Back online: what failed is asked for again at once.
+            self.recoveries = recoveries;
+            self.offline.clear();
+            self.versions_failed = None;
+        }
+        self.receive();
+        self.upload(ctx);
+        self.evict();
+    }
+
+    /// Takes in what the workers sent back: versions and regions at once, drawn chunks
+    /// into the upload queue.
+    fn receive(&mut self) {
+        let Some(running) = &self.running else { return };
+        let fetched: Vec<_> = running.fetched.try_iter().collect();
+        let drawn: Vec<_> = running.drawn.try_iter().collect();
+        for (job, done) in fetched {
+            self.fetched(job, done);
+        }
+        for (k, done) in drawn {
+            match done {
+                Done::Ran(Some(d)) => self.uploads.push_back((k, d)),
+                // Its region was let go meanwhile: asked for again when shown.
+                Done::Ran(None) | Done::Dropped => {
+                    self.drawing.remove(&k);
+                }
+                Done::Panicked(e) => {
+                    log::warn!("map: drawing {k:?}: {e}");
+                    self.drawing.remove(&k);
+                    self.broken.insert(k);
+                }
+            }
+        }
+    }
+
+    fn fetched(&mut self, job: Job, done: Done<Fetched>) {
+        let now = Instant::now();
+        match (job, done) {
+            (Job::Versions, done) => {
+                self.versions_asked = false;
+                match done {
+                    Done::Ran(Fetched::Versions(Ok(vs), _)) => {
+                        self.versions_failed = None;
+                        self.adopt(vs);
+                    }
+                    Done::Ran(Fetched::Versions(Err(e), epoch)) => {
+                        self.versions_due = true;
+                        let offline = matches!(e, MapError::Offline(_));
+                        // Offline in a spell that ended meanwhile: opened again at once.
+                        if !offline || epoch == self.recoveries {
+                            self.versions_failed = Some((now, offline));
+                        }
+                        if !offline {
+                            log::warn!("map: no game version to draw from: {e}");
+                        }
+                    }
+                    Done::Panicked(e) => {
+                        log::warn!("map: opening the versions: {e}");
+                        self.versions_due = true;
+                        self.versions_failed = Some((now, true));
+                    }
+                    Done::Ran(Fetched::Region { .. }) | Done::Dropped => self.versions_due = true,
+                }
+            }
+            (Job::Region(rx, ry), done) => {
+                let r = (rx, ry);
+                self.fetching.remove(&r);
+                let generation = lock(&self.shared.versions).0;
+                match done {
+                    Done::Ran(Fetched::Region { generation: g, .. }) if g != generation => {}
+                    Done::Ran(Fetched::Region { found: Ok(Found::Here { version, region, older }), .. }) => {
+                        self.offline.remove(&r);
+                        let id = version.cache_id;
+                        lock(&self.shared.regions).insert(r, Arc::new(Kept { version, region, older }));
+                        self.region_used.insert(r, self.frame);
+                        for c in self.chunks.values_mut().filter(|c| c.version == id && c.without.contains(&r)) {
+                            c.stale = true;
+                        }
+                    }
+                    Done::Ran(Fetched::Region { found: Ok(Found::Absent), .. }) => self.no_picture(r),
+                    Done::Ran(Fetched::Region { found: Err(MapError::Refused(e)), .. }) => {
+                        log::warn!("map: region {rx}_{ry}: {e}");
+                        self.no_picture(r);
+                    }
+                    // Offline in a spell that ended meanwhile: asked for again at the next get.
+                    Done::Ran(Fetched::Region { found: Err(MapError::Offline(_)), epoch, .. }) if epoch != self.recoveries => {}
+                    Done::Ran(Fetched::Region { found: Err(MapError::Offline(_)), .. }) => {
+                        self.offline.insert(r, now);
+                    }
+                    Done::Panicked(e) => {
+                        log::warn!("map: region {rx}_{ry}: {e}");
+                        self.offline.insert(r, now);
+                    }
+                    Done::Ran(Fetched::Versions(..)) | Done::Dropped => {}
+                }
+            }
+        }
+    }
+
+    /// Region `r` has no picture this run; any chunk of it drawn before is let go.
+    fn no_picture(&mut self, r: Rx) {
+        self.offline.remove(&r);
+        self.none.insert(r);
+        self.chunks.retain(|k, _| (k.rx, k.ry) != r);
+    }
+
+    /// Takes `vs` as the versions drawn from. When they changed (a newer cache adopted),
+    /// the regions are read again and every chunk drawn again, each shown until then.
+    fn adopt(&mut self, vs: Versions) {
+        let ids = |v: &Versions| (v.good.as_ref().map(|g| g.cache_id), v.previous.as_ref().map(|p| p.cache_id), v.previous_id);
+        let changed = self.versions.as_ref().is_none_or(|old| ids(old) != ids(&vs));
+        let mut shared = lock(&self.shared.versions);
+        if changed {
+            shared.0 += 1;
+            if self.versions.is_some() {
+                lock(&self.shared.regions).clear();
+                self.region_used.clear();
+                self.none.clear();
+                self.offline.clear();
+                for c in self.chunks.values_mut() {
+                    c.stale = true;
+                }
+            }
+        }
+        shared.1 = vs.clone();
+        drop(shared);
+        self.versions = Some(vs);
+    }
+
+    /// Opens the versions if they are due (and not waiting after a failure).
+    fn ask_versions(&mut self, ctx: &egui::Context) {
+        let Some(running) = &self.running else { return };
+        if self.versions_asked {
+            running.fetches.want(Job::Versions, true, self.frame);
+        } else if self.versions_due && self.versions_failed.is_none_or(|(at, _)| at.elapsed() >= RETRY_AFTER) {
+            running.fetches.ask(ctx, Job::Versions, true, self.frame);
+            self.versions_due = false;
+            self.versions_asked = true;
+        }
+    }
+
+    /// Queues region `r`, wanted in frame `wanted`, unless it is known to have no
+    /// picture, failed lately, or there are no versions yet.
+    fn ask_region(&mut self, ctx: &egui::Context, r: Rx, wanted: u64) {
+        let Some(running) = &self.running else { return };
+        if self.versions.is_none() || self.none.contains(&r) {
+            return;
+        }
+        if let Some(w) = self.fetching.get_mut(&r) {
+            if *w < wanted {
+                *w = wanted;
+                running.fetches.want(Job::Region(r.0, r.1), true, wanted);
+            }
+            return;
+        }
+        if self.offline.get(&r).is_some_and(|at| at.elapsed() < RETRY_AFTER) {
+            return;
+        }
+        running.fetches.ask(ctx, Job::Region(r.0, r.1), true, wanted);
+        self.fetching.insert(r, wanted);
+    }
+
+    /// Queues chunk `k` to be drawn, or says this frame still wants it.
+    fn ask_draw(&mut self, ctx: &egui::Context, k: ChunkKey) {
+        let Some(running) = &self.running else { return };
+        if self.broken.contains(&k) {
+            return;
+        }
+        match self.drawing.get_mut(&k) {
+            Some(w) => {
+                *w = self.frame;
+                running.draws.want(k, true, self.frame);
+            }
+            None => {
+                running.draws.ask(ctx, k, true, self.frame);
+                self.drawing.insert(k, self.frame);
+            }
+        }
+    }
+
+    /// Region `r` and its neighbours kept are used this frame.
+    fn touch_around(&mut self, r: Rx) {
+        let regions = lock(&self.shared.regions);
+        for dx in 0..3 {
+            for dy in 0..3 {
+                if let Some(nb) = neighbour(r, dx, dy).filter(|nb| regions.contains_key(nb)) {
+                    self.region_used.insert(nb, self.frame);
+                }
+            }
+        }
+    }
+
+    /// The pieces of a ready chunk at another bucket covering `k` (larger buckets first),
+    /// cropped to `k`: one chunk at a smaller bucket, or all of those at a larger one.
+    fn fallback(&mut self, k: ChunkKey, older: &mut bool) -> Vec<Piece> {
+        let n = u32::from(chunk_tiles(k.bucket));
+        let (x0, y0) = (u32::from(k.cx) * n, u32::from(k.cy) * n);
+        for &b in BUCKETS.iter().rev().filter(|&&b| b != k.bucket) {
+            let m = u32::from(chunk_tiles(b));
+            let span = (n / m).max(1);
+            let covering: Vec<ChunkKey> =
+                (0..span).flat_map(|i| (0..span).map(move |j| ChunkKey { bucket: b, cx: (x0 / m + i) as u8, cy: (y0 / m + j) as u8, ..k })).collect();
+            if covering.iter().all(|c| self.chunks.contains_key(c)) {
+                let frame = self.frame;
+                return covering
+                    .iter()
+                    .filter_map(|c| {
+                        let chunk = self.chunks.get_mut(c)?;
+                        chunk.used = frame;
+                        *older |= chunk.older;
+                        Some(piece(&chunk.tex, *c, k))
+                    })
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Uploads drawn chunks, at most [`MAX_UPLOADS`] a frame (a repaint asked for while
+    /// more wait); one no frame asked for lately is let go.
+    fn upload(&mut self, ctx: &egui::Context) {
+        let frame = self.frame;
+        if self.uploaded.0 != frame {
+            self.uploaded = (frame, 0);
+        }
+        while self.uploaded.1 < MAX_UPLOADS {
+            let Some((k, d)) = self.uploads.pop_front() else { break };
+            let wanted = self.drawing.remove(&k).unwrap_or(0);
+            if frame.saturating_sub(wanted) > STALE_FRAMES {
+                continue;
+            }
+            // A neighbour that arrived while it was drawn: drawn again.
+            let stale = {
+                let regions = lock(&self.shared.regions);
+                d.without.iter().any(|nb| regions.get(nb).is_some_and(|r| r.version.cache_id == d.version))
+            };
+            let name = format!("map-{}-{}-{}-{}-{}-{}", k.floor, k.rx, k.ry, k.bucket, k.cx, k.cy);
+            let tex = ctx.load_texture(name, d.image, egui::TextureOptions::LINEAR);
+            self.chunks.insert(k, Chunk { tex, used: frame, without: d.without, version: d.version, older: d.older, stale });
+            self.uploaded.1 += 1;
+        }
+        if !self.uploads.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Lets go of the least recently drawn chunk textures over [`MAX_TEXTURE_BYTES`] and
+    /// regions over [`MAX_REGIONS_KEPT`], but never one drawn this frame or the last (a
+    /// frame asks for its regions one by one, so those not asked yet this frame were drawn
+    /// the last): a map showing more keeps them all.
+    fn evict(&mut self) {
+        let frame = self.frame;
+        let old = |used: u64| used.saturating_add(1) < frame;
+        let mut bytes = self.texture_bytes();
+        while bytes > MAX_TEXTURE_BYTES {
+            let Some(k) = self.chunks.iter().filter(|(_, c)| old(c.used)).min_by_key(|(_, c)| c.used).map(|(k, _)| *k) else { break };
+            if let Some(c) = self.chunks.remove(&k) {
+                bytes = bytes.saturating_sub(c.tex.byte_size());
+            }
+        }
+        let mut regions = lock(&self.shared.regions);
+        while regions.len() > MAX_REGIONS_KEPT {
+            let used = |r: &Rx| self.region_used.get(r).copied().unwrap_or(0);
+            let Some(r) = regions.keys().filter(|r| old(used(r))).min_by_key(|r| used(r)).copied() else { break };
+            regions.remove(&r);
+            self.region_used.remove(&r);
+        }
+    }
+
+    /// The bytes of the chunk textures kept.
+    fn texture_bytes(&self) -> usize {
+        self.chunks.values().map(|c| c.tex.byte_size()).sum()
+    }
+
+    #[cfg(test)]
+    fn neighbour_pending(&self, r: Rx) -> bool {
+        self.fetching.contains_key(&r)
+    }
+
+    #[cfg(test)]
+    fn region_loaded(&self, r: Rx) -> bool {
+        lock(&self.shared.regions).contains_key(&r)
+    }
+
+    #[cfg(test)]
+    fn waiting_uploads(&self) -> usize {
+        self.uploads.len()
+    }
+}
+
+/// The chunks of `key` at `bucket` that `shown` (world tiles) touches.
+fn chunks_in(key: TileKey, bucket: u16, shown: egui::Rect) -> Vec<ChunkKey> {
+    let n = chunk_tiles(bucket);
+    let per = (SIDE / usize::from(n)) as f32;
+    let span = |lo: f32, hi: f32, base: u8| {
+        let base = f32::from(base) * SIDE as f32;
+        let a = ((lo - base) / f32::from(n)).floor().clamp(0.0, per);
+        let b = ((hi - base) / f32::from(n)).ceil().clamp(a, per);
+        (a as u8)..(b as u8)
+    };
+    let (xs, ys) = (span(shown.min.x, shown.max.x, key.rx), span(shown.min.y, shown.max.y, key.ry));
+    xs.flat_map(|cx| ys.clone().map(move |cy| ChunkKey { floor: key.floor, rx: key.rx, ry: key.ry, bucket, cx, cy })).collect()
+}
+
+/// The world rect of chunk `k`, in tiles (y north).
+fn chunk_rect(k: ChunkKey) -> egui::Rect {
+    let n = f32::from(chunk_tiles(k.bucket));
+    let side = SIDE as f32;
+    let min = egui::pos2(f32::from(k.rx) * side + f32::from(k.cx) * n, f32::from(k.ry) * side + f32::from(k.cy) * n);
+    egui::Rect::from_min_size(min, egui::vec2(n, n))
+}
+
+/// The part of chunk `c`'s picture `tex` that lies on chunk `k`.
+fn piece(tex: &egui::TextureHandle, c: ChunkKey, k: ChunkKey) -> Piece {
+    let whole = chunk_rect(c);
+    let part = whole.intersect(chunk_rect(k));
+    let (w, h) = (whole.width(), whole.height());
+    // The texture's row 0 is north: v runs down from the chunk's north edge.
+    let uv = egui::Rect::from_min_max(
+        egui::pos2((part.min.x - whole.min.x) / w, (whole.max.y - part.max.y) / h),
+        egui::pos2((part.max.x - whole.min.x) / w, (whole.max.y - part.min.y) / h),
+    );
+    Piece { tex: tex.clone(), world: part, uv }
+}
+
+/// The region `dx - 1` east and `dy - 1` north of `r`, if there is one.
+fn neighbour(r: Rx, dx: usize, dy: usize) -> Option<Rx> {
+    let x = u8::try_from(i32::from(r.0) + dx as i32 - 1).ok()?;
+    let y = u8::try_from(i32::from(r.1) + dy as i32 - 1).ok()?;
+    Some((x, y))
+}
+
+/// A draw worker's job: chunk `k` of its region, with the neighbours of the same version
+/// kept; `None` when the region itself is not kept (any more).
+fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
+    let near: [[Option<Arc<Kept>>; 3]; 3] = {
+        let regions = lock(&shared.regions);
+        std::array::from_fn(|dx| std::array::from_fn(|dy| neighbour((k.rx, k.ry), dx, dy).and_then(|nb| regions.get(&nb).cloned())))
+    };
+    let centre = near[1][1].clone()?;
+    let v = &centre.version;
+    let n = i32::from(chunk_tiles(k.bucket));
+    let (x0, y0) = (i32::from(k.cx) * n, i32::from(k.cy) * n);
+    let side = SIDE as i32;
+    // Whether the chunk's tiles, REACH beyond its edges, reach into column (or row) `d`.
+    let reaches = |d: usize, lo: i32| match d {
+        0 => lo - REACH < 0,
+        1 => true,
+        _ => lo + n + REACH > side,
+    };
+    let mut regions: [[Option<&Region>; 3]; 3] = [[None; 3]; 3];
+    let mut without = Vec::new();
+    for dx in 0..3 {
+        for dy in 0..3 {
+            let same = near[dx][dy].as_ref().filter(|r| r.version.cache_id == v.cache_id);
+            regions[dx][dy] = same.map(|r| &r.region);
+            if same.is_none() && reaches(dx, x0) && reaches(dy, y0) {
+                if let Some(nb) = neighbour((k.rx, k.ry), dx, dy).filter(|nb| v.has_region(nb.0, nb.1)) {
+                    without.push(nb);
+                }
+            }
+        }
+    }
+    let image = draw(&v.defs, &Area { regions }, k);
+    let size = [image.width as usize, image.height as usize];
+    Some(Drawn { image: egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba), without, version: v.cache_id, older: centre.older })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::RETRY_AFTER;
+    use crate::test_support::{wait_until, Gate};
+    use osrs_map::testutil::{def_groups, fake_region, fake_region_files, locs, terrain, FakeFetch, FakeRegion};
+    use osrs_map::{chunk_tiles, draw_chunk, region_id, Store, Tile};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bankstander-drawn-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// A region whose ground is underlay 0 at one tile.
+    fn plain(rx: u8, ry: u8) -> FakeRegion {
+        fake_region(rx, ry, &[(0, 1, 1, Tile { underlay: Some(0), ..Tile::default() })], &[])
+    }
+
+    /// A region the decoder refuses: its terrain ends in two bytes past it.
+    fn trailing(rx: u8, ry: u8) -> FakeRegion {
+        let mut t = terrain(&[]);
+        t.extend([0, 0]);
+        fake_region_files(rx, ry, &t, &locs(&[]))
+    }
+
+    /// An in-memory OpenRS2 with cache 7 holding `regions`.
+    fn cache_7(regions: &[FakeRegion]) -> Arc<FakeFetch> {
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), regions);
+        fetch
+    }
+
+    fn newest(id: Option<u32>) -> Newest {
+        Arc::new(move || id)
+    }
+
+    fn key(rx: u8, ry: u8) -> TileKey {
+        TileKey { floor: 0, rx, ry }
+    }
+
+    /// The world rect of tiles `x0..x1`, `y0..y1` of region (`rx`, `ry`).
+    fn tiles(rx: u8, ry: u8, x0: f32, y0: f32, x1: f32, y1: f32) -> egui::Rect {
+        let (bx, by) = (f32::from(rx) * 64.0, f32::from(ry) * 64.0);
+        egui::Rect::from_min_max(egui::pos2(bx + x0, by + y0), egui::pos2(bx + x1, by + y1))
+    }
+
+    fn whole(rx: u8, ry: u8) -> egui::Rect {
+        tiles(rx, ry, 0.0, 0.0, 64.0, 64.0)
+    }
+
+    fn next_frame(ctx: &egui::Context) {
+        let _ = crate::test_support::run_ui(ctx, Default::default(), |_| {});
+    }
+
+    fn pieces(s: &RegionState) -> Option<&[Piece]> {
+        match s {
+            RegionState::Ready(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn name(s: &RegionState) -> &'static str {
+        match s {
+            RegionState::Ready(_) => "Ready",
+            RegionState::Loading => "Loading",
+            RegionState::NoPicture => "NoPicture",
+            RegionState::Offline => "Offline",
+        }
+    }
+
+    /// Frames of the map showing `shown` of `k` at `ppt`, until nothing is loading; the
+    /// last frame's state.
+    fn show(m: &mut DrawnMap, ctx: &egui::Context, k: TileKey, ppt: f32, shown: egui::Rect) -> RegionState {
+        let mut state = RegionState::Loading;
+        wait_until("the drawn map still busy", || {
+            next_frame(ctx);
+            state = m.get(ctx, k, ppt, shown);
+            !m.busy()
+        });
+        state
+    }
+
+    /// The chunk at `bucket` whose south-west tile is `x`, `y` of region 50_50.
+    fn chunk(bucket: u16, x: u8, y: u8) -> ChunkKey {
+        let n = chunk_tiles(bucket);
+        ChunkKey { floor: 0, rx: 50, ry: 50, bucket, cx: x / n, cy: y / n }
+    }
+
+    /// Building one starts nothing: no thread, no request, no prune.
+    #[test]
+    fn nothing_runs_until_a_region_is_asked_for() {
+        let dir = tmp_dir("idle");
+        let fetch = cache_7(&[plain(50, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch.clone(), Arc::new(|| -> Option<u32> { panic!("asked for the newest cache") }));
+        let ctx = egui::Context::default();
+        m.collect(&ctx);
+        m.newest_known(9);
+        assert!(m.running.is_none() && !m.busy() && !m.older());
+        assert!(!dir.exists(), "nothing written or pruned");
+        assert_eq!(fetch.requests(), 0);
+    }
+
+    #[test]
+    fn region_is_drawn_in_pieces_covering_what_is_shown() {
+        let dir = tmp_dir("pieces");
+        let mut m = DrawnMap::new(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let shown = tiles(50, 50, 10.0, 20.0, 29.0, 31.0);
+        let state = show(&mut m, &ctx, key(50, 50), 126.0, shown);
+        let p = pieces(&state).unwrap_or_else(|| panic!("{}", name(&state)));
+        // Bucket 128: chunks of 4 tiles, 512 px; x 8..32, y 20..32.
+        let mut mins: Vec<(i32, i32)> = p.iter().map(|p| (p.world.min.x as i32, p.world.min.y as i32)).collect();
+        mins.sort();
+        let mut want = Vec::new();
+        for x in (8..32).step_by(4) {
+            for y in (20..32).step_by(4) {
+                want.push((3200 + x, 3200 + y));
+            }
+        }
+        assert_eq!(mins, want);
+        for p in p {
+            assert_eq!((p.world.width(), p.world.height()), (4.0, 4.0));
+            assert_eq!(p.tex.resolution(), [512, 512]);
+            assert_eq!(p.uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Group requests of a [`FakeFetch`], the one for `group` waiting at `gate`.
+    struct GatedGroup {
+        inner: Arc<FakeFetch>,
+        gate: &'static Gate,
+        group: u32,
+    }
+
+    impl osrs_map::Fetch for GatedGroup {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            if index == 5 && g.id == self.group {
+                self.gate.pass();
+            }
+            self.inner.group(cache, index, g)
+        }
+    }
+
+    /// Review focus 1: a chunk drawn before its east neighbour arrived is drawn again
+    /// when it does, its old picture shown meanwhile; a chunk far from that edge is not.
+    #[test]
+    fn neighbour_arrival_redraws_edge_chunk() {
+        static GATE: Gate = Gate::new();
+        static DRAWN: Mutex<Vec<ChunkKey>> = Mutex::new(Vec::new());
+        fn counted(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+            DRAWN.lock().unwrap().push(k);
+            draw_chunk(defs, area, k)
+        }
+        let draws = |k: ChunkKey| DRAWN.lock().unwrap().iter().filter(|&&d| d == k).count();
+        let dir = tmp_dir("neighbour");
+        let fetch = Arc::new(GatedGroup { inner: cache_7(&[plain(50, 50), plain(51, 50)]), gate: &GATE, group: region_id(51, 50) });
+        let mut m = DrawnMap::with(&dir, fetch, newest(Some(7)), FETCH_WORKERS, counted);
+        let ctx = egui::Context::default();
+        let (edge, far) = (chunk(128, 60, 28), chunk(128, 40, 28));
+        let shown = tiles(50, 50, 40.0, 28.0, 64.0, 32.0);
+        wait_until("drawn without the east neighbour", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 128.0, shown);
+            pieces(&s).is_some_and(|p| p.len() == 6) && m.neighbour_pending((51, 50))
+        });
+        assert_eq!((draws(edge), draws(far)), (1, 1));
+        GATE.open();
+        wait_until("the edge drawn again", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 128.0, shown);
+            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(6), "the old pictures stay until the new are in");
+            !m.busy() && draws(edge) == 2
+        });
+        assert_eq!(draws(far), 1, "far from the edge: not drawn again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review focus 4: zoomed in past a bucket, the chunk drawn at the old bucket is shown
+    /// (the part of it in view) until the new ones are in; never "loading".
+    #[test]
+    fn zoom_change_keeps_old_bucket_until_new_ready() {
+        static GATE: Gate = Gate::new();
+        fn gated(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+            if k.bucket == 128 {
+                GATE.pass();
+            }
+            draw_chunk(defs, area, k)
+        }
+        let dir = tmp_dir("zoom");
+        let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, gated);
+        let ctx = egui::Context::default();
+        let state = show(&mut m, &ctx, key(50, 50), 16.0, tiles(50, 50, 0.0, 0.0, 32.0, 32.0));
+        assert_eq!(pieces(&state).map(<[Piece]>::len), Some(1));
+        let shown = tiles(50, 50, 8.0, 8.0, 16.0, 16.0);
+        for _ in 0..10 {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 128.0, shown);
+            let p = pieces(&s).unwrap_or_else(|| panic!("{} while the new bucket is drawn", name(&s)));
+            for p in p {
+                assert_eq!(p.tex.resolution(), [512, 512], "the bucket-16 chunk");
+                assert_eq!((p.world.width(), p.world.height()), (4.0, 4.0), "cropped to a new chunk");
+                // Tile 8..12 of the 32-tile chunk: a quarter in; row 0 north.
+                assert!(p.uv.width() == 0.125 && p.uv.height() == 0.125, "{:?}", p.uv);
+            }
+            assert_eq!(p.len(), 4);
+        }
+        // The chunk with tiles 8..12 east and 12..16 north is a quarter in from the west
+        // and three eighths down from the north edge.
+        let s = m.get(&ctx, key(50, 50), 128.0, shown);
+        let p = pieces(&s).unwrap().iter().find(|p| p.world.min == egui::pos2(3208.0, 3212.0)).unwrap();
+        assert_eq!(p.uv, egui::Rect::from_min_max(egui::pos2(0.25, 0.5), egui::pos2(0.375, 0.625)));
+        GATE.open();
+        wait_until("the new bucket drawn", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 128.0, shown);
+            let p = pieces(&s).unwrap_or_else(|| panic!("{}", name(&s)));
+            p.len() == 4 && p.iter().all(|p| p.uv.width() == 1.0)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review focus 3: offline with a good version and the region on disk, the map draws
+    /// with no request and no strip.
+    #[test]
+    fn offline_with_cache_draws_without_asking() {
+        let dir = tmp_dir("offline-cached");
+        let mut first = DrawnMap::new(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut first, &ctx, key(50, 50), 8.0, whole(50, 50))).is_some());
+        drop(first);
+        let mut m = DrawnMap::new(&dir, no_network(), newest(None));
+        let ctx = egui::Context::default();
+        let state = show(&mut m, &ctx, key(50, 50), 8.0, whole(50, 50));
+        assert!(pieces(&state).is_some_and(|p| !p.is_empty()), "{}", name(&state));
+        assert!(!m.older());
+        assert!(m.backoff.spell.lock().unwrap().failed_at.is_none(), "no request made (each would have failed)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review focus 5: a region not in index 5, or one that doesn't decode, has no
+    /// picture, and is not asked for again this run.
+    #[test]
+    fn absent_and_refused_regions_are_no_picture() {
+        let dir = tmp_dir("absent");
+        let fetch = cache_7(&[plain(50, 50), trailing(52, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        for (rx, ry) in [(10, 10), (52, 50)] {
+            let state = show(&mut m, &ctx, key(rx, ry), 8.0, whole(rx, ry));
+            assert!(matches!(state, RegionState::NoPicture), "{rx}_{ry}: {}", name(&state));
+        }
+        let before = fetch.requests();
+        for _ in 0..3 {
+            next_frame(&ctx);
+            for (rx, ry) in [(10, 10), (52, 50)] {
+                assert!(matches!(m.get(&ctx, key(rx, ry), 8.0, whole(rx, ry)), RegionState::NoPicture));
+            }
+            assert!(!m.busy(), "not asked again");
+        }
+        assert_eq!(fetch.requests(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uploads_at_most_four_per_frame() {
+        let dir = tmp_dir("uploads");
+        let mut m = DrawnMap::new(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)));
+        let ctx = egui::Context::default();
+        // Bucket 128: 5 × 2 chunks.
+        let shown = tiles(50, 50, 0.0, 0.0, 20.0, 8.0);
+        wait_until("the region read", || {
+            m.get(&ctx, key(50, 50), 128.0, shown);
+            m.region_loaded((50, 50))
+        });
+        m.get(&ctx, key(50, 50), 128.0, shown);
+        wait_until("all ten drawn", || {
+            m.receive();
+            m.waiting_uploads() == 10
+        });
+        let count = |m: &mut DrawnMap| pieces(&m.get(&ctx, key(50, 50), 128.0, shown)).map_or(0, <[Piece]>::len);
+        assert_eq!(count(&mut m), 4, "one frame: four uploaded");
+        assert_eq!(count(&mut m), 4, "the same frame: no more");
+        next_frame(&ctx);
+        assert_eq!(count(&mut m), 8);
+        next_frame(&ctx);
+        assert_eq!(count(&mut m), 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// More than `MAX_TEXTURE_BYTES` of chunks shown are all kept; once fewer are shown,
+    /// the bytes come back under it, those shown kept.
+    #[test]
+    fn texture_cap_keeps_those_drawn() {
+        fn blank(_: &Defs, _: &Area, k: ChunkKey) -> Image {
+            let side = u32::from(chunk_tiles(k.bucket)) * u32::from(k.bucket);
+            Image { width: side, height: side, rgba: vec![255; (side * side * 4) as usize] }
+        }
+        let dir = tmp_dir("cap");
+        let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, blank);
+        let ctx = egui::Context::default();
+        // 9 × 8 chunks of 1 MiB.
+        let many = tiles(50, 50, 0.0, 0.0, 36.0, 32.0);
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 128.0, many)).map(<[Piece]>::len), Some(72));
+        for _ in 0..3 {
+            next_frame(&ctx);
+            assert_eq!(pieces(&m.get(&ctx, key(50, 50), 128.0, many)).map(<[Piece]>::len), Some(72), "all kept while shown");
+        }
+        assert!(m.texture_bytes() > MAX_TEXTURE_BYTES);
+        let few = tiles(50, 50, 0.0, 0.0, 4.0, 12.0);
+        for _ in 0..3 {
+            next_frame(&ctx);
+            assert_eq!(pieces(&m.get(&ctx, key(50, 50), 128.0, few)).map(<[Piece]>::len), Some(3));
+        }
+        assert!(m.texture_bytes() <= MAX_TEXTURE_BYTES, "back under the cap: {}", m.texture_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_when_newest_refused_or_region_from_previous() {
+        // Cache 8's overlays don't decode (an opcode this app doesn't know).
+        let dir = tmp_dir("older-refused");
+        let fetch = cache_7(&[plain(50, 50)]);
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        let mut odd = def_groups();
+        odd.config.groups[1].files = vec![0];
+        odd.overlays = vec![9, 0];
+        fetch.add_cache(8, &odd, &[plain(50, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(8)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 8.0, whole(50, 50))).is_some());
+        assert!(m.older(), "the newest refused");
+
+        // Cache 8 refuses 50_50, which comes from 7; 51_50 is cache 8's own.
+        let dir2 = tmp_dir("older-previous");
+        let fetch = cache_7(&[plain(50, 50), plain(51, 50)]);
+        Store::new(&dir2, fetch.clone()).versions(Some(7)).unwrap();
+        fetch.add_cache(8, &def_groups(), &[trailing(50, 50), plain(51, 50)]);
+        let mut m = DrawnMap::new(&dir2, fetch, newest(Some(8)));
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 8.0, whole(50, 50))).is_some());
+        assert!(m.older(), "a region shown from the previous version");
+        assert!(pieces(&show(&mut m, &ctx, key(51, 50), 8.0, whole(51, 50))).is_some());
+        assert!(!m.older(), "none shown from the previous version this frame");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Offline, the workers don't keep asking: after a failure no region is fetched for
+    /// 30 s, then one; when it gets through, the rest are asked for at once. Regions on
+    /// disk are read meanwhile.
+    #[test]
+    fn offline_backoff_asks_one_then_resumes() {
+        let dir = tmp_dir("backoff");
+        let regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        let fetch = cache_7(&regions);
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap(); // 50_50 on disk
+        fetch.set_offline_to(5, true);
+        let mut m = DrawnMap::with(&dir, fetch.clone(), newest(Some(7)), 1, draw_chunk);
+        let ctx = egui::Context::default();
+        let keys: Vec<TileKey> = (51..56).map(|rx| key(rx, 50)).collect();
+        let ask_all = |m: &mut DrawnMap| {
+            wait_until("regions still loading", || {
+                next_frame(&ctx);
+                for &k in &keys {
+                    m.get(&ctx, k, 4.0, whole(k.rx, k.ry));
+                }
+                !m.busy()
+            });
+        };
+        let states = |m: &mut DrawnMap| -> Vec<&'static str> { keys.iter().map(|&k| name(&m.get(&ctx, k, 4.0, whole(k.rx, k.ry)))).collect() };
+        // 30 s on, for the spell and for each region.
+        let later = |m: &mut DrawnMap| {
+            m.backoff.spell.lock().unwrap().failed_at = Some(Instant::now() - RETRY_AFTER);
+            for at in m.offline.values_mut() {
+                *at = Instant::now() - RETRY_AFTER;
+            }
+        };
+        let base = fetch.requests_to(5);
+        ask_all(&mut m);
+        assert_eq!(fetch.requests_to(5) - base, 1, "one failure, the others held back");
+        assert_eq!(states(&mut m), ["Offline"; 5]);
+        // Read from disk though the backoff holds requests.
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50))).is_some());
+        later(&mut m);
+        ask_all(&mut m);
+        assert_eq!(fetch.requests_to(5) - base, 2, "30 s on, one region is tried");
+        assert_eq!(states(&mut m), ["Offline"; 5]);
+        // Back online: the one tried gets through, then the rest.
+        fetch.set_offline_to(5, false);
+        later(&mut m);
+        ask_all(&mut m);
+        ask_all(&mut m);
+        assert_eq!(states(&mut m), ["Ready"; 5], "all fetched once back online");
+        assert_eq!(fetch.requests_to(5) - base, 2 + keys.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

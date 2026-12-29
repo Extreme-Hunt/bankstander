@@ -435,6 +435,8 @@ dependencies = [
  "osrs-fonts",
  "osrs-formats",
  "osrs-items",
+ "osrs-js5",
+ "osrs-map",
  "osrs-menus",
  "osrs-sync",
  "rfd",

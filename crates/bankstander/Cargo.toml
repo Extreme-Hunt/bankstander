@@ -21,6 +21,10 @@ osrs-sync = { path = "../osrs-sync" }
 osrs-items = { path = "../osrs-items" }
 osrs-fonts = { path = "../osrs-fonts" }
 osrs-menus = { path = "../osrs-menus" }
+# The Highlights map, drawn from the game cache.
+osrs-map = { path = "../osrs-map" }
+# The map's requests (its Fetch trait speaks osrs-js5's groups and errors).
+osrs-js5 = { path = "../osrs-js5" }
 # No accesskit here: its Android adapter needs Java classes that cargo-apk can't package
 # (the desktop entry below adds it). No default_fonts: the app bundles its own (Noto Sans
 # and the symbol fonts, see ui/theme.rs), so egui's Ubuntu and Hack are not shipped; no
@@ -47,6 +51,8 @@ serde = { version = "1", features = ["derive"] }
 skrifa = "0.49"
 osrs-sync = { path = "../osrs-sync", features = ["testing"] }
 osrs-fonts = { path = "../osrs-fonts", features = ["testing"] }
+# Synthetic map data and an in-memory OpenRS2.
+osrs-map = { path = "../osrs-map", features = ["testutil"] }
 # Headless UI tests and wgpu-rendered screenshots (desktop only).
 egui_kittest = { version = "0.38", features = ["wgpu"] }
 
