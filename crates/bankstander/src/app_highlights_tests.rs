@@ -951,8 +951,7 @@ fn wheel_zooms_drag_pans_hover_shows_position() {
 fn drawn_region_has_no_strip() {
     let mut h = on_pictures("hl-map-drawn", PHONE, sample());
     press_label(&mut h, "3203, 3205");
-    step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(2);
+    settle_map(&mut h);
     assert!(map_shown(&h), "the map node shows");
     for strip in [OLDER_STRIP, OFFLINE_STRIP, NO_PICTURE_STRIP, LOADING_STRIP] {
         assert!(!shows(&h, strip), "no strip: {strip:?} shows");
@@ -980,8 +979,7 @@ fn older_version_strip_shows() {
     fetch.add_cache(PICTURES + 1, &odd, &[]);
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OLDER_STRIP, true);
-    step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(2);
+    settle_map(&mut h);
     assert!(shows(&h, OLDER_STRIP), "still said once drawn");
     let r = map_rect(&h);
     assert!(r.contains_rect(painted(&h, OLDER_STRIP)[0].0), "the strip is over the map");
@@ -1064,6 +1062,159 @@ fn loading_while_pending() {
     let r = map_rect(&h);
     assert!(lines_and_pictures(&h, theme::BORDER, r).1 > 0, "the pictures are drawn");
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP));
+}
+
+/// A [`FakeFetch`] whose regions east of `from_rx` (and it) wait at `gate` first: those
+/// regions stay loading until the test opens it.
+struct HeldEast {
+    inner: Arc<FakeFetch>,
+    from_rx: u8,
+    gate: &'static crate::test_support::Gate,
+}
+
+impl osrs_map::Fetch for HeldEast {
+    fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        self.inner.reference_table(cache, index)
+    }
+
+    fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        if index == 5 && (g.id >> 8) as u8 >= self.from_rx {
+            self.gate.pass();
+        }
+        self.inner.group(cache, index, g)
+    }
+}
+
+/// The map looks at `centre`, at `ppt` points a tile, on the ground floor.
+fn set_view(h: &mut AppHarness, centre: egui::Pos2, ppt: f32) {
+    h.state_mut().as_mut().unwrap().highlights.set_map_for_test(MapView { centre, plane: 0, ppt });
+}
+
+/// The last frame's time (egui's, stepped a tenth of a second a frame by the harness).
+fn now(h: &AppHarness) -> f64 {
+    h.ctx.input(|i| i.time)
+}
+
+/// Whether the last frame drew any part of the map's pictures.
+fn drawn(h: &AppHarness) -> bool {
+    lines_and_pictures(h, theme::BORDER, map_rect(h)).1 > 0
+}
+
+/// Panning from a drawn part of the map onto regions still loading: no "Loading map…" at
+/// any frame, however long they take (they are the plain fill and grid meanwhile).
+#[test]
+fn panning_onto_unloaded_regions_shows_no_loading_strip() {
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let fetch = Arc::new(HeldEast { inner: pictures(), from_rx: 53, gate: &GATE });
+    let mut h = on_map_with("hl-map-pan-loading", PHONE, sample(), fetch, newest(Some(PICTURES)));
+    press_label(&mut h, "3203, 3205");
+    // Regions 51 and 52 (x 3264 to 3392): 3285 to 3375 in view, region 53 not.
+    set_view(&mut h, egui::pos2(3330.0, 3205.0), 4.0);
+    crate::test_support::wait_until("regions 51 and 52 drawn", || {
+        h.run_steps(1);
+        drawn(&h)
+    });
+    // 20 tiles east: region 53 (held) comes into view, most of the drawn part stays.
+    let r = map_rect(&h);
+    let pan = vec2(20.0 * 4.0, 0.0);
+    super::bank_tests::drag(&mut h, r.center() + pan / 2.0, r.center() - pan / 2.0);
+    assert!(view(&h).centre.x > 3345.0, "panned east: {:?}", view(&h).centre);
+    assert!(regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[])).iter().any(|&(rx, _)| rx == 53), "region 53 in view");
+    assert!(!shows(&h, LOADING_STRIP), "no loading strip right after the pan");
+    // 3 s, twice the loading strip's delay.
+    for _ in 0..30 {
+        h.run_steps(1);
+        assert!(!shows(&h, LOADING_STRIP), "no loading strip while part of the map is drawn (at {:.2} s)", now(&h));
+        assert!(drawn(&h), "the drawn part stays");
+    }
+    assert!(app(&h).drawn_map.busy(), "region 53 still loading");
+    GATE.open();
+    settle_map(&mut h);
+    assert!(!shows(&h, LOADING_STRIP));
+}
+
+/// A fresh map with nothing drawn yet (its regions held): no strip for the first 1.5 s,
+/// then "Loading map…" (a repaint asked for when it is due), gone the frame a picture is.
+#[test]
+fn nothing_drawn_shows_loading_after_the_delay() {
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let mut h = on_map_with("hl-map-loading-delay", PHONE, sample(), Watched::new(pictures(), Some(&GATE)), newest(Some(PICTURES)));
+    // The row tapped a frame at a time: the map first shows in the frame at `opened`.
+    let at = bring_into_view(&mut h, "3203, 3205").center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        if !map_shown(&h) {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+    }
+    while !map_shown(&h) {
+        h.run_steps(1);
+    }
+    let opened = now(&h);
+    assert!(!shows(&h, LOADING_STRIP), "no strip as the map opens");
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay <= std::time::Duration::from_millis(1500), "a repaint asked for when the strip is due: {delay:?}");
+    while now(&h) < opened + 1.5 - 1e-6 {
+        assert!(!shows(&h, LOADING_STRIP), "no loading strip {:.2} s after opening", now(&h) - opened);
+        h.run_steps(1);
+    }
+    assert!(shows(&h, LOADING_STRIP), "loading said 1.5 s after opening with nothing drawn");
+    assert!(!drawn(&h));
+    GATE.open();
+    crate::test_support::wait_until("a picture drawn", || {
+        h.run_steps(1);
+        drawn(&h) || !shows(&h, LOADING_STRIP)
+    });
+    assert!(drawn(&h) && !shows(&h, LOADING_STRIP), "the strip goes the frame a picture is drawn");
+}
+
+/// A failure strip (here no picture, for a region not in the game's map data) shows only
+/// once its cause has lasted a second, and stays a second after: panning back and forth
+/// quicker than that shows nothing.
+#[test]
+fn failure_strip_does_not_blink() {
+    let mut h = on_pictures("hl-map-no-blink", PHONE, sample());
+    press_label(&mut h, "3203, 3205");
+    settle_map(&mut h);
+    let drawn_at = view(&h).centre;
+    // Region 56 has no picture: learnt once, then known at once.
+    let sea = egui::pos2(56.0 * 64.0 + 32.0, 3205.0);
+    set_view(&mut h, sea, OPEN_PPT);
+    step_until_painted(&mut h, NO_PICTURE_STRIP, true);
+    set_view(&mut h, drawn_at, OPEN_PPT);
+    step_until_painted(&mut h, NO_PICTURE_STRIP, false);
+    // Back and forth, half a second at each.
+    for _ in 0..4 {
+        for at in [sea, drawn_at] {
+            set_view(&mut h, at, OPEN_PPT);
+            for _ in 0..5 {
+                h.run_steps(1);
+                assert!(!shows(&h, NO_PICTURE_STRIP), "no strip for a cause shorter than a second");
+            }
+        }
+    }
+    // Held: shown from a second on.
+    set_view(&mut h, sea, OPEN_PPT);
+    h.run_steps(1);
+    let from = now(&h);
+    while !shows(&h, NO_PICTURE_STRIP) {
+        assert!(now(&h) - from < 2.0, "no picture said once it lasts");
+        h.run_steps(1);
+    }
+    let after = now(&h) - from;
+    assert!((1.0..1.3).contains(&after), "shown a second after its cause began: {after:.2} s");
+    // Cause gone: kept a second more.
+    set_view(&mut h, drawn_at, OPEN_PPT);
+    h.run_steps(1);
+    let from = now(&h);
+    while shows(&h, NO_PICTURE_STRIP) {
+        assert!(now(&h) - from < 2.0, "the strip goes once its cause is over");
+        h.run_steps(1);
+    }
+    let after = now(&h) - from;
+    assert!((1.0..1.3).contains(&after), "kept a second after its cause ended: {after:.2} s");
 }
 
 /// At the closest zoom on a phone (2.625 pixels a point, 48 pt a tile: 126 px a tile) the
@@ -1293,7 +1444,8 @@ fn map_asks_for_the_cache_list_only_without_a_record() {
             h.state_mut().as_mut().unwrap().drawn_map.newest_known(0);
             h.run_steps(1);
             settle_map(h);
-            assert!(shows(h, OFFLINE_STRIP));
+            // Asked again, the regions load a while: the strip may go, and comes back.
+            step_until_painted(h, OFFLINE_STRIP, true);
         }
     };
     use_map(&mut h, tag, no_network());

@@ -8,7 +8,8 @@
 //! view are asked for, every frame they are drawn, at the screen's own pixels a tile; a
 //! region whose data can't be fetched (offline) or that has none is a plain grid, said by
 //! a strip over the map, and so is one still loading. A strip also says when the map is
-//! from an older game version (the newest can't be drawn yet). The markers are always
+//! from an older game version (the newest can't be drawn yet). The strips show only what
+//! lasts (see [`Strips`]): none flashes while panning. The markers are always
 //! drawn: those on the floor shown filled, those on other floors dashed, the selected one
 //! outlined in gold. While marking or moving, the tile picked is drawn in gold and the
 //! marker being moved faded where it was.
@@ -58,10 +59,17 @@ const LEGEND_FROM_H: f32 = 220.0;
 pub(crate) const OFFLINE_STRIP: &str = "Map pictures can't be fetched (offline): your markers on a grid.";
 /// Over the map while a region in view has no picture.
 pub(crate) const NO_PICTURE_STRIP: &str = "No map picture for part of this area: your markers on a grid.";
-/// Over the map while a picture in view is read, fetched or decoded.
+/// Over the map while nothing in view is drawn yet and some of it is read, fetched or
+/// decoded (after [`LOADING_DELAY`]).
 pub(crate) const LOADING_STRIP: &str = "Loading map\u{2026}";
 /// Over the map while it is drawn from an older game version than the newest.
 pub(crate) const OLDER_STRIP: &str = "Map from an older game version: the newest can't be drawn yet.";
+/// How long nothing in view is drawn, while some of it loads, before [`LOADING_STRIP`]
+/// shows (in seconds): only a slow first open says so, not regions panned onto.
+const LOADING_DELAY: f64 = 1.5;
+/// How long a failure strip's cause lasts before it shows, and how long it stays after
+/// the cause ends (in seconds): no strip blinks on and off while panning.
+const STRIP_SETTLE: f64 = 1.0;
 
 /// The markers' colour (the game's default tile marker colour).
 const MARKER: Color32 = Color32::from_rgb(0x00, 0xff, 0xff);
@@ -237,7 +245,8 @@ pub(crate) fn regions_in_view(view: &MapView, rect: Rect, bounds: Rect) -> Vec<(
     out
 }
 
-/// What the regions in view are waiting on (for the strips and the repaints).
+/// What the regions in view are waiting on (for the strips and the repaints), or the
+/// strips shown (see [`Strips`]).
 #[derive(Default)]
 struct Waiting {
     /// The map is from an older game version.
@@ -245,6 +254,72 @@ struct Waiting {
     offline: bool,
     no_picture: bool,
     loading: bool,
+    /// A piece of a region in view is drawn.
+    drawn: bool,
+}
+
+/// A strip's cause, settled: the strip shows once the cause has lasted `on_after`, and
+/// goes once it has been over for `off_after`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Settle {
+    shown: bool,
+    /// Since when the cause has differed from what is shown.
+    since: Option<f64>,
+}
+
+impl Settle {
+    /// The cause is `on` at `now`; returns when the strip changes if it stays so.
+    fn update(&mut self, on: bool, now: f64, on_after: f64, off_after: f64) -> Option<f64> {
+        if on == self.shown {
+            self.since = None;
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        let at = since + if on { on_after } else { off_after };
+        if now >= at {
+            self.shown = on;
+            self.since = None;
+            None
+        } else {
+            Some(at)
+        }
+    }
+}
+
+/// The strips over a map, kept from frame to frame (in egui's memory, by the map's id):
+/// a failure (offline, no picture, older version) shows once it has lasted
+/// [`STRIP_SETTLE`] and stays as long after; loading shows only after [`LOADING_DELAY`]
+/// with nothing in view drawn, and goes the frame anything is.
+#[derive(Debug, Clone, Copy, Default)]
+struct Strips {
+    /// The pass they were last settled in: a map not shown a pass starts afresh.
+    pass: u64,
+    older: Settle,
+    offline: Settle,
+    no_picture: Settle,
+    loading: Settle,
+}
+
+/// The strips to show over the map `id` while its regions wait on `waiting`; asks for a
+/// repaint when one is due to change.
+fn strips(ui: &Ui, id: egui::Id, waiting: &Waiting) -> Waiting {
+    let (now, pass) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
+    let mut s: Strips = ui.data(|d| d.get_temp(id)).filter(|s: &Strips| pass.saturating_sub(s.pass) <= 1).unwrap_or_default();
+    s.pass = pass;
+    let due = [
+        s.older.update(waiting.older, now, STRIP_SETTLE, STRIP_SETTLE),
+        s.offline.update(waiting.offline, now, STRIP_SETTLE, STRIP_SETTLE),
+        s.no_picture.update(waiting.no_picture, now, STRIP_SETTLE, STRIP_SETTLE),
+        s.loading.update(waiting.loading && !waiting.drawn, now, LOADING_DELAY, 0.0),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by(f64::total_cmp);
+    if let Some(at) = due {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
+    Waiting { older: s.older.shown, offline: s.offline.shown, no_picture: s.no_picture.shown, loading: s.loading.shown, drawn: waiting.drawn }
 }
 
 /// The map of `view` in all the room left in `ui`, with `marks` over it; handles its
@@ -279,6 +354,7 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut DrawnMap, marks: &MapMar
                     let w = piece.world;
                     painter.image(piece.tex.id(), tile_rect(view, rect, w.min.x, w.min.y, w.width()), piece.uv, Color32::WHITE);
                 }
+                waiting.drawn |= !pieces.is_empty();
                 true
             }
             RegionState::Loading => {
@@ -298,13 +374,15 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut DrawnMap, marks: &MapMar
     }
     waiting.older = tiles.older();
     draw_marks(&painter, view, rect, marks);
-    // Loading needs no repaints of its own: the workers ask for one when a picture is done.
+    // Loading needs no repaints of its own (the workers ask for one when a picture is
+    // done), but for its strip's: see [`strips`].
     if waiting.offline {
         // Asked again once the offline wait is over, without other input: the pictures
         // come back when the network does.
         ui.ctx().request_repaint_after(RETRY_AFTER + std::time::Duration::from_millis(500));
     }
-    overlays(ui, view, rect, id, marks, &waiting, &mut out, bounds);
+    let shown = strips(ui, id, &waiting);
+    overlays(ui, view, rect, id, marks, &shown, &mut out, bounds);
     out
 }
 
@@ -468,7 +546,7 @@ fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMa
 /// Over the map: the strips and the legend at the top, the hovered tile's position at
 /// the bottom left, the ± buttons at the bottom right.
 #[allow(clippy::too_many_arguments)]
-fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, waiting: &Waiting, out: &mut MapOut, bounds: Rect) {
+fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, shown: &Waiting, out: &mut MapOut, bounds: Rect) {
     let inner = rect.shrink(theme::SPACE_S);
     // The ± buttons, over the map's own sense (registered after it, so they win).
     let size = vec2(ZOOM_BUTTON, ZOOM_BUTTON);
@@ -500,7 +578,7 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
         ui.painter().galley(r.min + pad, g, theme::TEXT);
     }
     let strips: Vec<&str> =
-        [(waiting.older, OLDER_STRIP), (waiting.offline, OFFLINE_STRIP), (waiting.no_picture, NO_PICTURE_STRIP), (waiting.loading, LOADING_STRIP)]
+        [(shown.older, OLDER_STRIP), (shown.offline, OFFLINE_STRIP), (shown.no_picture, NO_PICTURE_STRIP), (shown.loading, LOADING_STRIP)]
         .into_iter()
         .filter_map(|(on, s)| on.then_some(s))
         .collect();

@@ -167,13 +167,17 @@ How the app works, in detail. What it is and how to install it is in the
   sharp at every zoom, each part drawn for the scale it is shown at. An upper floor is
   drawn over a darkened copy of the floors below. The data is fetched while the map shows
   and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)):
-  while a region is coming a strip says "Loading map…"; offline the strip says "Map
-  pictures can't be fetched (offline): your markers on a grid." and they are asked again
-  every half minute (what was fetched before is drawn offline too); a region with no map
-  data (open sea, or data this version can't read) says "No map picture for part of this
-  area: your markers on a grid.". When the game has updated and this version can't read
-  the new data yet, the map is drawn from the last game version it could, and a strip says
-  "Map from an older game version: the newest can't be drawn yet.". The markers are always
+  a region still coming is the plain map and its grid until it is in, and only when
+  nothing on screen has been drawn for a second and a half (a first open on a slow
+  network) does a strip say "Loading map…", gone as soon as anything is drawn. Offline
+  the strip says "Map pictures can't be fetched (offline): your markers on a grid." and
+  they are asked again every half minute (what was fetched before is drawn offline too);
+  a region with no map data (open sea, or data this version can't read) says "No map
+  picture for part of this area: your markers on a grid.". When the game has updated and
+  this version can't read the new data yet, the map is drawn from the last game version
+  it could, and a strip says "Map from an older game version: the newest can't be drawn
+  yet.". These strips show once what they say has lasted a second, and stay a second
+  after it ends, so none flashes on and off while you pan. The markers are always
   drawn. Tapping the map of a marker changes nothing.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another

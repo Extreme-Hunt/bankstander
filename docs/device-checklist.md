@@ -332,6 +332,9 @@ it doesn't, write what you saw under the item.
     - (g) *Map symbols setting.* By default symbols show (zoomed in past 4 px a tile).
       Settings › Show map symbols off: they disappear without the map flashing; on again:
       they return.
+    - (h) *No flashing strips.* Pan quickly across new areas: no message flashes; regions
+      fill in. With airplane mode on in an unseen area, Offline appears after about a
+      second and stays steady.
     - [ ] (a) Thick walls, sharp symbols at 48 pt: ________
     - [ ] (b) Pinch and pan smooth, no flash: ________
     - [ ] (c) Floor 1 over a darkened ground floor: ________
@@ -339,6 +342,7 @@ it doesn't, write what you saw under the item.
     - [ ] (e) Mobile data, time for a fresh screen: ________
     - [ ] (f) Zoomed fully out, panned and zoomed in elsewhere: ________
     - [ ] (g) Symbols by default; Show map symbols off and on, no flash: ________
+    - [ ] (h) Panning flashes no strip; Offline steady after about a second: ________
 
 ## Desktop (Windows)
 

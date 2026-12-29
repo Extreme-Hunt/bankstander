@@ -335,6 +335,12 @@ impl HighlightsView {
         self.map
     }
 
+    /// Makes the map look at `view` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_map_for_test(&mut self, view: MapView) {
+        self.map = view;
+    }
+
     /// The marker tapped, by its key, if one is (tests).
     #[cfg(test)]
     pub(crate) fn selected_for_test(&self) -> Option<String> {
