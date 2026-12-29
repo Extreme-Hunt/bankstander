@@ -89,9 +89,10 @@ for sharpness at every zoom.
 
 ## Gate (first task of the plan)
 
-Before any decoder work: read OpenRS2's terms on app traffic and measure region fetch times on
-the phone. If the terms restrict this use or the phone is too slow, stop and return to the user
-(alternatives then: index 20 ground to cut neighbour fetches, or another source).
+Before any decoder work: read OpenRS2's terms on app traffic. If they restrict this use, stop
+and return to the user. Phone fetch times are measured later, at the plan's phone check before
+mejrs is removed (user's choice, 2026-12-29); if mobile data is too slow then, the fallback is
+index 20 ground to cut neighbour fetches.
 
 ## Left to the builder
 

@@ -67,7 +67,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
     - Torn reads on the phone (0.1.7, a4a8263): a file the game is rewriting is read again after 200 ms; one gone by then is absent, with its pending removes kept. To try on the phone: switch to the game and back while it writes markers.
     - Known (rare): if a marker moved off a tile to another region and another marker is then moved onto that tile, the two halves of the first move are no longer paired; if one file is then kept, the other is saved alone
 - [ ] Own map drawing ([plan](plans/2026-12-29-own-map-drawing.md), [design](superpowers/specs/2026-12-29-own-map-drawing-design.md)), approved 2026-12-29:
-  - [ ] Task 1: gate: OpenRS2's terms and region fetch times on the phone (STOP point)
+  - [ ] Task 1: gate: OpenRS2's terms (STOP point; phone fetch times are checked at Task 9)
   - [ ] Task 2: raw containers and paletted sprites in osrs-js5
   - [ ] Task 3: the osrs-map crate and region groups
   - [ ] Task 4: definitions and colours

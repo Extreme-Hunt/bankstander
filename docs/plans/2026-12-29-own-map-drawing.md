@@ -46,20 +46,16 @@
 
 ---
 
-### Task 1: Gate — OpenRS2's terms and phone fetch times (STOP point)
+### Task 1: Gate — OpenRS2's terms (STOP point)
 
 **Files:**
-- Create: `crates/osrs-js5/examples/region_fetch_timing.rs`
 - Modify: this plan (append "Task 1 result")
 
-**Interfaces:** Produces only the GO/STOP finding. The example uses `OpenRs2::new()`, `reference_table`, `RefTable::parse`, `group` (all existing).
+**Interfaces:** Produces only the GO/STOP finding. No code. (The user chose on 2026-12-29 to measure phone fetch times later, at Task 9's device stop, not here.)
 
-- [ ] **Step 1: Read OpenRS2's guidance.** Read archive.openrs2.org's front page, its API documentation and any terms, FAQ or contact page linked from them; record quotes on automated or app traffic, rate limits and attribution. STOP and return to the user if any page restricts this use (per-user app fetching ~10 small requests per map view, 2 at a time) or asks for contact first.
-- [ ] **Step 2: Write the example** `region_fetch_timing <cache_id> [rx ry]…`: fetches index 5's reference table once, then the groups of the regions given (default the 3×3 around 50,50 and three more), one agent, sequentially with 0.4 s between, then the same 9 again with 2 threads; prints per request the bytes and milliseconds, and the median, p90 and the 3×3 wall time. Prints, keeps nothing on disk, touches no game files.
-- [ ] **Step 3: Check it builds on the desktop.** Run: `cargo build -j 4 -p osrs-js5 --example region_fetch_timing`. Expected: builds.
-- [ ] **Step 4: Cross-build for the phone.** In Git Bash: `source scripts/android-env.sh`, then `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android26-clang.cmd" cargo build -j 4 -p osrs-js5 --example region_fetch_timing --release --target aarch64-linux-android`. Give the user the commands: `adb push target/aarch64-linux-android/release/examples/region_fetch_timing /data/local/tmp/` and `adb shell /data/local/tmp/region_fetch_timing <newest cache id>`, on Wi-Fi and on mobile data (the newest cache id is the second number in the desktop app's `cache/menus/menus-checked.txt`). The user connects the phone; run only adb commands they agree to.
-- [ ] **Step 5: Decide.** GO if median ≤ 0.5 s and p90 ≤ 1.5 s per group and the 3×3 with 2 threads ≤ 3 s on mobile data, and Step 1 found no restriction. Otherwise STOP and return to the user with the numbers (alternatives per the spec: index 20 ground, another source).
-- [ ] **Step 6: Commit** the example and the result section: `git add crates/osrs-js5/examples/region_fetch_timing.rs docs/plans/2026-12-29-own-map-drawing.md` and `git commit -m "Gate for drawing the map: OpenRS2's terms and region fetch times on the phone"`.
+- [ ] **Step 1: Read OpenRS2's guidance.** Read archive.openrs2.org's front page, its API documentation and any terms, FAQ or contact page linked from them; record quotes on automated or app traffic, rate limits and attribution.
+- [ ] **Step 2: Decide.** GO if nothing restricts per-user app fetching (~10 small requests per map view, 2 at a time, cached on disk) and nothing asks for contact first. Otherwise STOP and return to the user with the quotes (alternatives per the spec: index 20 ground, another source).
+- [ ] **Step 3: Commit** the result section: `git add docs/plans/2026-12-29-own-map-drawing.md` and `git commit -m "Gate for drawing the map: OpenRS2's terms"`.
 
 ### Task 2: Raw containers and paletted sprites in osrs-js5
 
@@ -416,7 +412,7 @@ menus.rs: `newest_cache_shares_the_weekly_record` (a check then `newest_cache` w
 #[test] fn closest_zoom_asks_the_128_bucket_on_a_phone() // PHONE, ppp 2.625, ppt 48: the pieces drawn are bucket 128
 ```
 - [ ] **Step 2: Run to see them fail.** `cargo test -j 4 -p bankstander app_highlights`. Expected: FAIL.
-- [ ] **Step 3: Implement** the swap; manual and device checklist (new step: on the phone at 48 pt walls are thick bars and sprites sharp; pinch and pan as smooth as before; floor 1 over a darkened ground floor; airplane mode after a first view draws from the cache).
+- [ ] **Step 3: Implement** the swap; manual and device checklist (new step: on the phone at 48 pt walls are thick bars and sprites sharp; pinch and pan as smooth as before; floor 1 over a darkened ground floor; airplane mode after a first view draws from the cache; on mobile data, a fresh area fills in without a long wait — if it is slow, record it and return to the user before Task 10 (the fix then: index 20 ground to cut neighbour fetches)).
 - [ ] **Step 4: Run.** `cargo test -j 4 -p bankstander`, then `CARGO_BUILD_JOBS=4 bash scripts/check.sh --strict`. Expected: PASS, "All checks passed."
 - [ ] **Step 5: Commit.** `git commit -m "The Highlights map draws the game's map itself"`.
 - [ ] **Step 6: STOP for the device check.** Build the APK (`scripts/build-apk.sh`, after the commit), give the user the install command and the checklist step; record the outcome here. Task 10 starts only once the user says the drawn map works on the phone.
@@ -438,4 +434,4 @@ menus.rs: `newest_cache_shares_the_weekly_record` (a check then `newest_cache` w
 
 ## Task 1 result
 
-(To be written by Task 1: OpenRS2's guidance quoted, the phone numbers on Wi-Fi and mobile data, GO or STOP.)
+(To be written by Task 1: OpenRS2's guidance quoted, GO or STOP.)
