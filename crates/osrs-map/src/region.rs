@@ -158,6 +158,15 @@ pub fn decode_region(rx: u8, ry: u8, info: &GroupInfo, data: &[u8]) -> Result<Re
     };
     let (terrain, locs) = (at(0)?, at(1)?);
     let files = osrs_menus::split_group(data, info.files.len())?;
+    // The splitter allows bytes no file claims (before the size trailer); here the files
+    // and the trailer (a size per file per chunk, then the chunk count) must be all of it.
+    if files.len() > 1 {
+        let chunks = usize::from(data[data.len() - 1]);
+        let claimed = files.iter().map(Vec::len).sum::<usize>() + 4 * chunks * files.len() + 1;
+        if claimed != data.len() {
+            return Err(refused(format!("region group {} has {} bytes, its files and trailer {claimed}", info.id, data.len())));
+        }
+    }
     Ok(Region { rx, ry, tiles: decode_terrain(&files[terrain])?, locs: decode_locs(&files[locs])? })
 }
 
@@ -273,6 +282,50 @@ mod tests {
         assert!(is_refused(decode_locs(&[8, 0xc0, 0x01, 0x28, 0, 0])));
         let (info, data) = region_group(&terrain(&[]), &[b.as_slice(), &[0]].concat());
         assert!(is_refused(decode_region(0, 0, &info, &data)));
+    }
+
+    #[test]
+    fn region_group_with_unclaimed_bytes_is_refused() {
+        let (info, data) = region_group(&terrain(&[]), &locs(&[]));
+        decode_region(0, 0, &info, &data).unwrap();
+        // One byte before the trailer (5 files, 1 chunk), which no file claims.
+        let mut junk = data.clone();
+        junk.insert(data.len() - (4 * 5 + 1), 0);
+        assert!(is_refused(decode_region(0, 0, &info, &junk)));
+    }
+
+    /// The newest cache on OpenRS2: its index-5 table and region 50_50 (Lumbridge's
+    /// neighbourhood) decode, with ground and locs. Nothing is saved.
+    #[test]
+    #[ignore = "downloads from archive.openrs2.org"]
+    fn live_region_50_50_decodes() {
+        let o = osrs_js5::OpenRs2::new();
+        let cache = osrs_js5::latest_cache(&o.caches_json().unwrap()).unwrap();
+        let table = osrs_js5::RefTable::parse(&o.reference_table(cache.id, 5).unwrap()).unwrap();
+        let info = table.group(region_id(50, 50)).expect("region 50_50 is in index 5").clone();
+        let data = osrs_js5::decode_container(&o.raw_group_by_checksum(5, &info).unwrap()).unwrap();
+        let region = decode_region(50, 50, &info, &data).unwrap();
+        let region = &region;
+        let ground = |plane| (0..SIDE * SIDE).map(move |i| region.tile(plane, i / SIDE, i % SIDE));
+        let underlays = ground(0).filter(|t| t.underlay.is_some()).count();
+        let overlays = ground(0).filter(|t| t.overlay.is_some()).count();
+        let upper = (1..PLANES).map(|p| ground(p).filter(|t| *t != Tile::default()).count()).collect::<Vec<_>>();
+        let per_plane = (0..PLANES as u8).map(|p| region.locs.iter().filter(|l| l.plane == p).count()).collect::<Vec<_>>();
+        eprintln!(
+            "cache {} build {:?}: {} groups in index 5; region 50_50 version {} files {:?}, {} bytes; plane 0: {underlays} underlays, {overlays} overlays; planes 1-3 non-empty tiles {upper:?}; {} locs, per plane {per_plane:?}, kinds up to {:?}",
+            cache.id,
+            cache.build,
+            table.groups.len(),
+            info.version,
+            info.files,
+            data.len(),
+            region.locs.len(),
+            region.locs.iter().map(|l| l.kind).max()
+        );
+        assert!(underlays > 1000, "plane 0 has ground");
+        assert!(overlays > 0, "plane 0 has overlays");
+        assert!(region.locs.len() > 100, "the region has locs");
+        assert!(region.locs.iter().all(|l| l.kind <= 22), "loc types are 0 to 22");
     }
 
     #[test]
