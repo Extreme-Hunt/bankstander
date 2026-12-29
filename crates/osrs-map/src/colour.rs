@@ -64,13 +64,25 @@ pub fn blend(samples: &[UnderlayHsl]) -> Option<u32> {
         return None;
     }
     let (mut hue, mut sat, mut light) = (0i64, 0i64, 0i64);
-    for u in samples {
-        hue += i64::from(u.hue * 256 / u.mult);
-        sat += i64::from(u.sat);
-        light += i64::from(u.light);
+    for &u in samples {
+        let (h, s, l) = blend_terms(u);
+        hue += h;
+        sat += s;
+        light += l;
     }
-    let n = samples.len() as i64;
-    Some(hsl_to_rgb_full((hue / n) as i32, (sat / n) as i32, ((light / n) as i32).clamp(0, 255)))
+    Some(blend_mean(hue, sat, light, samples.len() as i64))
+}
+
+/// One underlay's terms in a blend's sums: `hue × 256 / mult` (truncating), saturation,
+/// lightness.
+pub(crate) fn blend_terms(u: UnderlayHsl) -> (i64, i64, i64) {
+    (i64::from(u.hue * 256 / u.mult), i64::from(u.sat), i64::from(u.light))
+}
+
+/// The colour of `n` (at least 1) samples whose [`blend_terms`] sum to `hue`, `sat` and
+/// `light`.
+pub(crate) fn blend_mean(hue: i64, sat: i64, light: i64, n: i64) -> u32 {
+    hsl_to_rgb_full((hue / n) as i32, (sat / n) as i32, ((light / n) as i32).clamp(0, 255))
 }
 
 /// `OverlayDefinition.calculateHsl`: full HSL with hue `256 × h`.

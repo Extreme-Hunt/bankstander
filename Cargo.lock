@@ -2260,6 +2260,7 @@ dependencies = [
  "osrs-js5",
  "osrs-menus",
  "osrs-mutate",
+ "png",
 ]
 
 [[package]]

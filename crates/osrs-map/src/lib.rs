@@ -6,7 +6,8 @@
 //! used. Every stream is consumed exactly or refused ([`MapError::Refused`]): a
 //! refused region is never drawn from that data. The shared definitions (underlays,
 //! overlays, textures, locs, map scene sprites) and the ground colours: [`defs`],
-//! [`colour`].
+//! [`colour`]. The ground of a region drawn in chunks at a chosen scale: [`draw`], with
+//! the overlay shapes as polygons ([`shapes`]).
 //!
 //! The formats follow RuneLite (BSD-2-Clause); each file cites its source. RuneLite's
 //! notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
@@ -14,7 +15,9 @@
 
 pub mod colour;
 pub mod defs;
+pub mod draw;
 pub mod region;
+pub mod shapes;
 
 use std::fmt;
 
@@ -22,7 +25,9 @@ use osrs_js5::Js5Error;
 
 pub use colour::{blend, hsl_to_rgb_full, overlay_rgb, underlay_hsl, UnderlayHsl};
 pub use defs::{decode_defs, DefGroups, Defs, LocInfo, Sprite};
+pub use draw::{bucket_for, chunk_tiles, draw_chunk, Area, ChunkKey, Image, BUCKETS, CHUNK_PX};
 pub use region::{decode_locs, decode_region, decode_terrain, region_id, Loc, Region, Tile, PLANES, SIDE};
+pub use shapes::overlay_polygon;
 
 /// Why map data could not be had.
 #[derive(Debug, Clone, PartialEq, Eq)]

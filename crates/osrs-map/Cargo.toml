@@ -20,3 +20,5 @@ osrs-menus = { path = "../osrs-menus" }
 osrs-js5 = { path = "../osrs-js5", features = ["testutil"] }
 # Seeded mutations for the never-panic tests.
 osrs-mutate = { path = "../osrs-mutate" }
+# The live drawing test writes its picture as a PNG, when asked.
+png = "0.18"
