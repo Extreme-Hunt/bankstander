@@ -325,6 +325,10 @@ pub(crate) struct Outcome {
     pub update: Option<crate::update::BannerTap>,
     /// "Check for updates" was pressed.
     pub check_updates: bool,
+    /// Settings › Map's "Download the whole map" was pressed.
+    pub download_map: bool,
+    /// Settings › Map's Stop was pressed.
+    pub stop_download: bool,
 }
 
 /// The start's reopening of the account opened live last.

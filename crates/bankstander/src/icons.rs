@@ -96,7 +96,9 @@ pub(crate) enum Done<R> {
 
 /// Background workers that run the jobs the frames ask for (icons, the map): those
 /// asked for in the newest frame first, and a queued job no frame asked for in
-/// [`STALE_FRAMES`] dropped unrun. A panicking job fails only itself.
+/// [`STALE_FRAMES`] dropped unrun. With none queued, a worker runs a background job if
+/// the pool's `idle` hands it one (the map's whole-map download), so the frames' jobs
+/// always go first. A panicking job fails only itself.
 pub(crate) struct Pool<K> {
     shared: Arc<Shared<K>>,
 }
@@ -118,12 +120,25 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
         done: Sender<(K, Done<R>)>,
         job: impl Fn(K, bool) -> R + Send + Sync + 'static,
     ) -> Pool<K> {
+        Pool::start_with_idle(workers, done, job, || None)
+    }
+
+    /// [`Pool::start`], and a worker with no job queued asks `idle` for one of the
+    /// background's (run decoded, its context asked to repaint when done). `idle` is
+    /// called with the queue locked: it may lock what it needs, but nothing that is held
+    /// while the pool is asked to do anything (see [`Pool::kick`]).
+    pub(crate) fn start_with_idle<R: Send + 'static>(
+        workers: usize,
+        done: Sender<(K, Done<R>)>,
+        job: impl Fn(K, bool) -> R + Send + Sync + 'static,
+        idle: impl Fn() -> Option<(K, egui::Context)> + Send + Sync + 'static,
+    ) -> Pool<K> {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting: HashMap::new(), now: 0, seq: 0, closed: false }), ready: Condvar::new() });
-        let job = Arc::new(job);
+        let (job, idle) = (Arc::new(job), Arc::new(idle));
         for _ in 0..workers {
             let shared = Arc::clone(&shared);
             let done_tx = done.clone();
-            let job = Arc::clone(&job);
+            let (job, idle) = (Arc::clone(&job), Arc::clone(&idle));
             std::thread::spawn(move || loop {
                 let mut dropped = Vec::new();
                 let next = {
@@ -132,11 +147,14 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                         if q.closed {
                             return;
                         }
-                        if let Some(job) = q.take(&mut dropped) {
-                            break Some(job);
+                        if let Some((key, w)) = q.take(&mut dropped) {
+                            break Some((key, w.decode, w.ctx));
                         }
                         if !dropped.is_empty() {
                             break None;
+                        }
+                        if let Some((key, ctx)) = idle() {
+                            break Some((key, true, ctx));
                         }
                         q = match shared.ready.wait(q) {
                             Ok(q) => q,
@@ -151,10 +169,10 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                     // The frame learns it isn't loading any more (and may ask again).
                     ctx.request_repaint();
                 }
-                let Some((key, w)) = next else { continue };
+                let Some((key, decode, ctx)) = next else { continue };
                 // A panic (a bad PNG in the decoder, say) fails this job only: the
                 // worker lives on, and the key is never left loading.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(key, w.decode))).map(Done::Ran).unwrap_or_else(|p| {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(key, decode))).map(Done::Ran).unwrap_or_else(|p| {
                     // Only logged: the log's wording.
                     let m = crate::background::panic_message(p.as_ref());
                     Done::Panicked(crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED))
@@ -162,7 +180,7 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                 if done_tx.send((key, result)).is_err() {
                     return;
                 }
-                w.ctx.request_repaint();
+                ctx.request_repaint();
             });
         }
         Pool { shared }
@@ -183,6 +201,13 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
         q.waiting.insert(key, Waiting { decode, wanted: frame, seq, ctx: ctx.clone() });
         drop(q);
         self.shared.ready.notify_one();
+    }
+
+    /// Wakes the idle workers to ask the pool's `idle` for a job again (it has one now).
+    /// Taken under the queue's lock, so a worker that just found none is waiting by then.
+    pub(crate) fn kick(&self) {
+        let _q = self.shared.queue.lock();
+        self.shared.ready.notify_all();
     }
 
     /// Frame `frame` still wants `key`, which is queued or running.

@@ -95,10 +95,15 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
     - Known: with symbols on, a chunk is redrawn when its region's south neighbour
       arrives (a symbol can stand up to 64 tiles north of its loc).
 - [ ] Download the whole map ([plan](plans/2026-12-29-download-whole-map.md)), approved 2026-12-29:
-  - [ ] Settings › Map: Download the whole map (~12 MB), progress, Stop, resume
-  - [ ] Old game versions removed after a full download (kept only for regions the new one can't read)
-  - [ ] Version-aware pruning (files no version in use needs go first)
-  - [ ] Phone check: download, airplane mode, pan anywhere
+  - [x] Settings › Map: Download the whole map (~12 MB), progress, Stop, resume
+  - [x] Old game versions removed after a full download (kept only for regions the new one can't read)
+  - [x] Version-aware pruning (files no version in use needs go first)
+  - [ ] Phone check: download, airplane mode, pan anywhere (device checklist 18e)
+    - Known: a region the good version refuses because its data doesn't decode is never
+      kept, so the map view asks for it once a run; offline it shows Offline rather than
+      the previous version's kept file or "no picture" (one whose definitions are refused
+      is kept and draws offline). The download itself skips the refused regions it
+      recorded in `whole.txt`.
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings

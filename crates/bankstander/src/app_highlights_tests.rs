@@ -2595,3 +2595,60 @@ fn show_map_symbols_is_on_by_default_and_kept() {
     again.run_steps(3);
     assert!(!app(&again).drawn_map.symbols());
 }
+
+/// The app at `size` on Settings, its map drawn from `fetch` with cache [`PICTURES`] the
+/// newest and already opened (so only regions are asked for).
+fn settings_with_map(tag: &str, fetch: Arc<dyn osrs_map::Fetch>) -> AppHarness {
+    let mut h = harness(tag, DESKTOP);
+    use_tiles_with(&mut h, tag, fetch, newest(Some(PICTURES)));
+    osrs_map::Store::new(&tiles_dir(tag), pictures()).versions(Some(PICTURES)).unwrap();
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    h.run_steps(3);
+    h
+}
+
+/// Steps until `label` is (or, with `shown` false, isn't) in the tree.
+fn step_until_label(h: &mut AppHarness, label: &str, shown: bool) {
+    crate::test_support::wait_until(&format!("{label:?} shown: {shown}"), || {
+        h.run_steps(1);
+        h.query_by_label(label).is_some() == shown
+    });
+}
+
+/// Settings › Map: "Download the whole map" with its hint; while it runs, how many
+/// regions are in and Stop; stopped, the button again with the count; tapped again, the
+/// done line.
+#[test]
+fn download_the_whole_map_in_settings() {
+    use crate::ui::settings::{download_done, regions_text, DOWNLOAD_HINT, DOWNLOAD_MAP};
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let total = PICTURE_RX.count() * PICTURE_RY.count();
+    let mut h = settings_with_map("map-download", Watched::new(pictures(), Some(&GATE)));
+    step_until_label(&mut h, DOWNLOAD_HINT, true);
+    assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some());
+    press_label(&mut h, DOWNLOAD_MAP);
+    // The probe (50_50) is on disk; the first region asked for waits at the gate.
+    step_until_label(&mut h, &regions_text(1, total), true);
+    assert!(h.query_by_label(DOWNLOAD_MAP).is_none(), "no button while it runs");
+    press_label(&mut h, "Stop");
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    assert!(h.query_by_label(&regions_text(1, total)).is_some(), "what is in, under the button");
+    assert!(h.query_by_label("Stop").is_none());
+    GATE.open();
+    press_label(&mut h, DOWNLOAD_MAP);
+    step_until_label(&mut h, &download_done(PICTURES), true);
+    assert!(h.query_by_label(DOWNLOAD_MAP).is_none() && h.query_by_label(DOWNLOAD_HINT).is_none());
+}
+
+/// Offline, the download stops and says so, the button offered again.
+#[test]
+fn download_the_whole_map_offline_says_stopped() {
+    use crate::ui::settings::{DOWNLOAD_MAP, DOWNLOAD_OFFLINE};
+    let fetch = pictures();
+    fetch.set_offline_to(5, true);
+    let mut h = settings_with_map("map-download-offline", fetch);
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    press_label(&mut h, DOWNLOAD_MAP);
+    step_until_label(&mut h, DOWNLOAD_OFFLINE, true);
+    assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some(), "tap again to go on");
+}

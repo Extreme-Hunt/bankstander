@@ -4,10 +4,12 @@
 //! 5, 8 and 9 as served; `groups/<index>-<group>-<crc:08x>.dat`, groups as served (the
 //! definitions' and the regions'), checked against their CRC before they are written and
 //! after they are read, so a new game cache fetches only the groups whose CRC changed;
-//! `version.txt`, `good <id>` and maybe `previous <id>`. A file is written only once it
-//! decodes; a cached file that doesn't (its CRC, its container, its shape) is deleted and
-//! fetched once again. Every write is atomic ([`osrs_sync::write_atomic`]); a file read
-//! is dated afresh once a day old, and [`prune`] keeps the newest [`CACHE_CAP`] bytes.
+//! `version.txt`, `good <id>` and maybe `previous <id>`; `whole.txt`, the last whole-map
+//! download (see [`Store::drop_old`]). A file is written only once it decodes; a cached
+//! file that doesn't (its CRC, its container, its shape) is deleted and fetched once
+//! again. Every write is atomic ([`osrs_sync::write_atomic`]); a file read is dated afresh
+//! once a day old, and [`Store::prune`] deletes the files no version in use needs, then
+//! keeps the newest [`CACHE_CAP`] bytes.
 //!
 //! A newer game cache is adopted once its reference tables and shared definitions
 //! decode and no region on disk that is drawn now (with none, region 50_50, as a probe)
@@ -80,9 +82,34 @@ pub struct Version {
     pub cache_id: u32,
     pub defs: Arc<Defs>,
     regions: RefTable,
+    /// The definition groups it was built from: (index, group, CRC).
+    def_groups: Vec<(u32, u32, u32)>,
 }
 
 impl Version {
+    /// The regions in this version's index 5, in id order.
+    pub fn regions(&self) -> Vec<(u8, u8)> {
+        self.regions.groups.iter().filter_map(|g| u16::try_from(g.id).ok()).map(|id| ((id >> 8) as u8, id as u8)).collect()
+    }
+
+    /// The names of the files under `ref/` and `groups/` this version reads (as
+    /// `ref/<name>` and `groups/<name>`), of its regions those `region` keeps, put in
+    /// `into`.
+    fn files(&self, region: impl Fn(u8, u8) -> bool, into: &mut HashSet<String>) {
+        for index in [CONFIG, MAPS, SPRITES, TEXTURES] {
+            into.insert(format!("ref/{}", ref_name(self.cache_id, index)));
+        }
+        for &(index, group, crc) in &self.def_groups {
+            into.insert(format!("groups/{}", group_name(index, group, crc)));
+        }
+        for g in &self.regions.groups {
+            let Ok(id) = u16::try_from(g.id) else { continue };
+            if region((id >> 8) as u8, id as u8) {
+                into.insert(format!("groups/{}", group_name(MAPS, g.id, g.crc)));
+            }
+        }
+    }
+
     /// Whether region (`rx`, `ry`) is in this version's index 5.
     pub fn has_region(&self, rx: u8, ry: u8) -> bool {
         self.regions.group(region_id(rx, ry)).is_some()
@@ -104,6 +131,14 @@ pub struct Versions {
     pub newest_refused: bool,
 }
 
+/// The last whole-map download (`whole.txt`): its game version, and the regions that
+/// version refused.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Whole {
+    pub cache_id: u32,
+    pub refused: BTreeSet<(u8, u8)>,
+}
+
 /// A region looked for.
 #[derive(Debug)]
 pub enum Found {
@@ -123,11 +158,15 @@ pub struct Store {
     built: Mutex<HashMap<u32, Arc<Version>>>,
     /// Cache ids refused this run: not built again until the next.
     refused: Mutex<HashSet<u32>>,
+    /// Held while `version.txt` may change ([`Store::versions`]) and while files are
+    /// deleted ([`Store::drop_old`], [`Store::prune`]), so a deletion never goes by a
+    /// version.txt that is being replaced, nor deletes what a version being adopted fetched.
+    files: Mutex<()>,
 }
 
 impl Store {
     pub fn new(cache_dir: &Path, fetch: Arc<dyn Fetch>) -> Store {
-        Store { dir: cache_dir.join("map"), fetch, built: Mutex::default(), refused: Mutex::default() }
+        Store { dir: cache_dir.join("map"), fetch, built: Mutex::default(), refused: Mutex::default(), files: Mutex::default() }
     }
 
     /// The versions to draw from: the good and previous ones of `version.txt`, and
@@ -137,6 +176,7 @@ impl Store {
     /// With no good version left, the error why. Adopting may fetch every region on disk
     /// whose CRC changed: call it off the UI thread, under the fetch backoff.
     pub fn versions(&self, newest: Option<u32>) -> Result<Versions, MapError> {
+        let _files = lock(&self.files);
         let (good_id, previous_id) = self.read_version_file();
         let previous_id = previous_id.filter(|&p| Some(p) != good_id);
         let good = good_id.map(|id| self.version(id));
@@ -230,6 +270,102 @@ impl Store {
         Ok(Some(region))
     }
 
+    /// Whether region (`rx`, `ry`) of `v` is on disk under the CRC `v` lists for it (a
+    /// file is written only once it decodes). Not read: one stat.
+    pub fn on_disk(&self, v: &Version, rx: u8, ry: u8) -> bool {
+        v.regions.group(region_id(rx, ry)).is_some_and(|g| self.dir.join("groups").join(group_name(MAPS, g.id, g.crc)).is_file())
+    }
+
+    /// The last whole-map download, from `whole.txt`; none when there was none (or the
+    /// file can't be read).
+    pub fn whole(&self) -> Option<Whole> {
+        let text = std::fs::read_to_string(self.dir.join("whole.txt")).ok()?;
+        let mut lines = text.lines();
+        let cache_id = lines.next()?.strip_prefix("whole ")?.trim().parse().ok()?;
+        let refused = lines
+            .filter_map(|l| {
+                let mut xy = l.strip_prefix("refused ")?.split(' ');
+                Some((xy.next()?.parse().ok()?, xy.next()?.parse().ok()?))
+            })
+            .collect();
+        Some(Whole { cache_id, refused })
+    }
+
+    /// After a whole-map download of `vs`'s good version, in which it refused the regions
+    /// `refused` (each drawn from the previous version if it reads there): records it in
+    /// `whole.txt`, then deletes what the good version doesn't use. The previous version
+    /// is kept only for the refused regions (its tables, its definitions and those
+    /// regions' files); with none, it goes whole, its line in `version.txt` first. A file
+    /// both versions use is one file, and kept.
+    ///
+    /// Safe to cut short: `version.txt` is written before anything is deleted, and only
+    /// files no version it names needs are deleted. False, with nothing written or
+    /// deleted, when a region of the good version is neither on disk nor in `refused` (the
+    /// download isn't whole), or `version.txt` no longer names that good version (a newer
+    /// one was adopted meanwhile). The previous version's tables are read (fetched if
+    /// missing) when regions are refused: offline, the error, with only `whole.txt`
+    /// written.
+    pub fn drop_old(&self, vs: &Versions, refused: &BTreeSet<(u8, u8)>) -> Result<bool, MapError> {
+        let _files = lock(&self.files);
+        let Some(good) = vs.good.as_ref() else { return Ok(false) };
+        let (good_id, previous_id) = self.read_version_file();
+        if good_id != Some(good.cache_id) {
+            return Ok(false);
+        }
+        if !good.regions().into_iter().all(|(rx, ry)| refused.contains(&(rx, ry)) || self.on_disk(good, rx, ry)) {
+            return Ok(false);
+        }
+        let mut text = format!("whole {}\n", good.cache_id);
+        for (rx, ry) in refused {
+            text += &format!("refused {rx} {ry}\n");
+        }
+        osrs_sync::write_atomic(&self.dir.join("whole.txt"), text.as_bytes()).map_err(|e| MapError::Offline(format!("writing whole.txt: {e}")))?;
+        let mut keep = HashSet::new();
+        good.files(|_, _| true, &mut keep);
+        let previous_id = previous_id.filter(|&p| p != good.cache_id);
+        let previous = match (refused.is_empty(), previous_id) {
+            (false, Some(id)) => match self.version(id) {
+                Ok(p) => Some(p),
+                Err(MapError::Refused(_)) => None,
+                Err(e) => return Err(e),
+            },
+            _ => None,
+        };
+        match &previous {
+            Some(p) => p.files(|rx, ry| refused.contains(&(rx, ry)), &mut keep),
+            None if previous_id.is_some() => {
+                let text = format!("good {}\n", good.cache_id);
+                osrs_sync::write_atomic(&self.dir.join("version.txt"), text.as_bytes()).map_err(|e| MapError::Offline(format!("writing version.txt: {e}")))?;
+            }
+            None => {}
+        }
+        delete_unneeded(&self.dir, &keep).map_err(|e| MapError::Offline(format!("deleting old map files: {e}")))?;
+        Ok(true)
+    }
+
+    /// Deletes the map's files that neither version of `vs` (the versions in use) needs,
+    /// then the oldest of the rest past `cap` bytes, and half-written files older than a
+    /// day (see [`prune_files`]). Only by date when what is needed isn't known: `vs` no
+    /// longer the versions of `version.txt`, or the previous version not loaded.
+    pub fn prune(&self, vs: &Versions, cap: u64) -> std::io::Result<()> {
+        let _files = lock(&self.files);
+        let (good_id, previous_id) = self.read_version_file();
+        let previous_id = previous_id.filter(|&p| Some(p) != good_id);
+        let current = good_id == vs.good.as_ref().map(|g| g.cache_id) && previous_id == vs.previous_id;
+        let keep = match (&vs.good, &vs.previous, vs.previous_id) {
+            (Some(good), previous, _) if current && (previous.is_some() || vs.previous_id.is_none()) => {
+                let mut keep = HashSet::new();
+                good.files(|_, _| true, &mut keep);
+                if let Some(p) = previous {
+                    p.files(|_, _| true, &mut keep);
+                }
+                Some(keep)
+            }
+            _ => None,
+        };
+        prune_files(&self.dir, keep.as_ref(), cap)
+    }
+
     /// Keeps the versions `vs` holds built; lets others go.
     fn keep(&self, vs: &Versions) {
         let ids: Vec<u32> = vs.good.iter().chain(&vs.previous).map(|v| v.cache_id).collect();
@@ -270,8 +406,10 @@ impl Store {
     fn build(&self, id: u32) -> Result<Version, MapError> {
         let table = |index| self.reference_table(id, index);
         let (config, regions, sprites, textures) = (table(CONFIG)?, table(MAPS)?, table(SPRITES)?, table(TEXTURES)?);
+        let def_groups = Mutex::new(Vec::new());
         let group = |index, t: &RefTable, group| -> Result<(GroupInfo, Vec<u8>), MapError> {
             let info = t.group(group).ok_or_else(|| refused(format!("cache {id} index {index} has no group {group}")))?;
+            lock(&def_groups).push((index, info.id, info.crc));
             Ok((info.clone(), self.group(id, index, info, |data| Ok(data.to_vec()))?))
         };
         let (_, underlays) = group(CONFIG, &config, UNDERLAYS)?;
@@ -281,7 +419,8 @@ impl Store {
         let scene_group = sprites.find(djb2("mapscene")).ok_or_else(|| refused(format!("cache {id} has no \"mapscene\" sprites")))?;
         let (_, scenes) = group(SPRITES, &sprites, scene_group)?;
         let g = DefGroups { config: &config, underlays: &underlays, overlays: &overlays, locs: &locs, textures: (&texture_info, &texture_bytes), scenes: &scenes };
-        Ok(Version { cache_id: id, defs: Arc::new(decode_defs(&g)?), regions })
+        let defs = Arc::new(decode_defs(&g)?);
+        Ok(Version { cache_id: id, defs, regions, def_groups: def_groups.into_inner().unwrap_or_else(|e| e.into_inner()) })
     }
 
     /// Version `n` if it is fit to replace `good` (which becomes the previous version):
@@ -341,13 +480,13 @@ impl Store {
 
     /// Index `index`'s reference table of cache `id`.
     fn reference_table(&self, id: u32, index: u32) -> Result<RefTable, MapError> {
-        let path = self.dir.join("ref").join(format!("{id}-{index}.dat"));
+        let path = self.dir.join("ref").join(ref_name(id, index));
         self.cached(&path, None, || self.fetch.reference_table(id, index), |b| Ok(RefTable::parse(b)?))
     }
 
     /// Group `info` of index `index` (of cache `id`), decompressed and read with `decode`.
     fn group<T>(&self, id: u32, index: u32, info: &GroupInfo, decode: impl Fn(&[u8]) -> Result<T, MapError>) -> Result<T, MapError> {
-        let path = self.dir.join("groups").join(format!("{index}-{}-{:08x}.dat", info.id, info.crc));
+        let path = self.dir.join("groups").join(group_name(index, info.id, info.crc));
         self.cached(&path, Some(info), || self.fetch.group(id, index, info), decode)
     }
 
@@ -390,6 +529,47 @@ impl Store {
     }
 }
 
+/// The name of index `index`'s reference table of cache `id` in `ref/`.
+fn ref_name(id: u32, index: u32) -> String {
+    format!("{id}-{index}.dat")
+}
+
+/// The name of group `group` (CRC `crc`) of index `index` in `groups/`.
+fn group_name(index: u32, group: u32, crc: u32) -> String {
+    format!("{index}-{group}-{crc:08x}.dat")
+}
+
+/// The `.dat` files of `ref/` and `groups/` under `map_dir`, as `(sub, name, entry)`.
+fn map_files(map_dir: &Path) -> std::io::Result<Vec<(&'static str, String, std::fs::DirEntry)>> {
+    let mut out = Vec::new();
+    for sub in ["ref", "groups"] {
+        let entries = match std::fs::read_dir(map_dir.join(sub)) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            out.push((sub, name, entry));
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes the `.dat` files of `ref/` and `groups/` under `map_dir` not named in `keep`
+/// (`ref/<name>`, `groups/<name>`). Half-written files are the prune's.
+fn delete_unneeded(map_dir: &Path, keep: &HashSet<String>) -> std::io::Result<()> {
+    for (sub, name, entry) in map_files(map_dir)? {
+        if name.ends_with(".dat") && !keep.contains(&format!("{sub}/{name}")) {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                log::warn!("map: deleting {}: {e}", entry.path().display());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `m`'s guard, also after a thread panicked holding it: what it guards stays whole.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -404,34 +584,28 @@ fn touch(path: &Path, now: SystemTime) {
     }
 }
 
-/// Deletes the oldest map files (`<cache>/map/ref/` and `groups/` together), by
-/// modification time, until those left take at most `cap` bytes, and half-written files
+/// Deletes the map files under `map_dir` (`ref/` and `groups/` together) not named in
+/// `keep` (`ref/<name>`, `groups/<name>`), when given; then the oldest of the rest, by
+/// modification time, until those left take at most `cap` bytes; and half-written files
 /// older than a day. Other files are left alone.
-pub fn prune(cache_dir: &Path, cap: u64) -> std::io::Result<()> {
+fn prune_files(map_dir: &Path, keep: Option<&HashSet<String>>, cap: u64) -> std::io::Result<()> {
+    if let Some(keep) = keep {
+        delete_unneeded(map_dir, keep)?;
+    }
     let now = SystemTime::now();
     let mut files = Vec::new();
-    for sub in ["ref", "groups"] {
-        let entries = match std::fs::read_dir(cache_dir.join("map").join(sub)) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            if name.ends_with(".dat") {
-                files.push((modified, meta.len(), entry.path()));
-            } else if name.ends_with(osrs_sync::TMP_SUFFIX) && now.duration_since(modified).is_ok_and(|age| age > TOUCH_AFTER) {
-                // Left over by a write that never finished (one going on is younger).
-                if let Err(e) = std::fs::remove_file(entry.path()) {
-                    log::warn!("pruning {}: {e}", entry.path().display());
-                }
+    for (_, name, entry) in map_files(map_dir)? {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if name.ends_with(".dat") {
+            files.push((modified, meta.len(), entry.path()));
+        } else if name.ends_with(osrs_sync::TMP_SUFFIX) && now.duration_since(modified).is_ok_and(|age| age > TOUCH_AFTER) {
+            // Left over by a write that never finished (one going on is younger).
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                log::warn!("pruning {}: {e}", entry.path().display());
             }
         }
     }
@@ -803,7 +977,7 @@ mod tests {
     #[test]
     fn prune_keeps_newest_under_cap() {
         let dir = tmp_dir("prune");
-        assert!(prune(&dir, 10).is_ok(), "no folder yet is nothing to prune");
+        assert!(prune_files(&dir.join("map"), None, 10).is_ok(), "no folder yet is nothing to prune");
         let map = dir.join("map");
         let base = SystemTime::now() - Duration::from_secs(3600);
         let file = |name: &str, len: usize, age_s: u64| {
@@ -819,7 +993,7 @@ mod tests {
         file("version.txt", 5000, 40); // not in ref/ or groups/
         file("groups/5-12851-00000003.dat.osrs-tmp", 10, 0); // a write going on
         file("ref/7-8.dat.osrs-tmp", 10, 25 * 3600); // left over
-        prune(&dir, 1000).unwrap();
+        prune_files(&map, None, 1000).unwrap();
         let mut left: Vec<String> = Vec::new();
         for sub in ["", "ref", "groups"] {
             for e in std::fs::read_dir(map.join(sub)).unwrap() {
@@ -832,6 +1006,240 @@ mod tests {
         left.sort();
         let want = ["/version.txt", "groups/5-12850-00000001.dat", "groups/5-12851-00000003.dat.osrs-tmp", "groups/notes.txt", "ref/7-2.dat", "ref/7-5.dat"];
         assert_eq!(left, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The files of `ref/` and `groups/`, as `ref/<name>` and `groups/<name>`.
+    fn map_files(dir: &Path) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for sub in ["ref", "groups"] {
+            for e in std::fs::read_dir(dir.join("map").join(sub)).into_iter().flatten() {
+                out.insert(format!("{sub}/{}", e.unwrap().file_name().into_string().unwrap()));
+            }
+        }
+        out
+    }
+
+    /// Region (`rx`, `ry`)'s file in version `v`.
+    fn region_file(v: &Version, rx: u8, ry: u8) -> String {
+        let g = v.regions.group(region_id(rx, ry)).unwrap();
+        format!("groups/5-{}-{:08x}.dat", g.id, g.crc)
+    }
+
+    /// Every region of `vs`'s good version found, as a whole-map download does: those it
+    /// refuses (drawn from the previous version, or by neither).
+    fn download_all(s: &Store, vs: &Versions) -> BTreeSet<(u8, u8)> {
+        let mut refused = BTreeSet::new();
+        for (rx, ry) in vs.good.as_ref().unwrap().regions() {
+            match s.find_region(vs, rx, ry) {
+                Ok(Found::Here { older: false, .. }) => {}
+                Ok(Found::Here { older: true, .. }) | Err(MapError::Refused(_)) => {
+                    refused.insert((rx, ry));
+                }
+                other => panic!("{rx}_{ry}: {other:?}"),
+            }
+        }
+        refused
+    }
+
+    #[test]
+    fn regions_and_on_disk_by_crc() {
+        let dir = tmp_dir("on-disk");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(51, 50, 0), plain(50, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 1)]);
+        let s = store(&dir, &fetch);
+        let vs = s.versions(Some(7)).unwrap();
+        let v7 = vs.good.clone().unwrap();
+        assert_eq!(v7.regions(), [(50, 50), (51, 50)]);
+        assert!(s.on_disk(&v7, 50, 50), "the probe");
+        assert!(!s.on_disk(&v7, 51, 50) && !s.on_disk(&v7, 10, 10));
+        s.find_region(&vs, 51, 50).unwrap();
+        assert!(s.on_disk(&v7, 51, 50));
+        // Cache 8 changed 51_50: 7's file is not 8's.
+        let v8 = s.version(8).unwrap();
+        assert!(s.on_disk(&v8, 50, 50) && !s.on_disk(&v8, 51, 50));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cache 7: 50_50, 51_50 and 52_50; cache 8: 50_50 unchanged (one file for both),
+    /// 51_50 changed, 52_50 refused and 53_50 new. In `dir`, 7's whole map, then 8
+    /// adopted (7 the previous version), and a stray region file no version lists.
+    fn seven_then_eight(dir: &Path) -> (Store, Arc<FakeFetch>, Versions, Arc<Version>) {
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0), plain(52, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 1), trailing(52, 50), plain(53, 50, 0)]);
+        let s = store(dir, &fetch);
+        let vs = s.versions(Some(7)).unwrap();
+        assert!(download_all(&s, &vs).is_empty());
+        let v7 = vs.good.clone().unwrap();
+        osrs_sync::write_atomic(&dir.join("map/groups/5-99-00000001.dat"), b"stray").unwrap();
+        let vs = s.versions(Some(8)).unwrap();
+        assert_eq!((good_id(&vs), vs.previous_id), (Some(8), Some(7)));
+        (s, fetch, vs, v7)
+    }
+
+    /// After a whole-map download of cache 8, what only 7 used is gone, a file both use
+    /// stays, and 52_50, which 8 refuses, is still drawn from 7's kept file (and 7's
+    /// tables), with no request.
+    #[test]
+    fn drop_old_keeps_shared_files_and_the_previous_for_refused_regions() {
+        let dir = tmp_dir("drop-old");
+        let (s, fetch, vs, v7) = seven_then_eight(&dir);
+        let refused = download_all(&s, &vs);
+        assert_eq!(refused, BTreeSet::from([(52, 50)]));
+        let v8 = vs.good.clone().unwrap();
+        assert_eq!(region_file(&v7, 50, 50), region_file(&v8, 50, 50), "one file for both");
+        let before = map_files(&dir);
+        assert!(before.contains(&region_file(&v7, 51, 50)));
+        assert!(s.drop_old(&vs, &refused).unwrap());
+        let after = map_files(&dir);
+        let gone: BTreeSet<String> = before.difference(&after).cloned().collect();
+        assert_eq!(gone, BTreeSet::from([region_file(&v7, 51, 50), "groups/5-99-00000001.dat".to_string()]));
+        assert!(after.contains(&region_file(&v7, 52, 50)) && after.contains("ref/7-5.dat"), "7 still draws 52_50");
+        assert_eq!(version_file(&dir), "good 8\nprevious 7\n");
+        assert_eq!(s.whole(), Some(Whole { cache_id: 8, refused }));
+        // A refused region is never kept, so 8's 52_50 is asked for again: the only request.
+        let again = Store::new(&dir, fetch.clone());
+        let before = fetch.requests();
+        let vs = again.versions(None).unwrap();
+        for (rx, id, older) in [(50, 8, false), (51, 8, false), (52, 7, true), (53, 8, false)] {
+            let Found::Here { version, older: o, .. } = again.find_region(&vs, rx, 50).unwrap() else { panic!("{rx}_50") };
+            assert_eq!((version.cache_id, o), (id, older), "{rx}_50");
+        }
+        assert_eq!(fetch.requests() - before, 1, "8's 52_50 alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cache 7: 50_50 and 51_50; cache 8: 50_50 unchanged, 51_50 changed. In `dir`, 7's
+    /// whole map, then 8 adopted.
+    fn seven_then_eight_all_read(dir: &Path) -> (Store, Arc<FakeFetch>, Versions, Arc<Version>) {
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 1)]);
+        let s = store(dir, &fetch);
+        let vs = s.versions(Some(7)).unwrap();
+        download_all(&s, &vs);
+        let v7 = vs.good.clone().unwrap();
+        let vs = s.versions(Some(8)).unwrap();
+        (s, fetch, vs, v7)
+    }
+
+    /// Every region of 8 reads: the previous version goes whole (its tables, its files
+    /// and its line in version.txt). Before the download is whole, nothing is deleted.
+    #[test]
+    fn drop_old_without_refusals_lets_the_previous_version_go() {
+        let dir = tmp_dir("drop-old-all");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0), plain(52, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 1), plain(52, 50, 1)]);
+        let s = store(&dir, &fetch);
+        let vs = s.versions(Some(7)).unwrap();
+        download_all(&s, &vs);
+        // Adopting checks every region on disk, so 7's three are fetched in 8: delete one
+        // as if pruned, so 8's map is not whole yet.
+        let vs = s.versions(Some(8)).unwrap();
+        let v8 = vs.good.clone().unwrap();
+        std::fs::remove_file(dir.join("map").join(region_file(&v8, 52, 50))).unwrap();
+        let before = map_files(&dir);
+        assert!(!s.drop_old(&vs, &BTreeSet::new()).unwrap(), "52_50 of 8 is not on disk");
+        assert_eq!((map_files(&dir), s.whole()), (before, None), "nothing deleted or marked");
+        assert_eq!(version_file(&dir), "good 8\nprevious 7\n");
+        assert!(download_all(&s, &vs).is_empty());
+        assert!(s.drop_old(&vs, &BTreeSet::new()).unwrap());
+        assert_eq!(version_file(&dir), "good 8\n");
+        let refs = ["ref/8-2.dat", "ref/8-5.dat", "ref/8-8.dat", "ref/8-9.dat"].map(String::from);
+        let mut want: BTreeSet<String> = refs.into_iter().collect();
+        want.extend([(50, 50), (51, 50), (52, 50)].map(|(rx, ry)| region_file(&v8, rx, ry)));
+        let files = map_files(&dir);
+        let groups: BTreeSet<String> = files.iter().filter(|f| !f.starts_with("groups/5-")).filter(|f| f.starts_with("groups/")).cloned().collect();
+        assert_eq!(groups.len(), 5, "the definitions: {groups:?}");
+        want.extend(groups);
+        assert_eq!(files, want, "only what 8 uses");
+        assert_eq!(s.whole(), Some(Whole { cache_id: 8, refused: BTreeSet::new() }));
+        let again = Store::new(&dir, Arc::new(Panics));
+        let vs = again.versions(None).unwrap();
+        assert!(vs.previous_id.is_none());
+        assert!(download_all(&again, &vs).is_empty(), "all read with no request");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clean-up cut short (the app killed) after any of its deletions leaves a cache
+    /// that draws everything with no request: version.txt is written first, and only
+    /// files it no longer needs are deleted.
+    #[test]
+    fn a_partly_done_drop_old_leaves_a_usable_cache() {
+        for refusals in [true, false] {
+            let (done, cut) = (tmp_dir(&format!("cut-done-{refusals}")), tmp_dir(&format!("cut-short-{refusals}")));
+            let setup = |dir: &Path| {
+                let (s, f, vs, _) = if refusals { seven_then_eight(dir) } else { seven_then_eight_all_read(dir) };
+                (s, f, vs)
+            };
+            let (s, _, vs) = setup(&done);
+            let refused = download_all(&s, &vs);
+            let before = map_files(&done);
+            assert!(s.drop_old(&vs, &refused).unwrap());
+            let gone: Vec<String> = before.difference(&map_files(&done)).cloned().collect();
+            assert!(!gone.is_empty());
+            for keep_every in [2, 3] {
+                let _ = std::fs::remove_dir_all(&cut);
+                let (s, fetch, vs) = setup(&cut);
+                download_all(&s, &vs);
+                std::fs::copy(done.join("map/version.txt"), cut.join("map/version.txt")).unwrap();
+                for f in gone.iter().step_by(keep_every) {
+                    std::fs::remove_file(cut.join("map").join(f)).unwrap();
+                }
+                // Asked for: only the refused regions, never kept (see above).
+                let again = Store::new(&cut, fetch.clone());
+                let before = fetch.requests();
+                let vs = again.versions(None).unwrap();
+                assert_eq!(download_all(&again, &vs), refused, "refusals {refusals}, every {keep_every}");
+                assert_eq!(fetch.requests() - before, refused.len(), "refusals {refusals}, every {keep_every}");
+            }
+            let _ = std::fs::remove_dir_all(&done);
+            let _ = std::fs::remove_dir_all(&cut);
+        }
+    }
+
+    /// The prune deletes what neither the good nor the previous version needs before
+    /// anything they need, even when what they need is older.
+    #[test]
+    fn prune_deletes_unneeded_files_before_needed_ones() {
+        let dir = tmp_dir("prune-versions");
+        let fetch = Arc::new(FakeFetch::new());
+        // 50_50 differs in each; 51_50 is one file for all three.
+        let other = fake_region(50, 50, &[(0, 3, 3, Tile { underlay: Some(1), ..Tile::default() })], &[]);
+        for (id, r) in [(6, other), (7, plain(50, 50, 0)), (8, plain(50, 50, 1))] {
+            fetch.add_cache(id, &def_groups(), &[r, plain(51, 50, 0)]);
+        }
+        let s = store(&dir, &fetch);
+        for id in [6, 7, 8] {
+            let vs = s.versions(Some(id)).unwrap();
+            download_all(&s, &vs);
+        }
+        let vs = s.versions(None).unwrap();
+        assert_eq!((good_id(&vs), vs.previous_id), (Some(8), Some(7)));
+        let v6 = s.version(6).unwrap();
+        let unneeded: BTreeSet<String> = ["ref/6-2.dat", "ref/6-5.dat", "ref/6-8.dat", "ref/6-9.dat"].map(String::from).into_iter().chain([region_file(&v6, 50, 50)]).collect();
+        let all = map_files(&dir);
+        let needed: BTreeSet<String> = all.difference(&unneeded).cloned().collect();
+        // What is needed is older than what is not.
+        let now = SystemTime::now();
+        let mut needed_bytes = 0;
+        for f in &all {
+            let p = dir.join("map").join(f);
+            let age = if needed.contains(f) { 3 * 24 * 3600 } else { 60 };
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(now - Duration::from_secs(age)).unwrap();
+            if needed.contains(f) {
+                needed_bytes += std::fs::metadata(&p).unwrap().len();
+            }
+        }
+        // Versions no longer those of version.txt (7 alone): nothing is known unneeded.
+        let stale = Versions { good: Some(s.version(7).unwrap()), ..Versions::default() };
+        s.prune(&stale, u64::MAX).unwrap();
+        assert_eq!(map_files(&dir), all);
+        s.prune(&vs, needed_bytes).unwrap();
+        assert_eq!(map_files(&dir), needed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -880,6 +1288,56 @@ mod tests {
         assert!(matches!(s.find_region(&vs, 50, 50).unwrap(), Found::Here { older: false, .. }));
         let again = second.1.load(std::sync::atomic::Ordering::SeqCst);
         eprintln!("second Store: {again} requests");
+        assert_eq!(again, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The newest cache's whole map from OpenRS2, in a temporary folder, as the app's
+    /// "Download the whole map" gets it: one region at a time, each through the checksum
+    /// URL, then the old versions dropped. Then a second Store on the folder goes through
+    /// it again (the regions refused, recorded in whole.txt, skipped as the app skips them)
+    /// with no request. Nothing is written outside the temporary folder.
+    #[test]
+    #[ignore = "downloads the whole map (about 3,000 requests) from archive.openrs2.org"]
+    fn live_download_whole_map() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tmp_dir("live-whole");
+        let newest = OpenRs2::new().caches_json().ok().and_then(|j| osrs_js5::latest_cache_id(&j).ok()).unwrap_or(2807);
+        let counting = || Arc::new(Counting(OpenRs2Fetch::new(), Default::default()));
+        let first = counting();
+        let s = Store::new(&dir, first.clone());
+        let started = std::time::Instant::now();
+        let vs = s.versions(Some(newest)).unwrap();
+        let regions = vs.good.as_ref().unwrap().regions();
+        let refused = download_all(&s, &vs);
+        let took = started.elapsed();
+        assert!(s.drop_old(&vs, &refused).unwrap());
+        let (mut bytes, mut files) = (0, 0);
+        for sub in ["ref", "groups"] {
+            for e in std::fs::read_dir(dir.join("map").join(sub)).unwrap() {
+                bytes += e.unwrap().metadata().unwrap().len();
+                files += 1;
+            }
+        }
+        eprintln!(
+            "cache {} (newest {newest}): {} regions ({} refused: {refused:?}); {files} files, {bytes} bytes stored; {} requests in {:.1} s",
+            vs.good.as_ref().unwrap().cache_id,
+            regions.len(),
+            refused.len(),
+            first.1.load(SeqCst),
+            took.as_secs_f64()
+        );
+        let second = counting();
+        let s = Store::new(&dir, second.clone());
+        let started = std::time::Instant::now();
+        let vs = s.versions(Some(newest)).unwrap();
+        let whole = s.whole().unwrap();
+        assert_eq!(whole, Whole { cache_id: vs.good.as_ref().unwrap().cache_id, refused: refused.clone() });
+        for (rx, ry) in vs.good.as_ref().unwrap().regions().into_iter().filter(|r| !whole.refused.contains(r)) {
+            assert!(matches!(s.find_region(&vs, rx, ry), Ok(Found::Here { .. })), "{rx}_{ry}");
+        }
+        let again = second.1.load(SeqCst);
+        eprintln!("second Store: {again} requests in {:.1} s", started.elapsed().as_secs_f64());
         assert_eq!(again, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

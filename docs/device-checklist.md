@@ -343,6 +343,21 @@ it doesn't, write what you saw under the item.
     - [ ] (g) Symbols by default; Show map symbols off and on, no flash: ________
     - [ ] (h) Panning flashes no strip; Offline steady after about a second: ________
 
+18e. **Download the whole map on the phone.** On Wi-Fi, Settings › Map › **Download the
+    whole map**.
+    - (a) *Runs in the background.* The bar and "N of M regions" count up; switch to Bank
+      and back: it went on. Write down how long the whole download takes.
+    - (b) *Stop and offline.* Tap **Stop**: the button returns with the count. Tap again,
+      then turn on airplane mode: "Stopped: offline. Downloaded so far is kept". Airplane
+      mode off, tap again: it goes on from that count, to "The whole map is on this device
+      (game version N)".
+    - (c) *Everything draws offline.* Airplane mode on, close and reopen the app, open a
+      map and pan anywhere in the world at every zoom. *Expected:* everything draws, no
+      Offline strip, no "Loading map…".
+    - [ ] (a) Runs while elsewhere in the app; time for the whole map: ________
+    - [ ] (b) Stop, offline stop, resumed to the done line: ________
+    - [ ] (c) Whole world draws offline at every zoom: ________
+
 ## Desktop (Windows)
 
 19. **Default interface size and resizing** (egui-winit's monitor size; see `Display`

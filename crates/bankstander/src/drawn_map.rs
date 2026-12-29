@@ -28,10 +28,22 @@
 //!
 //! About [`MAX_TEXTURE_BYTES`] of chunk textures are kept and [`MAX_REGIONS_KEPT`]
 //! decoded regions (about 200 KB each), the least recently drawn let go first, never one
-//! drawn this frame or the last. The map's files are pruned once a run, off the UI thread.
-//! Nothing starts (no thread, no request, no prune) until a region is first asked for.
+//! drawn this frame or the last. The map's files are pruned once a run, off the UI thread,
+//! once the versions are first opened (`Store::prune`: what no version in use needs
+//! first).
+//!
+//! Settings › Map downloads the whole map ([`DrawnMap::download_all`]): every region of
+//! the good version, one at a time, as background jobs of the fetch workers, taken only
+//! when no job of the map's is queued and never on the last free worker, so a region the
+//! map shows never waits behind it. Its requests go through the same [`Backoff`]: offline
+//! it stops, and a tap goes on from what is on disk. Done, what the good version doesn't
+//! use is deleted (`Store::drop_old`). Its progress is in shared counters; what is on disk
+//! is counted on a thread of its own, reading only. Nothing is drawn by it.
+//!
+//! Nothing starts (no thread, no request, no prune) until a region is first asked for,
+//! or the whole map is to be downloaded; Settings' count of what is on disk reads only.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -40,7 +52,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use osrs_js5::{GroupInfo, Js5Error};
-use osrs_map::{bucket_for, chunk_reach, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, SIDE};
+use osrs_map::{bucket_for, chunk_reach, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, CACHE_CAP, SIDE};
 
 use crate::backoff::Backoff;
 use crate::icons::{Done, Pool, RETRY_AFTER, STALE_FRAMES};
@@ -86,6 +98,79 @@ pub enum RegionState {
     Offline,
 }
 
+/// The whole-map download, as Settings › Map shows it (see [`DrawnMap::download_progress`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadState {
+    /// What is on disk is being counted (or not yet).
+    Counting,
+    /// Not running: none, part or all of the map is on disk (stopped, or never begun).
+    Idle,
+    Running,
+    /// Stopped: a region couldn't be fetched (offline). What is in is kept.
+    Offline,
+    /// The whole map of game version `.0` is on this device.
+    Done(u32),
+    /// The whole map of an older game version was downloaded; some regions changed since.
+    Changed,
+}
+
+/// The whole-map download, shared by the UI and the fetch workers.
+struct Download {
+    state: DownloadState,
+    /// Regions on disk (or known refused) and regions in the good version.
+    done: usize,
+    total: usize,
+    /// One more at each start, stop and new plan: a job of another run counts nothing.
+    run: u32,
+    /// The versions this run downloads, once planned.
+    versions: Option<Versions>,
+    /// The plan (the regions, what is on disk) is being made.
+    planning: bool,
+    /// The regions still to get, with whether each was on disk when planned: those not on
+    /// disk first, then those on disk (read to learn which the good version refuses).
+    todo: VecDeque<(Rx, bool)>,
+    /// Jobs of the download running (of this run or an earlier one).
+    in_flight: usize,
+    /// The regions the good version refuses, as found.
+    refused: BTreeSet<Rx>,
+    /// The frame's context, asked to repaint as jobs end.
+    ctx: Option<egui::Context>,
+    /// What is on disk is to be counted (at first, and after the versions change).
+    count_due: bool,
+    counting: bool,
+}
+
+impl Default for Download {
+    fn default() -> Download {
+        Download {
+            state: DownloadState::Counting,
+            done: 0,
+            total: 0,
+            run: 0,
+            versions: None,
+            planning: false,
+            todo: VecDeque::new(),
+            in_flight: 0,
+            refused: BTreeSet::new(),
+            ctx: None,
+            count_due: true,
+            counting: false,
+        }
+    }
+}
+
+impl Download {
+    /// A new run, or none: what a job of the run before finds counts nothing.
+    fn restart(&mut self, state: DownloadState) {
+        self.run = self.run.wrapping_add(1);
+        self.state = state;
+        self.versions = None;
+        self.planning = false;
+        self.todo.clear();
+        self.refused.clear();
+    }
+}
+
 /// The newest game cache id known (the menus' weekly check), asked off the UI thread.
 pub(crate) type Newest = Arc<dyn Fn() -> Option<u32> + Send + Sync>;
 
@@ -115,6 +200,8 @@ struct Shared {
     known: AtomicU32,
     /// Chunks are drawn with their map scene sprites (see [`DrawnMap::set_symbols`]).
     symbols: AtomicBool,
+    /// The whole-map download.
+    download: Mutex<Download>,
 }
 
 /// `m`'s guard, also after a thread panicked holding it.
@@ -127,6 +214,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Job {
     Versions,
     Region(u8, u8),
+    /// The whole-map download's plan, of run `.0`: the versions, the regions on disk.
+    Plan(u32),
+    /// A region of the whole-map download of run `run`, on disk when planned or not.
+    Download { rx: u8, ry: u8, run: u32, on_disk: bool },
 }
 
 /// What a fetch worker found, with the backoff's recoveries when it began (an offline
@@ -134,6 +225,8 @@ enum Job {
 enum Fetched {
     Versions(Result<Versions, MapError>, u64),
     Region { found: Result<Found, MapError>, generation: u64, epoch: u64 },
+    /// A download job's own end (its result is in the shared [`Download`]).
+    Downloaded,
 }
 
 /// A chunk drawn: its picture, the neighbours missing from it, the version and `older`
@@ -151,6 +244,7 @@ struct Drawn {
 
 /// The workers and what they send back, once started.
 struct Running {
+    store: Arc<Store>,
     fetches: Pool<Job>,
     fetched: Receiver<(Job, Done<Fetched>)>,
     draws: Pool<ChunkKey>,
@@ -258,6 +352,8 @@ pub struct DrawnMap {
     uploaded: (u64, usize),
     /// Chunks whose drawing panicked: not drawn again this run.
     broken: HashSet<ChunkKey>,
+    /// The files were pruned this run (once the versions were first opened).
+    pruned: bool,
     /// The last frame a region from the previous version was shown in.
     older_in: Option<u64>,
     /// Tests: how many times each region was decoded.
@@ -299,6 +395,7 @@ impl DrawnMap {
             uploads: VecDeque::new(),
             uploaded: (0, 0),
             broken: HashSet::new(),
+            pruned: false,
             older_in: None,
             #[cfg(test)]
             decoded: HashMap::new(),
@@ -397,6 +494,56 @@ impl DrawnMap {
         }
     }
 
+    /// Downloads every region of the good version not on disk (Settings › Map), in the
+    /// background (see the module's notes); running already, nothing changes.
+    pub fn download_all(&mut self, ctx: &egui::Context) {
+        self.start();
+        let mut dl = lock(&self.shared.download);
+        if dl.state == DownloadState::Running {
+            return;
+        }
+        dl.restart(DownloadState::Running);
+        // The run's plan counts what is on disk.
+        dl.count_due = false;
+        dl.ctx = Some(ctx.clone());
+        drop(dl);
+        if let Some(running) = &self.running {
+            running.fetches.kick();
+        }
+    }
+
+    /// Stops the download: the region being fetched is kept, no other is asked for.
+    pub fn stop_download(&mut self) {
+        let mut dl = lock(&self.shared.download);
+        if dl.state == DownloadState::Running {
+            dl.restart(DownloadState::Idle);
+        }
+    }
+
+    /// The download's regions in (on disk, or refused by the good version), of all of
+    /// them, and its state. Never blocks: read from what the workers share; what is on
+    /// disk is counted, when due, on a thread of its own (reading only, asking nothing),
+    /// `ctx` asked to repaint when it is.
+    pub fn download_progress(&mut self, ctx: &egui::Context) -> (usize, usize, DownloadState) {
+        let mut dl = lock(&self.shared.download);
+        if dl.count_due && !dl.counting && dl.state != DownloadState::Running {
+            dl.count_due = false;
+            dl.counting = true;
+            let (run, dir, versions, shared, ctx) = (dl.run, self.dir.clone(), self.versions.clone(), Arc::clone(&self.shared), ctx.clone());
+            std::thread::spawn(move || {
+                let (done, total, state) = count_on_disk(&dir, versions);
+                let mut dl = lock(&shared.download);
+                dl.counting = false;
+                if dl.run == run && dl.state != DownloadState::Running {
+                    (dl.done, dl.total, dl.state) = (done, total, state);
+                }
+                drop(dl);
+                ctx.request_repaint();
+            });
+        }
+        (dl.done, dl.total, dl.state)
+    }
+
     /// Whether the map scene sprites are drawn (see [`DrawnMap::set_symbols`]).
     #[cfg(test)]
     pub fn symbols(&self) -> bool {
@@ -416,34 +563,75 @@ impl DrawnMap {
         if self.running.is_some() {
             return;
         }
-        let cache = self.dir.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = osrs_map::prune(&cache, osrs_map::CACHE_CAP) {
-                log::warn!("pruning the map's files: {e}");
-            }
-        });
         let gated: Arc<dyn osrs_map::Fetch> = Arc::new(Gated { inner: Arc::clone(&self.fetch), backoff: Arc::clone(&self.backoff) });
-        let store = Store::new(&self.dir, gated);
+        let store = Arc::new(Store::new(&self.dir, gated));
         let (tx, fetched) = channel();
-        let (shared, backoff, newest) = (Arc::clone(&self.shared), Arc::clone(&self.backoff), Arc::clone(&self.newest));
-        let fetches = Pool::start(self.fetch_workers, tx, move |job, _| {
+        let (shared, backoff, newest, job_store) = (Arc::clone(&self.shared), Arc::clone(&self.backoff), Arc::clone(&self.newest), Arc::clone(&store));
+        let job = move |job, _| {
             let epoch = backoff.recoveries();
+            let open = || {
+                let known = Some(shared.known.load(Ordering::SeqCst)).filter(|&k| k != 0);
+                job_store.versions(newest().max(known))
+            };
             match job {
-                Job::Versions => {
-                    let known = Some(shared.known.load(Ordering::SeqCst)).filter(|&k| k != 0);
-                    let n = newest().max(known);
-                    Fetched::Versions(store.versions(n), epoch)
-                }
+                Job::Versions => Fetched::Versions(open(), epoch),
                 Job::Region(rx, ry) => {
                     let (generation, vs) = lock(&shared.versions).clone();
-                    Fetched::Region { found: store.find_region(&vs, rx, ry), generation, epoch }
+                    Fetched::Region { found: job_store.find_region(&vs, rx, ry), generation, epoch }
+                }
+                Job::Plan(run) => {
+                    // The map's versions; with none opened yet, opened here (and sent back
+                    // for the map to take).
+                    let (_, vs) = lock(&shared.versions).clone();
+                    let (vs, opened) = if vs.good.is_some() { (Ok(vs), false) } else { (open(), true) };
+                    plan(&shared, &job_store, run, vs.clone());
+                    if opened {
+                        Fetched::Versions(vs, epoch)
+                    } else {
+                        Fetched::Downloaded
+                    }
+                }
+                Job::Download { rx, ry, run, on_disk } => {
+                    let vs = {
+                        let dl = lock(&shared.download);
+                        dl.versions.clone().filter(|_| dl.run == run)
+                    };
+                    let found = vs.map(|vs| {
+                        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job_store.find_region(&vs, rx, ry)));
+                        found.unwrap_or_else(|_| Err(MapError::Refused(format!("reading region {rx}_{ry} panicked"))))
+                    });
+                    downloaded(&shared, &job_store, run, (rx, ry), on_disk, found);
+                    Fetched::Downloaded
                 }
             }
-        });
+        };
+        // At most one download job at a time, so another worker is always free for the
+        // map's own.
+        let (shared, at_once) = (Arc::clone(&self.shared), self.fetch_workers.saturating_sub(1).max(1));
+        let idle = move || {
+            let mut dl = lock(&shared.download);
+            if dl.state != DownloadState::Running || dl.in_flight >= at_once {
+                return None;
+            }
+            let ctx = dl.ctx.clone()?;
+            let job = if dl.versions.is_none() {
+                if dl.planning {
+                    return None;
+                }
+                dl.planning = true;
+                Job::Plan(dl.run)
+            } else {
+                let ((rx, ry), on_disk) = dl.todo.pop_front()?;
+                Job::Download { rx, ry, run: dl.run, on_disk }
+            };
+            dl.in_flight += 1;
+            Some((job, ctx))
+        };
+        let fetches = Pool::start_with_idle(self.fetch_workers, tx, job, idle);
         let (tx, drawn) = channel();
         let (shared, draw) = (Arc::clone(&self.shared), self.draw);
         let draws = Pool::start(DRAW_WORKERS, tx, move |k, _| draw_job(&shared, draw, k));
-        self.running = Some(Running { fetches, fetched, draws, drawn });
+        self.running = Some(Running { store, fetches, fetched, draws, drawn });
     }
 
     fn collect(&mut self, ctx: &egui::Context) {
@@ -517,9 +705,17 @@ impl DrawnMap {
                         self.versions_due = true;
                         self.versions_failed = Some((now, true));
                     }
-                    Done::Ran(Fetched::Region { .. }) | Done::Dropped => self.versions_due = true,
+                    Done::Ran(Fetched::Region { .. } | Fetched::Downloaded) | Done::Dropped => self.versions_due = true,
                 }
             }
+            // The download opened the versions before the map did: the map takes them.
+            (Job::Plan(_), Done::Ran(Fetched::Versions(Ok(vs), _))) => {
+                if self.versions.is_none() {
+                    self.versions_failed = None;
+                    self.adopt(vs);
+                }
+            }
+            (Job::Plan(_) | Job::Download { .. }, _) => {}
             (Job::Region(rx, ry), done) => {
                 let r = (rx, ry);
                 self.fetching.remove(&r);
@@ -553,7 +749,7 @@ impl DrawnMap {
                         log::warn!("map: region {rx}_{ry}: {e}");
                         self.offline.insert(r, now);
                     }
-                    Done::Ran(Fetched::Versions(..)) | Done::Dropped => {}
+                    Done::Ran(Fetched::Versions(..) | Fetched::Downloaded) | Done::Dropped => {}
                 }
             }
         }
@@ -586,6 +782,31 @@ impl DrawnMap {
         }
         shared.1 = vs.clone();
         drop(shared);
+        if changed && self.versions.is_some() {
+            // Other versions: a download running plans again with them; what is on disk
+            // is counted again.
+            let mut dl = lock(&self.shared.download);
+            if dl.state == DownloadState::Running {
+                dl.restart(DownloadState::Running);
+                drop(dl);
+                if let Some(running) = &self.running {
+                    running.fetches.kick();
+                }
+            } else {
+                dl.count_due = true;
+            }
+        }
+        if !self.pruned {
+            if let Some(running) = &self.running {
+                self.pruned = true;
+                let (store, vs) = (Arc::clone(&running.store), vs.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = store.prune(&vs, CACHE_CAP) {
+                        log::warn!("pruning the map's files: {e}");
+                    }
+                });
+            }
+        }
         self.versions = Some(vs);
     }
 
@@ -755,6 +976,139 @@ impl DrawnMap {
     #[cfg(test)]
     fn waiting_uploads(&self) -> usize {
         self.uploads.len()
+    }
+}
+
+/// The regions of `vs`'s good version on disk (or refused by it, as the last whole-map
+/// download of that version found), of all of them, and the download's state as that
+/// makes it: done when all are in, changed when an older version's whole map was
+/// downloaded. Reads only (`versions`, or with none those of `version.txt`): asks nothing.
+fn count_on_disk(dir: &Path, versions: Option<Versions>) -> (usize, usize, DownloadState) {
+    let store = Store::new(dir, no_network());
+    let good = versions.and_then(|v| v.good).or_else(|| store.versions(None).ok().and_then(|v| v.good));
+    let Some(good) = good else { return (0, 0, DownloadState::Idle) };
+    let whole = store.whole();
+    let refused = whole.as_ref().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused.clone()).unwrap_or_default();
+    let regions = good.regions();
+    let done = regions.iter().filter(|&&(rx, ry)| refused.contains(&(rx, ry)) || store.on_disk(&good, rx, ry)).count();
+    let state = if done == regions.len() && done > 0 {
+        DownloadState::Done(good.cache_id)
+    } else if whole.is_some_and(|w| w.cache_id < good.cache_id) {
+        DownloadState::Changed
+    } else {
+        DownloadState::Idle
+    };
+    (done, regions.len(), state)
+}
+
+/// The download's plan for run `run` from versions `vs`: the regions of the good version,
+/// those not on disk first; those the last whole-map download of the same version found
+/// refused are counted in and not asked again. Offline, the download stops.
+fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>) {
+    // A panic is a refusal: the download is never left running with nothing to run.
+    let panicked = || MapError::Refused("planning the whole-map download panicked".into());
+    let planned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vs.and_then(|vs| {
+        let good = vs.good.clone().ok_or_else(|| MapError::Offline("no map version yet".into()))?;
+        let known = store.whole().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused).unwrap_or_default();
+        let (mut missing, mut there) = (VecDeque::new(), Vec::new());
+        let total = good.regions().len();
+        for r in good.regions() {
+            if known.contains(&r) {
+                continue;
+            }
+            if store.on_disk(&good, r.0, r.1) {
+                there.push((r, true));
+            } else {
+                missing.push_back((r, false));
+            }
+        }
+        let done = total - missing.len();
+        missing.extend(there);
+        Ok((vs, missing, known, done, total))
+    })))
+    .unwrap_or_else(|_| Err(panicked()));
+    let mut dl = lock(&shared.download);
+    dl.in_flight -= 1;
+    if dl.run != run || dl.state != DownloadState::Running {
+        return;
+    }
+    dl.planning = false;
+    match planned {
+        Ok((vs, todo, known, done, total)) => {
+            (dl.versions, dl.todo, dl.refused, dl.done, dl.total) = (Some(vs), todo, known, done, total);
+            if dl.todo.is_empty() {
+                drop(dl);
+                finish(shared, store, run);
+            }
+        }
+        Err(e) => {
+            log::warn!("map: the whole-map download can't begin: {e}");
+            let offline = matches!(e, MapError::Offline(_));
+            dl.restart(if offline { DownloadState::Offline } else { DownloadState::Idle });
+            // Offline stays said until tapped again; otherwise what is on disk is shown.
+            dl.count_due = !offline;
+        }
+    }
+}
+
+/// Region `r` of the download's run `run` was looked for (`None`: the run was over
+/// before): counted in (read, or refused by the good version), or, offline, put back
+/// and the download stopped. The last done finishes the run.
+fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, found: Option<Result<Found, MapError>>) {
+    let mut dl = lock(&shared.download);
+    dl.in_flight -= 1;
+    let Some(found) = found.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
+    match found {
+        Ok(Found::Here { older: false, .. } | Found::Absent) => {}
+        Ok(Found::Here { older: true, .. }) | Err(MapError::Refused(_)) => {
+            dl.refused.insert(r);
+        }
+        Err(MapError::Offline(e)) => {
+            log::info!("map: the whole-map download stopped at region {}_{}: {e}", r.0, r.1);
+            dl.todo.push_front((r, on_disk));
+            dl.state = DownloadState::Offline;
+            return;
+        }
+    }
+    if !on_disk {
+        dl.done += 1;
+    }
+    if dl.todo.is_empty() && dl.in_flight == 0 {
+        drop(dl);
+        finish(shared, store, run);
+    }
+}
+
+/// Every region of run `run` is in: what the good version doesn't use is deleted, and
+/// the download is done.
+fn finish(shared: &Shared, store: &Store, run: u32) {
+    let (vs, refused) = {
+        let dl = lock(&shared.download);
+        let Some(vs) = dl.versions.clone().filter(|_| dl.run == run) else { return };
+        (vs, dl.refused.clone())
+    };
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.drop_old(&vs, &refused)))
+        .unwrap_or_else(|_| Err(MapError::Refused("deleting the old map files panicked".into())));
+    let mut dl = lock(&shared.download);
+    if dl.run != run || dl.state != DownloadState::Running {
+        return;
+    }
+    match (dropped, vs.good.as_ref()) {
+        (Ok(true), Some(good)) => {
+            dl.done = dl.total;
+            dl.restart(DownloadState::Done(good.cache_id));
+        }
+        (Err(e), Some(good)) => {
+            // Whole all the same (and recorded): the old files wait for the next one.
+            log::warn!("map: deleting the old game versions' map files: {e}");
+            dl.done = dl.total;
+            dl.restart(DownloadState::Done(good.cache_id));
+        }
+        // A newer version adopted meanwhile (the map plans again), or not whole after all.
+        _ => {
+            dl.restart(DownloadState::Idle);
+            dl.count_due = true;
+        }
     }
 }
 
@@ -1567,6 +1921,185 @@ mod tests {
         let state = show(&mut m, &ctx, key(51, 50), 4.0, whole(51, 50));
         assert!(matches!(state, RegionState::Offline), "{}", name(&state));
         assert!(!m.none.contains(&(51, 50)) && m.offline.contains_key(&(51, 50)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames of Settings showing the download, until it is neither counting nor running:
+    /// its last progress.
+    fn settle_download(m: &mut DrawnMap, ctx: &egui::Context) -> (usize, usize, DownloadState) {
+        let mut p = (0, 0, DownloadState::Counting);
+        wait_until("the download still counting or running", || {
+            next_frame(ctx);
+            p = m.download_progress(ctx);
+            !matches!(p.2, DownloadState::Counting | DownloadState::Running)
+        });
+        p
+    }
+
+    /// Cache 7's regions 50_50 to 55_50, and 56_50, which doesn't decode.
+    fn seven_regions() -> Arc<FakeFetch> {
+        let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        regions.push(trailing(56, 50));
+        cache_7(&regions)
+    }
+
+    /// The whole map: each region not on disk is fetched once, those on disk not at all,
+    /// one that doesn't decode counted in; tapped again, nothing is fetched.
+    #[test]
+    fn download_gets_each_missing_region_once_and_skips_those_on_disk() {
+        let dir = tmp_dir("download");
+        let fetch = seven_regions();
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap(); // 50_50 on disk
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let base = fetch.requests_to(5);
+        m.download_all(&ctx);
+        assert_eq!(m.download_progress(&ctx).2, DownloadState::Running);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(fetch.requests_to(5) - base, 6, "51_50 to 56_50, once each");
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(fetch.requests_to(5) - base, 6, "nothing fetched again, 56_50 known refused");
+        assert!(!m.busy(), "the map itself asked for nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stop stops it (the region being fetched is kept, none more is asked); tapped again
+    /// it goes on from what is on disk, each region fetched once in all.
+    #[test]
+    fn stopped_download_resumes_where_it_stopped() {
+        static GATE: Gate = Gate::new();
+        let dir = tmp_dir("download-stop");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(GatedGroup { inner: inner.clone(), gate: &GATE, group: region_id(52, 50) });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        let base = inner.requests_to(5);
+        m.download_all(&ctx);
+        // 51_50 in, 52_50 held at the gate.
+        wait_until("51_50 downloaded", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx).0 == 2
+        });
+        m.stop_download();
+        assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle));
+        GATE.open();
+        wait_until("52_50's request ended", || inner.requests_to(5) - base == 2);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(inner.requests_to(5) - base, 2, "nothing more asked once stopped");
+        assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle), "a job of the stopped run counts nothing");
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(inner.requests_to(5) - base, 6, "each once in all");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Offline, the download stops at once ("Stopped: offline"), what is in kept; tapped
+    /// again once online it picks up where it stopped.
+    #[test]
+    fn offline_stops_the_download_and_tapping_again_resumes() {
+        let dir = tmp_dir("download-offline");
+        let fetch = seven_regions();
+        let s = Store::new(&dir, fetch.clone());
+        let vs = s.versions(Some(7)).unwrap();
+        s.find_region(&vs, 51, 50).unwrap();
+        fetch.set_offline_to(5, true);
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let base = fetch.requests_to(5);
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (2, 7, DownloadState::Offline));
+        assert_eq!(fetch.requests_to(5) - base, 1, "one try, then stopped");
+        fetch.set_offline_to(5, false);
+        m.backoff.backdate(RETRY_AFTER);
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(fetch.requests_to(5) - base, 1 + 5, "52_50 to 56_50 once each, after the failed try");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first request for region `group` waits at `gate`; `held` says it is waiting.
+    struct HeldAt {
+        inner: Arc<FakeFetch>,
+        gate: &'static Gate,
+        held: &'static std::sync::atomic::AtomicBool,
+        group: u32,
+    }
+
+    impl osrs_map::Fetch for HeldAt {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            if index == 5 && g.id == self.group {
+                self.held.store(true, Ordering::SeqCst);
+                self.gate.pass();
+            }
+            self.inner.group(cache, index, g)
+        }
+    }
+
+    /// While the download's request hangs, a region the map shows is fetched and drawn:
+    /// the download never takes the map's last worker.
+    #[test]
+    fn the_download_never_delays_a_region_the_map_view_asks_for() {
+        static GATE: Gate = Gate::new();
+        static HELD: AtomicBool = AtomicBool::new(false);
+        let dir = tmp_dir("download-view");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(51, 50) });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        wait_until("the download's request held", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx);
+            HELD.load(Ordering::SeqCst)
+        });
+        let state = show(&mut m, &ctx, key(55, 50), 4.0, whole(55, 50));
+        assert!(pieces(&state).is_some_and(|p| !p.is_empty()), "{} while the download waits", name(&state));
+        assert_eq!(m.download_progress(&ctx).2, DownloadState::Running);
+        GATE.open();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a restart, what is downloaded is counted from disk (off the UI thread,
+    /// starting no worker and asking nothing): part, all, and all of an older version
+    /// once a newer one with new regions is adopted.
+    #[test]
+    fn progress_is_counted_from_disk_after_a_restart() {
+        let dir = tmp_dir("download-count");
+        let fetch = seven_regions();
+        let s = Store::new(&dir, fetch.clone());
+        let vs = s.versions(Some(7)).unwrap();
+        s.find_region(&vs, 51, 50).unwrap();
+        let ctx = egui::Context::default();
+        let restart = || DrawnMap::new(&dir, no_network(), newest(None));
+        let mut m = restart();
+        assert_eq!(settle_download(&mut m, &ctx), (2, 7, DownloadState::Idle));
+        assert!(m.running.is_none(), "counting starts no worker");
+
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let before = fetch.requests();
+        let mut m = restart();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)), "56_50 known refused");
+        assert_eq!(fetch.requests(), before);
+
+        // Cache 8 adds 57_50: the whole map of 7 is no longer the whole map.
+        let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        regions.push(plain(57, 50));
+        fetch.add_cache(8, &def_groups(), &regions);
+        Store::new(&dir, fetch.clone()).versions(Some(8)).unwrap();
+        let mut m = restart();
+        assert_eq!(settle_download(&mut m, &ctx), (6, 7, DownloadState::Changed));
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(8)));
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(8)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

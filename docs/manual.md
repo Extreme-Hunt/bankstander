@@ -166,7 +166,9 @@ How the app works, in detail. What it is and how to install it is in the
   walls and doors as lines a quarter of a tile wide (doors red), and the map's symbols;
   sharp at every zoom, each part drawn for the scale it is shown at. An upper floor is
   drawn over a darkened copy of the floors below. The data is fetched while the map shows
-  and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)):
+  and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)),
+  or all of it at once with Settings › Map › **Download the whole map**, so the whole world
+  draws offline:
   a region still coming is the plain map and its grid until it is in, and only when
   nothing on screen has been drawn for a second and a half (a first open on a slow
   network) does a strip say "Loading map…", gone as soon as anything is drawn or one of
@@ -492,6 +494,22 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   **Show map symbols** (on by default): trees, rocks, ladders and other small drawings on
   the Highlights map; switching it draws the map again, the old drawing shown until the
   new one is in.
+- **Map**: **Download the whole map** fetches every region of the game version the map is
+  drawn from (about 12 MB; "About 12 MB. Wi-Fi recommended."), so the whole world draws
+  offline at every zoom. It runs in the background while you use the rest of the app: a
+  progress bar, how many regions are in ("1,240 of 2,964 regions") and **Stop**. Regions
+  already on the device cost nothing, and the map you look at goes first: the download
+  uses one of the map's two fetch workers, never the last free one. Nothing is drawn by
+  it, so memory doesn't grow. Offline (or when a region can't be fetched) it stops:
+  "Stopped: offline. Downloaded so far is kept"; tapping again goes on from what is on the
+  device, as after Stop. How much is in is counted from what is on the device, so it is
+  right after a restart too. Done, the line says "The whole map is on this device (game
+  version 2807)" and everything that version doesn't use is deleted: the older game
+  versions' reference tables and the region files they alone used (a region unchanged
+  between versions is one file). A region the new version can't read yet keeps the old
+  version's file and is drawn from it, with the "older game version" strip. When the game
+  updates and a newer version adds or changes regions, the line says "Some regions
+  changed: download again", and a tap fetches only those.
 - **Item list, fonts and menus**: a row each, with its status and its own button:
   **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
   game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
@@ -576,15 +594,19 @@ version, and nothing else unless said below:
   is a new version" is on, and on Check for updates: `GET
   /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
   Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
-- **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown, for
-  the game's map data not cached yet, the same User-Agent, at most two requests at a
-  time. Once per game version (about 750 KB, kept): the reference tables of the config,
+- **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown or
+  Settings › Map › Download the whole map runs, for the game's map data not cached yet,
+  the same User-Agent, at most two requests at a time. Once per game version (about 750 KB, kept): the reference tables of the config,
   map, sprite and texture indexes (`GET /caches/runescape/<cache>/archives/255/groups/<index>.dat`)
   and the groups the map needs from them (`GET /caches/runescape/<cache>/archives/<archive>/groups/<group>.dat`:
   the ground, floor and object definitions, the textures and the map symbols). Then per
   region shown, and its neighbours (the ground blends across region edges): its map group,
   `GET /caches/runescape/archives/5/groups/<group>/versions/<version>/checksums/<crc>.dat`
-  (about 4 KB each; the region's number, version and checksum, nothing else). A game
+  (about 4 KB each; the region's number, version and checksum, nothing else). Download
+  the whole map asks for every region of the game version not on the device this way, one
+  at a time (about 3,000 requests, about 12 MB, for a first download; the checksum URL is
+  the one OpenRS2 asks clients fetching many groups to use), after the map's own requests,
+  and stops at the first that fails for want of the network. A game
   update fetches again only the regions that changed. Which version is the
   newest is what the menus' weekly check last found, however long ago, with nothing asked.
   Only with no check ever made (a fresh install) does the map ask for `/caches.json`
@@ -692,9 +714,11 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 
 - `cache\`: the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and
   `<id>.none` for an item RuneLite has no icon for, kept a week), the Highlights map's
-  data (`map/`: the reference tables of each game version, the groups by their checksum
-  and `version.txt`, the last game version drawn and the one before; kept to 40 MB, the
-  least recently used deleted once a run), the
+  data (`map/`: the reference tables of each game version, the groups by their checksum,
+  `version.txt`, the last game version drawn and the one before, and `whole.txt`, the game
+  version of the last whole-map download and the regions it couldn't read; once a run the
+  files neither of those two versions needs are deleted, then the least recently used
+  past 40 MB, so a downloaded map stays whole), the
   built RuneScape fonts (`fonts/`) and the game menus (`menus/`: the index and when it
   was last checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).

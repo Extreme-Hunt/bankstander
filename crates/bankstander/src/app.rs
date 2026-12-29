@@ -30,7 +30,7 @@ use crate::session::{Area, Workspace};
 use crate::settings::{self, DisplaySettings};
 use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
-use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen, SettingsSection, UpdatesInfo};
+use crate::ui::settings::{ItemsInfo, MapInfo, MenusInfo, SettingsScreen, SettingsSection, UpdatesInfo};
 use crate::ui::update_banner::{self, BannerTap};
 use crate::ui::{theme, widgets};
 use crate::update::{self, Updates};
@@ -859,6 +859,12 @@ impl App {
         if out.check_updates {
             self.update.check_now(&Repaint::of(ctx));
         }
+        if out.download_map {
+            self.drawn_map.download_all(ctx);
+        }
+        if out.stop_download {
+            self.drawn_map.stop_download();
+        }
         if let Some(tap) = out.update {
             self.update_tapped(tap);
         }
@@ -1489,6 +1495,7 @@ impl App {
             }
             Screen::Settings => {
                 session_bar::job_strip(ui, &self.room);
+                let (done, total, state) = self.drawn_map.download_progress(ui.ctx());
                 let out = egui::CentralPanel::default()
                     .frame(frame)
                     .show(ui, |ui| {
@@ -1515,6 +1522,7 @@ impl App {
                                 built: self.menus.index.is_some(),
                             },
                             updates: UpdatesInfo { status: self.update.status(), notify: self.display.settings.update_notify, can_update: false },
+                            map: MapInfo { done, total, state },
                         };
                         self.settings.ui(ui, &self.room, &mut self.ctl, &self.ws, items)
                     })

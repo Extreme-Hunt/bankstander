@@ -1,5 +1,6 @@
 //! Settings, behind the gear: what is app-wide rather than per account. Setup first (on
-//! the desktop the game folder, then the backups folder and "Open folder…"); Display; the
+//! the desktop the game folder, then the backups folder and "Open folder…"); Display; Map
+//! (download the whole map); the
 //! item list, fonts and menus; Updates; Keep backups; the Results log, closed at first; the build and
 //! Licences.
 //!
@@ -11,6 +12,7 @@ use osrs_sync::retention::{self, Keep};
 use osrs_sync::{AccountId, Refused, Subject};
 
 use crate::controller::report::{line_text, refusal_line};
+use crate::drawn_map::DownloadState;
 use crate::controller::{running_text, Controller, Outcome, Refusal, Toast, ToastKind, FORCE_CLOSE};
 use crate::settings::{DisplaySettings, LabelLength};
 use crate::settings::DragHold;
@@ -95,6 +97,16 @@ pub struct ItemsInfo<'a> {
     /// The Display settings in use.
     pub display: DisplaySettings,
     pub updates: UpdatesInfo,
+    pub map: MapInfo,
+}
+
+/// What Settings › Map shows: the whole-map download's regions in, of all, and its
+/// state (see `DrawnMap::download_progress`).
+#[derive(Debug, Clone, Copy)]
+pub struct MapInfo {
+    pub done: usize,
+    pub total: usize,
+    pub state: DownloadState,
 }
 
 /// What Settings › Updates shows.
@@ -169,6 +181,8 @@ impl SettingsScreen {
                 #[cfg(not(target_os = "android"))]
                 folders_section(ui, ctl, ws, to_game_folder);
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
+                ui.add_space(GAP);
+                map_section(ui, items.map, &mut out);
                 ui.add_space(GAP);
                 items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
@@ -733,6 +747,78 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     ui.add_space(theme::SPACE_S);
 }
 
+/// Settings › Map's button.
+pub(crate) const DOWNLOAD_MAP: &str = "Download the whole map";
+/// Under "Download the whole map".
+pub(crate) const DOWNLOAD_HINT: &str = "About 12 MB. Wi-Fi recommended.";
+/// The download stopped offline (or a region couldn't be fetched).
+pub(crate) const DOWNLOAD_OFFLINE: &str = "Stopped: offline. Downloaded so far is kept";
+/// The whole map of an older game version is on the device.
+pub(crate) const DOWNLOAD_CHANGED: &str = "Some regions changed: download again";
+
+/// The download is done: "The whole map is on this device (game version 2807)".
+pub(crate) fn download_done(cache_id: u32) -> String {
+    format!("The whole map is on this device (game version {cache_id})")
+}
+
+/// "1,240 of 2,964 regions".
+pub(crate) fn regions_text(done: usize, total: usize) -> String {
+    format!("{} of {} regions", with_commas(done), with_commas(total))
+}
+
+/// `n` with its thousands set off by commas.
+fn with_commas(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "Map": "Download the whole map" and its hint; while it runs, a progress bar, how many
+/// regions are in and Stop; stopped part way, how many are in; offline, that it stopped;
+/// the whole map of an older game version, that some regions changed; done, which game
+/// version's whole map is on the device.
+fn map_section(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
+    widgets::panel(ui, None, |ui| {
+        widgets::collapsible(ui, "sync-map", "Map", true, |ui| match map.state {
+            DownloadState::Running => {
+                let part = if map.total == 0 { 0.0 } else { map.done as f32 / map.total as f32 };
+                ui.add(egui::ProgressBar::new(part));
+                ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+                if button_if(ui, true, "Stop") {
+                    out.stop_download = true;
+                }
+            }
+            DownloadState::Done(id) => {
+                ui.label(RichText::new(download_done(id)).color(theme::TEXT));
+            }
+            state => {
+                match state {
+                    DownloadState::Offline => {
+                        ui.label(RichText::new(DOWNLOAD_OFFLINE).color(FAIL));
+                    }
+                    DownloadState::Changed => {
+                        ui.label(RichText::new(DOWNLOAD_CHANGED).color(theme::GOLD_INK));
+                    }
+                    _ => {}
+                }
+                if map.done > 0 && map.done < map.total {
+                    ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+                }
+                if button_if(ui, true, DOWNLOAD_MAP) {
+                    out.download_map = true;
+                }
+                widgets::muted(ui, DOWNLOAD_HINT);
+            }
+        });
+    });
+}
+
 /// Under "Show map symbols".
 pub(crate) const MAP_SYMBOLS_HINT: &str = "Trees, rocks, ladders and other small drawings on the Highlights map.";
 
@@ -792,6 +878,13 @@ mod tests {
 
     /// The fonts line says what the text is in: the RuneScape faces only while they are
     /// used (chosen and usable), counting the three the text uses.
+    #[test]
+    fn regions_text_sets_off_thousands() {
+        assert_eq!(regions_text(1240, 2964), "1,240 of 2,964 regions");
+        assert_eq!(regions_text(0, 117), "0 of 117 regions");
+        assert_eq!(regions_text(1_234_567, 1_000_000), "1,234,567 of 1,000,000 regions");
+    }
+
     #[test]
     fn fonts_status_says_what_the_text_is_in() {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
