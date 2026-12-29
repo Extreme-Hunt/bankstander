@@ -1,7 +1,9 @@
-//! A font's two groups: the glyph frames (an index-8 sprite group, RuneLite
-//! `definitions/loaders/SpriteLoader.java`, BSD-2-Clause) and the metrics (index 13,
-//! `FontLoader.java`: 256 advances, then the ascent). RuneLite's notice is in
-//! osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
+//! A font's two groups: the glyph frames (an index-8 sprite group, read by
+//! `osrs_js5::decode_sprite_group`) and the metrics (index 13, RuneLite
+//! `definitions/loaders/FontLoader.java`, BSD-2-Clause: 256 advances, then the ascent).
+//! RuneLite's notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
+
+use osrs_js5::{decode_sprite_group, SpriteFrame};
 
 use crate::{format_err, FontError};
 
@@ -22,64 +24,17 @@ pub struct Metrics {
     pub ascent: u8,
 }
 
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes([b[at], b[at + 1]])
-}
-
-/// The frames of a sprite group. The footer, read from the end, holds the frame count,
-/// the palette and per-frame offsets and sizes; the pixels start at offset 0. Each frame
-/// is a flags byte (bit 0 column-major, bit 1 alpha plane), then its palette indices,
-/// then the optional alpha plane. Index 0 is transparent (unless the alpha says otherwise).
+/// The frames of a sprite group as glyphs: a pixel is lit where its palette index or its
+/// alpha is not 0 (the colours don't matter).
 pub fn decode_sprites(b: &[u8]) -> Result<Vec<Glyph>, FontError> {
-    let short = || format_err("sprite group is truncated");
-    if b.len() < 2 {
-        return Err(short());
-    }
-    let count = u16_at(b, b.len() - 2) as usize;
-    let footer = b.len().checked_sub(7 + 8 * count).ok_or_else(short)?;
-    let palette_len = b[footer + 4] as usize + 1;
-    let fields = footer + 5;
-    let field = |n: usize, i: usize| u16_at(b, fields + (n * count + i) * 2);
-    // The pixels must end before the palette does.
-    let pixels_end = footer.checked_sub((palette_len - 1) * 3).ok_or_else(short)?;
-
-    let mut out = Vec::with_capacity(count);
-    let mut rest = &b[..pixels_end];
-    let mut take = |n: usize| -> Result<&[u8], FontError> {
-        let (head, tail) = rest.split_at_checked(n).ok_or_else(short)?;
-        rest = tail;
-        Ok(head)
+    let glyph = |f: SpriteFrame| Glyph {
+        offset_x: f.offset_x.into(),
+        offset_y: f.offset_y.into(),
+        width: f.width.into(),
+        height: f.height.into(),
+        lit: f.indices.iter().enumerate().map(|(j, &i)| i != 0 || f.alpha.as_ref().is_some_and(|a| a[j] != 0)).collect(),
     };
-    for i in 0..count {
-        let (w, h) = (field(2, i) as usize, field(3, i) as usize);
-        let n = w * h;
-        let flags = take(1)?[0];
-        let mut plane = || -> Result<Vec<u8>, FontError> {
-            let raw = take(n)?;
-            if flags & 1 == 0 {
-                return Ok(raw.to_vec());
-            }
-            // Column-major: stored x outer, y inner.
-            let mut rows = vec![0; n];
-            for x in 0..w {
-                for y in 0..h {
-                    rows[x + y * w] = raw[x * h + y];
-                }
-            }
-            Ok(rows)
-        };
-        let indices = plane()?;
-        let alpha = if flags & 2 != 0 { Some(plane()?) } else { None };
-        let lit = (0..n).map(|j| indices[j] != 0 || alpha.as_ref().is_some_and(|a| a[j] != 0)).collect();
-        out.push(Glyph {
-            offset_x: field(0, i) as i32,
-            offset_y: field(1, i) as i32,
-            width: w as u32,
-            height: h as u32,
-            lit,
-        });
-    }
-    Ok(out)
+    Ok(decode_sprite_group(b)?.frames.into_iter().map(glyph).collect())
 }
 
 /// The 257-byte metrics file: 256 advances, then the ascent.

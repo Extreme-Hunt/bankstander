@@ -4,8 +4,8 @@
 
 use osrs_mutate::assert_no_panic;
 
-use crate::testutil::{container, reftable, reftable_with, TestGroup};
-use crate::{check_crc, decode_container, find_group, latest_cache, RefTable};
+use crate::testutil::{container, reftable, reftable_with, sprite_group, TestGroup};
+use crate::{check_crc, decode_container, decode_sprite_group, find_group, latest_cache, RefTable, SpriteFrame};
 
 #[test]
 fn no_panic_containers() {
@@ -40,6 +40,18 @@ fn no_panic_reference_tables() {
             let _ = (t.group(6), t.find(11));
         }
     });
+}
+
+#[test]
+fn no_panic_sprite_groups() {
+    let frame = |w: u16, h: u16, alpha: bool| {
+        let n = usize::from(w * h);
+        SpriteFrame { offset_x: 1, offset_y: 2, width: w, height: h, indices: vec![1; n], alpha: alpha.then(|| vec![9; n]) }
+    };
+    let rows = sprite_group(8, 8, &[1, 2], &[frame(3, 2, false), frame(2, 3, true), frame(0, 0, false)]);
+    let mut columns = rows.clone();
+    columns[0] = 1;
+    assert_no_panic("decode_sprite_group", &[&rows, &columns], |b| drop(decode_sprite_group(b)));
 }
 
 #[test]

@@ -30,7 +30,7 @@ fn no_panic_definitions() {
 
 #[test]
 fn no_panic_labels() {
-    let info = |id: u32, files: Vec<u32>| GroupInfo { id, name_hash: None, crc: 0, files };
+    let info = |id: u32, files: Vec<u32>| GroupInfo { id, name_hash: None, crc: 0, version: 0, files };
     let areas = info(35, vec![0, 1]);
     let maps = info(1, vec![0, 1]);
     let area_bytes = group(&[&every_area_opcode(), &Def::new().op(3).s("Testville").done()], 2);

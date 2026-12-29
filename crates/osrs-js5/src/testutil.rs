@@ -2,6 +2,8 @@
 
 use std::io::Write;
 
+use crate::SpriteFrame;
+
 /// A JS5 container of `kind` (0 none, 1 bzip2, 2 gzip) with an explicit `ulen`.
 pub fn container_with_ulen(kind: u8, data: &[u8], ulen: i32) -> Vec<u8> {
     let body = match kind {
@@ -123,5 +125,30 @@ pub fn group(files: &[&[u8]], chunks: usize) -> Vec<u8> {
         }
     }
     out.push(chunks as u8);
+    out
+}
+
+/// A sprite group (RuneLite `SpriteLoader` layout) of `frames`, stored row-major, with
+/// the colours `palette` as indices 1 and up (index 0 is not stored).
+pub fn sprite_group(width: u16, height: u16, palette: &[u32], frames: &[SpriteFrame]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in frames {
+        out.push(if f.alpha.is_some() { 2 } else { 0 });
+        out.extend(&f.indices);
+        out.extend(f.alpha.iter().flatten());
+    }
+    for colour in palette {
+        out.extend(&colour.to_be_bytes()[1..]);
+    }
+    out.extend(width.to_be_bytes());
+    out.extend(height.to_be_bytes());
+    out.push(u8::try_from(palette.len()).expect("at most 255 colours"));
+    let fields: [fn(&SpriteFrame) -> u16; 4] = [|f| f.offset_x, |f| f.offset_y, |f| f.width, |f| f.height];
+    for field in fields {
+        for f in frames {
+            out.extend(field(f).to_be_bytes());
+        }
+    }
+    out.extend((frames.len() as u16).to_be_bytes());
     out
 }

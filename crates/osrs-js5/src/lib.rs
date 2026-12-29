@@ -1,7 +1,8 @@
 //! The JS5 cache pieces shared by `osrs-fonts` and `osrs-menus`: container decode,
-//! reference tables, a big-endian byte reader, and downloads from the OpenRS2 archive.
+//! reference tables, a big-endian byte reader, paletted sprites, and downloads from the
+//! OpenRS2 archive.
 //! Formats follow RuneLite's `cache` module (BSD-2-Clause); each file cites its source.
-//! So do osrs-menus' archive and definition loaders and osrs-fonts' sprite reader.
+//! So do osrs-menus' archive and definition loaders and osrs-fonts' metrics reader.
 //! RuneLite's notice (also in THIRD-PARTY-NOTICES.txt, which the app shows):
 //!
 //! Copyright (c) 2016-2017, Adam <Adam@sigterm.info>
@@ -31,6 +32,7 @@ mod container;
 mod openrs2;
 mod reader;
 mod reftable;
+mod sprite;
 
 use std::fmt;
 
@@ -38,6 +40,7 @@ pub use container::{decode_container, MAX_GROUP};
 pub use openrs2::{check_crc, latest_cache, latest_cache_id, CacheInfo, CachesJson, OpenRs2, Validators};
 pub use reader::Reader;
 pub use reftable::{find_group, GroupInfo, RefTable};
+pub use sprite::{decode_sprite_group, SpriteFrame, SpriteGroup};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Js5Error {

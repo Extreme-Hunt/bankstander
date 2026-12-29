@@ -1,5 +1,5 @@
 //! Downloads from the OpenRS2 archive (archive.openrs2.org): the cache list and single
-//! groups of a cache, decoded from their JS5 containers.
+//! groups of a cache, as their JS5 containers or decoded from them.
 
 use std::io::Read;
 use std::time::Duration;
@@ -159,24 +159,62 @@ impl OpenRs2 {
         Ok(CachesJson::Changed { json: list_text(url, bytes)?, validators })
     }
 
-    fn container(&self, cache_id: u32, archive: u32, group: u32) -> Result<Vec<u8>, Js5Error> {
-        let url = format!("{ARCHIVE}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat");
-        self.get(&url, Body::Container, &Validators::default())
+    fn container(&self, url: &str) -> Result<Vec<u8>, Js5Error> {
+        self.get(url, Body::Container, &Validators::default())
     }
 
-    /// The reference table of index `archive` of cache `cache_id`, decompressed. It has
-    /// no CRC to check against: it is trusted on TLS.
+    /// The container of index `archive`'s reference table of cache `cache_id`, as served.
+    /// It has no CRC to check against: it is trusted on TLS.
+    pub fn raw_reference_table(&self, cache_id: u32, archive: u32) -> Result<Vec<u8>, Js5Error> {
+        self.container(&group_url(ARCHIVE, cache_id, 255, archive))
+    }
+
+    /// The reference table of index `archive` of cache `cache_id`, decompressed (see
+    /// [`OpenRs2::raw_reference_table`]).
     pub fn reference_table(&self, cache_id: u32, archive: u32) -> Result<Vec<u8>, Js5Error> {
-        decode_container(&self.container(cache_id, 255, archive)?)
+        decode_container(&self.raw_reference_table(cache_id, archive)?)
+    }
+
+    /// The container of group `g` (from index `archive`'s reference table) of cache
+    /// `cache_id`, as served, once it matches the table's CRC.
+    pub fn raw_group(&self, cache_id: u32, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        self.raw_group_at(ARCHIVE, cache_id, archive, g)
+    }
+
+    fn raw_group_at(&self, base: &str, cache_id: u32, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        self.checked(&group_url(base, cache_id, archive, g.id), g)
+    }
+
+    /// [`OpenRs2::raw_group`] asked for by the group's version and CRC instead of a cache
+    /// id: OpenRS2 asks for this form when downloading more than a handful of groups.
+    pub fn raw_group_by_checksum(&self, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        self.raw_group_by_checksum_at(ARCHIVE, archive, g)
+    }
+
+    fn raw_group_by_checksum_at(&self, base: &str, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        // OpenRS2 reads both numbers as signed 32-bit.
+        let (version, crc) = (g.version as i32, g.crc as i32);
+        let url = format!("{base}/caches/runescape/archives/{archive}/groups/{}/versions/{version}/checksums/{crc}.dat", g.id);
+        self.checked(&url, g)
+    }
+
+    /// The container at `url`, once it matches `g`'s CRC.
+    fn checked(&self, url: &str, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        let bytes = self.container(url)?;
+        check_crc(&bytes, g.crc, g.id)?;
+        Ok(bytes)
     }
 
     /// Group `g` (from index `archive`'s reference table) of cache `cache_id`,
     /// decompressed, once its bytes match the table's CRC.
     pub fn group(&self, cache_id: u32, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
-        let bytes = self.container(cache_id, archive, g.id)?;
-        check_crc(&bytes, g.crc, g.id)?;
-        decode_container(&bytes)
+        decode_container(&self.raw_group(cache_id, archive, g)?)
     }
+}
+
+/// Where group `group` of index `archive` of cache `cache_id` is.
+fn group_url(base: &str, cache_id: u32, archive: u32, group: u32) -> String {
+    format!("{base}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat")
 }
 
 /// Checks container `bytes` of group `group` against `crc`, its reference table's
@@ -338,7 +376,8 @@ mod tests {
 
     /// A one-shot local HTTP server: answers the first request with `response` (then
     /// holds the connection open for up to 10 s) and hands back the request's head.
-    fn serve(response: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    fn serve(response: impl Into<Vec<u8>>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let response = response.into();
         use std::io::{BufRead, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/caches.json", listener.local_addr().unwrap());
@@ -354,7 +393,7 @@ mod tests {
                 }
                 head.push_str(&line);
             }
-            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(&response).unwrap();
             stream.flush().unwrap();
             let _ = tx.send(head);
             std::thread::sleep(Duration::from_secs(10));
@@ -364,6 +403,53 @@ mod tests {
 
     fn local() -> OpenRs2 {
         OpenRs2 { agent: agent(false) }
+    }
+
+    /// An HTTP 200 carrying `body`, and the server's base URL.
+    fn serve_body(body: &[u8]) -> (String, std::sync::mpsc::Receiver<String>) {
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        response.extend(body);
+        let (url, rx) = serve(response);
+        (url.strip_suffix("/caches.json").unwrap().to_string(), rx)
+    }
+
+    fn info(id: u32, version: u32, crc: u32) -> GroupInfo {
+        GroupInfo { id, name_hash: None, crc, version, files: vec![0] }
+    }
+
+    /// A raw group is the container as served (version trailer and all), once it matches
+    /// the reference table's CRC.
+    #[test]
+    fn raw_group_is_the_checked_container() {
+        let mut served = crate::testutil::container(2, b"group bytes");
+        let crc = crc32fast::hash(&served);
+        served.extend([0, 5]);
+        let (base, rx) = serve_body(&served);
+        assert_eq!(local().raw_group_at(&base, 2807, 5, &info(12850, 5, crc)).unwrap(), served);
+        let head = rx.recv().unwrap();
+        assert!(head.starts_with("GET /caches/runescape/2807/archives/5/groups/12850.dat "), "{head}");
+
+        let (base, _rx) = serve_body(&served);
+        let e = local().raw_group_at(&base, 2807, 5, &info(12850, 5, crc ^ 1)).unwrap_err();
+        assert_eq!(e, Js5Error::Crc { group: 12850 });
+    }
+
+    /// The content-addressed form names the group's version and CRC, both as the signed
+    /// numbers OpenRS2 reads, and checks the bytes the same way.
+    #[test]
+    fn raw_group_by_checksum_asks_by_version_and_crc() {
+        let served = crate::testutil::container(0, b"region");
+        let crc = crc32fast::hash(&served);
+        assert!(crc > i32::MAX as u32, "pick bytes whose CRC has the top bit set: {crc:#x}");
+        let (base, rx) = serve_body(&served);
+        assert_eq!(local().raw_group_by_checksum_at(&base, 5, &info(12850, 77, crc)).unwrap(), served);
+        let head = rx.recv().unwrap();
+        let path = format!("GET /caches/runescape/archives/5/groups/12850/versions/77/checksums/{}.dat ", crc as i32);
+        assert!(head.starts_with(&path), "{head}");
+
+        let (base, _rx) = serve_body(&served);
+        let e = local().raw_group_by_checksum_at(&base, 5, &info(12850, 77, crc ^ 1)).unwrap_err();
+        assert_eq!(e, Js5Error::Crc { group: 12850 });
     }
 
     /// Each download has its own cap: the cache list a few times its size, a container

@@ -1,6 +1,6 @@
 //! Reference tables (index 255; RuneLite `index/IndexData.java`, BSD-2-Clause): the
-//! group ids, their name hashes, their CRCs, and each group's file ids. Sizes and
-//! revisions are skipped.
+//! group ids, their name hashes, their CRCs, their versions, and each group's file ids.
+//! Sizes are skipped.
 
 use crate::{format_err, Js5Error, Reader};
 
@@ -16,6 +16,9 @@ pub struct GroupInfo {
     /// The CRC-32 of its container (without the version trailer): a download is checked
     /// against it (`OpenRs2::group`).
     pub crc: u32,
+    /// Its version (RuneLite's revision): with the CRC it names the group's content on
+    /// OpenRS2 (`OpenRs2::raw_group_by_checksum`).
+    pub version: u32,
     /// The ids of its files, ascending. A multi-file group stores them in this order.
     pub files: Vec<u32>,
 }
@@ -59,7 +62,7 @@ impl RefTable {
         let mut id = 0u32;
         for _ in 0..count {
             id = id.wrapping_add(num(&mut r)?);
-            groups.push(GroupInfo { id, name_hash: None, crc: 0, files: Vec::new() });
+            groups.push(GroupInfo { id, name_hash: None, crc: 0, version: 0, files: Vec::new() });
         }
         if flags & NAMED != 0 {
             for g in &mut groups {
@@ -72,7 +75,9 @@ impl RefTable {
         if flags & SIZED != 0 {
             r.skip(count * 8)?; // compressed and uncompressed sizes
         }
-        r.skip(count * 4)?; // revisions
+        for g in &mut groups {
+            g.version = r.i32()? as u32;
+        }
         let mut file_counts = Vec::with_capacity(count);
         for _ in 0..count {
             file_counts.push(num(&mut r)?);
@@ -164,6 +169,21 @@ mod tests {
         let mut huge = vec![7, 0, 0, 0, 1, 0];
         huge.extend(0xffff_ffffu32.to_be_bytes());
         assert!(RefTable::parse(&huge).is_err());
+    }
+
+    /// Each group's version is kept: with the CRC it names the group's content on OpenRS2.
+    #[test]
+    fn each_groups_version_is_kept() {
+        let groups = [TestGroup { id: 3, name_hash: 0, files: vec![0] }, TestGroup { id: 5, name_hash: 0, files: vec![0] }];
+        for flags in [0, 4] {
+            let mut t = reftable_with(6, flags, &groups);
+            // protocol, revision, flags, the count and two id deltas, two CRCs, any sizes.
+            let at = 1 + 4 + 1 + 2 + 2 * 2 + 2 * 4 + if flags == 4 { 2 * 8 } else { 0 };
+            t[at..at + 4].copy_from_slice(&1234u32.to_be_bytes());
+            t[at + 4..at + 8].copy_from_slice(&7u32.to_be_bytes());
+            let t = RefTable::parse(&t).unwrap();
+            assert_eq!((t.group(3).unwrap().version, t.group(5).unwrap().version), (1234, 7), "flags {flags}");
+        }
     }
 
     /// Each group's CRC is kept, for the download to be checked against.
