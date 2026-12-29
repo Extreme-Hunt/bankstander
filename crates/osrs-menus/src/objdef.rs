@@ -7,7 +7,7 @@
 //! (30-34, 100-102). Every opcode is read in full; the name and actions 1..5 are kept
 //! for the menus, and for the map the size along y (15), the y offset (72), the map
 //! scene (68) and wall-or-door (19, else as RuneLite's `post()`). An opcode RuneLite
-//! does not know fails this definition only.
+//! does not know, or a byte after op 0, fails this definition only.
 
 use osrs_js5::{format_err, Reader};
 
@@ -44,6 +44,9 @@ pub fn decode_object(id: u32, b: &[u8]) -> Result<ObjectDef, MenuError> {
         let op = r.u8()?;
         match op {
             0 => {
+                if r.remaining() != 0 {
+                    return Err(format_err(format!("{what}: {} byte(s) after its end", r.remaining())));
+                }
                 d.wall_or_door = match wall_or_door {
                     Some(v) => v != 0,
                     None => matches!(models, Some(None | Some(10))) || d.actions.iter().any(Option::is_some),
@@ -168,6 +171,23 @@ mod tests {
         // Ops 14, 15, 68 and 72 are read in full.
         let d = decode_object(1, &Def::new().op(14).u8(3).op(15).u8(2).op(68).u16(41).op(72).u16(300).name("Wall").done()).unwrap();
         assert_eq!((d.size_y, d.offset_y, d.map_scene, d.name.as_str()), (2, 300, Some(41), "Wall"));
+    }
+
+    /// The stream ends at op 0: a byte after it fails the definition (the menus then
+    /// leave it out, under the 1 % rule).
+    #[test]
+    fn bytes_after_the_end_fail_the_object() {
+        let mut b = Def::new().name("Wall").done();
+        decode_object(7, &b).unwrap();
+        b.push(0);
+        let e = decode_object(7, &b).unwrap_err();
+        assert!(e.to_string().contains("object 7") && e.to_string().contains("1 byte"), "{e}");
+    }
+
+    /// Op 72 is an unsigned short (RuneLite `ObjectLoader`: `readUnsignedShort`).
+    #[test]
+    fn offset_y_is_unsigned() {
+        assert_eq!(decode_object(1, &Def::new().op(72).u16(0xFFFF).done()).unwrap().offset_y, 0xFFFF);
     }
 
     #[test]

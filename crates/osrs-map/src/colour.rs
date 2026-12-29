@@ -152,17 +152,14 @@ mod tests {
         assert_eq!(overlay_rgb(0xFF00FF, None, Some(0x2050C0)), Some(0x2053BF));
     }
 
-    /// Java's integer division truncates toward zero: a red-magenta underlay's negative
-    /// hue sums as `-n`, not Python's floor `-n - 1`.
+    /// Java's integer division truncates toward zero. Worked by hand from the Java
+    /// formulas for 0xC02050: r, g, b = 0.75, 0.125, 0.3125; l = 0.4375, s = 5/7, so
+    /// sat 182, light 112, mult 160; h = −0.3/6 and hue = (int) (160 × h) = −7 (the
+    /// double is just above −8). −7 × 256 / 160 = −11.2 → −11 (Python's floor: −12).
+    /// HSL (−11 & 255 = 245, 182, 112) is 0xBF2049; the floor's 244 would be 0xBF204D.
     #[test]
     fn negative_hues_truncate_as_java() {
-        let u = underlay_hsl(0xC02060);
-        assert!(u.hue < 0, "{u:?}");
-        let per = u.hue * 256 / u.mult;
-        assert_eq!(per, -((-u.hue) * 256 / u.mult));
-        assert_eq!(blend(&[u]), Some(hsl_to_rgb_full(per, u.sat, u.light)));
-        // Its hue wraps into the byte: still a red, not a green.
-        let rgb = blend(&[u]).unwrap();
-        assert!(rgb >> 16 & 255 > rgb >> 8 & 255, "{rgb:06X}");
+        assert_eq!(underlay_hsl(0xC02050), UnderlayHsl { hue: -7, sat: 182, light: 112, mult: 160 });
+        assert_eq!(blend(&[underlay_hsl(0xC02050)]), Some(0xBF2049));
     }
 }

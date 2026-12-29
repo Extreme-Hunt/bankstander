@@ -315,13 +315,13 @@ mod tests {
         let mut owned = def_groups();
         let ids: Vec<u32> = (1..=101).collect();
         let mut files: Vec<&[u8]> = vec![crate::testutil::LOC_WALL; 101];
-        files[50] = &[3, 0]; // loc 51: an unknown opcode
+        files[50] = &[1, 1, 0, 5, 0, 0, 0]; // loc 51: a wall, then a byte after its end
         owned.config.groups[2].files = ids.clone();
         owned.locs = osrs_js5::testutil::group(&files, 1);
         let d = decode_defs(&owned.groups()).unwrap();
         assert!(d.loc(51).is_none() && d.loc(50).is_some() && d.loc(52).is_some());
         assert!(is_refused(d.check(&region(&[], &[loc(51)]))));
-        files[51] = &[3, 0];
+        files[51] = &[3, 0]; // loc 52: an unknown opcode
         owned.locs = osrs_js5::testutil::group(&files, 1);
         assert!(is_refused(decode_defs(&owned.groups())), "2 of 101 failing");
     }
@@ -395,9 +395,9 @@ mod tests {
     }
 
     /// The newest cache on OpenRS2: its underlays, overlays, textures, loc definitions
-    /// and map scenes decode with every stream consumed exactly, region 50_50 passes
-    /// `check`, and each loc definition it places is read to its last byte. Nothing is
-    /// saved.
+    /// and map scenes decode with every stream consumed exactly (no loc definition
+    /// fails), region 50_50 passes `check`, and each loc definition it places is read
+    /// to its last byte (checked again from outside the decoder). Nothing is saved.
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
     fn live_defs_decode_exactly() {
@@ -450,6 +450,7 @@ mod tests {
             region.locs.len(),
             used.len(),
         );
+        assert_eq!(failed, 0, "every loc definition decodes, to its last byte");
         assert!(d.underlays.len() > 100 && d.overlays.len() > 100 && d.locs.len() > 10_000 && d.scenes.len() > 100);
     }
 

@@ -633,7 +633,11 @@ mod tests {
                 TestGroup { id: ITEMS, name_hash: 0, files: ids(items) },
             ],
         );
-        let files = |fs: &Files| group(&fs.iter().map(|f| f.1.as_slice()).collect::<Vec<_>>(), 2);
+        // A group of one file is that file, with no trailer (`split_group`).
+        let files = |fs: &Files| match fs {
+            [(_, only)] => only.clone(),
+            _ => group(&fs.iter().map(|f| f.1.as_slice()).collect::<Vec<_>>(), 2),
+        };
         MenuIndex::build(CACHE, &table, &files(items), &files(npcs), &files(objects))
     }
 
@@ -961,7 +965,11 @@ mod tests {
         let one = |d: Vec<u8>| vec![(0, d)];
         let (items, npcs, objects) = (one(Def::new().name("Lobster").op(35).s("Eat").done()), one(Def::new().name("Banker").done()), one(Def::new().done()));
         let ids = |fs: &Files| fs.iter().map(|f| f.0).collect();
-        let bytes = |fs: &Files| group(&fs.iter().map(|f| f.1.as_slice()).collect::<Vec<_>>(), 1);
+        // A group of one file is that file, with no trailer (`split_group`).
+        let bytes = |fs: &Files| match fs {
+            [(_, only)] => only.clone(),
+            _ => group(&fs.iter().map(|f| f.1.as_slice()).collect::<Vec<_>>(), 1),
+        };
         let mut f = Fake::default();
         f.tables.insert(
             CONFIG,
