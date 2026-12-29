@@ -132,13 +132,15 @@ enum Fetched {
     Region { found: Result<Found, MapError>, generation: u64, epoch: u64 },
 }
 
-/// A chunk drawn: its picture, the neighbours missing from it, and the version and
-/// `older` of its region.
+/// A chunk drawn: its picture, the neighbours missing from it, the version and `older`
+/// of its region, and the generation of the versions when it was begun (one drawn from
+/// versions replaced meanwhile is drawn again).
 struct Drawn {
     image: egui::ColorImage,
     without: Vec<Rx>,
     version: u32,
     older: bool,
+    generation: u64,
 }
 
 /// The workers and what they send back, once started.
@@ -291,7 +293,8 @@ impl DrawnMap {
 
     /// What there is to draw of `key` this frame, `shown` (the world rect of this region
     /// in view, in tiles, y north) at `px_per_tile` screen pixels a tile. Never blocks:
-    /// what is missing is queued.
+    /// what is missing is queued. `Ready` with no pieces when `shown` touches no chunk of
+    /// the region.
     pub fn get(&mut self, ctx: &egui::Context, key: TileKey, px_per_tile: f32, shown: egui::Rect) -> RegionState {
         self.start();
         self.collect(ctx);
@@ -653,8 +656,9 @@ impl DrawnMap {
             if frame.saturating_sub(wanted) > STALE_FRAMES {
                 continue;
             }
-            // A neighbour that arrived while it was drawn: drawn again.
-            let stale = {
+            // Drawn from versions replaced meanwhile, or without a neighbour that arrived
+            // while it was drawn: drawn again (shown until then).
+            let stale = d.generation != lock(&self.shared.versions).0 || {
                 let regions = lock(&self.shared.regions);
                 d.without.iter().any(|nb| regions.get(nb).is_some_and(|r| r.version.cache_id == d.version))
             };
@@ -757,6 +761,10 @@ fn neighbour(r: Rx, dx: usize, dy: usize) -> Option<Rx> {
 /// A draw worker's job: chunk `k` of its region, with the neighbours of the same version
 /// kept; `None` when the region itself is not kept (any more).
 fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
+    // Read before the regions: `adopt` clears them under the versions' lock, so regions
+    // read after an older generation are at worst newer (one drawing too many), never
+    // older ones passed off as current.
+    let generation = lock(&shared.versions).0;
     let near: [[Option<Arc<Kept>>; 3]; 3] = {
         let regions = lock(&shared.regions);
         std::array::from_fn(|dx| std::array::from_fn(|dy| neighbour((k.rx, k.ry), dx, dy).and_then(|nb| regions.get(&nb).cloned())))
@@ -776,6 +784,9 @@ fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
     let mut without = Vec::new();
     for dx in 0..3 {
         for dy in 0..3 {
+            // A neighbour from another version (the previous one, say) is drawn as absent
+            // and listed as missing; its arrival (of that other version) never redraws the
+            // chunk.
             let same = near[dx][dy].as_ref().filter(|r| r.version.cache_id == v.cache_id);
             regions[dx][dy] = same.map(|r| &r.region);
             if same.is_none() && reaches(dx, x0) && reaches(dy, y0) {
@@ -787,7 +798,7 @@ fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
     }
     let image = draw(&v.defs, &Area { regions }, k);
     let size = [image.width as usize, image.height as usize];
-    Some(Drawn { image: egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba), without, version: v.cache_id, older: centre.older })
+    Some(Drawn { image: egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba), without, version: v.cache_id, older: centre.older, generation })
 }
 
 #[cfg(test)]
@@ -1191,6 +1202,111 @@ mod tests {
         ask_all(&mut m);
         assert_eq!(states(&mut m), ["Ready"; 5], "all fetched once back online");
         assert_eq!(fetch.requests_to(5) - base, 2 + keys.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// The version of each chunk of `key` at `bucket` kept, and whether it is to be drawn
+    /// again.
+    fn chunk_versions(m: &DrawnMap, bucket: u16) -> Vec<(u32, bool)> {
+        m.chunks.iter().filter(|(k, _)| k.bucket == bucket).map(|(_, c)| (c.version, c.stale)).collect()
+    }
+
+    /// A newer cache the menus learnt of is adopted in the background: the regions are
+    /// drawn again from it, the old pictures shown until then (never "loading"), and the
+    /// regions remembered as without a picture are asked for again.
+    #[test]
+    fn newest_known_redraws_from_the_new_version() {
+        let dir = tmp_dir("newest-known");
+        let fetch = cache_7(&[plain(50, 50), trailing(52, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50))).is_some());
+        assert!(matches!(show(&mut m, &ctx, key(52, 50), 4.0, whole(52, 50)), RegionState::NoPicture));
+        assert_eq!(chunk_versions(&m, 4), [(7, false)]);
+        let mut changed = plain(50, 50);
+        changed.data = fake_region(50, 50, &[(0, 2, 2, Tile { underlay: Some(1), ..Tile::default() })], &[]).data;
+        fetch.add_cache(8, &def_groups(), &[changed, plain(52, 50)]);
+        m.newest_known(8);
+        wait_until("drawn again from cache 8", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            assert!(pieces(&s).is_some_and(|p| p.len() == 1), "{} while cache 8 is adopted", name(&s));
+            !m.busy() && chunk_versions(&m, 4) == [(8, false)]
+        });
+        assert_eq!(m.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id), Some(8));
+        let state = show(&mut m, &ctx, key(52, 50), 4.0, whole(52, 50));
+        assert!(pieces(&state).is_some(), "52_50, refused in 7, asked for again: {}", name(&state));
+        assert!(!m.older());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chunk being drawn from the old versions when a newer one is adopted is not kept
+    /// as final: it is drawn again from the new one.
+    #[test]
+    fn chunk_drawn_across_a_version_change_is_drawn_again() {
+        static GATE: Gate = Gate::new();
+        static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn held(defs: &Defs, area: &Area, k: ChunkKey) -> Image {
+            if HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+                STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                GATE.pass();
+            }
+            draw_chunk(defs, area, k)
+        }
+        // Cache 8 refuses 50_50, so it is drawn from 7 (older); cache 9 draws it itself.
+        let dir = tmp_dir("version-race");
+        let fetch = cache_7(&[plain(50, 50)]);
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        fetch.add_cache(8, &def_groups(), &[trailing(50, 50)]);
+        let mut m = DrawnMap::with(&dir, fetch.clone(), newest(Some(8)), FETCH_WORKERS, held);
+        let ctx = egui::Context::default();
+        wait_until("the chunk being drawn from cache 7", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            STARTED.load(std::sync::atomic::Ordering::SeqCst) == 1
+        });
+        fetch.add_cache(9, &def_groups(), &[plain(50, 50)]);
+        m.newest_known(9);
+        wait_until("cache 9 adopted", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            m.versions.as_ref().and_then(|v| v.good.as_ref()).is_some_and(|g| g.cache_id == 9) && m.region_loaded((50, 50))
+        });
+        HOLD.store(false, std::sync::atomic::Ordering::SeqCst);
+        GATE.open();
+        wait_until("drawn again from cache 9", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            !m.busy() && chunk_versions(&m, 4) == [(9, false)]
+        });
+        assert!(!m.older(), "the picture is cache 9's own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Region groups that come back corrupt (their CRC wrong, as a cut-off download)
+    /// are offline, asked again later, never "no picture".
+    #[test]
+    fn corrupt_download_is_offline_not_no_picture() {
+        struct Corrupt(Arc<FakeFetch>);
+        impl osrs_map::Fetch for Corrupt {
+            fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+                self.0.reference_table(cache, index)
+            }
+            fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+                let mut bytes = self.0.group(cache, index, g)?;
+                if index == 5 && g.id == region_id(51, 50) {
+                    bytes.truncate(bytes.len() / 2);
+                }
+                Ok(bytes)
+            }
+        }
+        let dir = tmp_dir("corrupt");
+        let fetch = cache_7(&[plain(50, 50), plain(51, 50)]);
+        let mut m = DrawnMap::new(&dir, Arc::new(Corrupt(fetch)), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let state = show(&mut m, &ctx, key(51, 50), 4.0, whole(51, 50));
+        assert!(matches!(state, RegionState::Offline), "{}", name(&state));
+        assert!(!m.none.contains(&(51, 50)) && m.offline.contains_key(&(51, 50)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
