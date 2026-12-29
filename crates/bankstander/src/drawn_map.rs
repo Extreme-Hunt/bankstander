@@ -1177,7 +1177,7 @@ mod tests {
         let states = |m: &mut DrawnMap| -> Vec<&'static str> { keys.iter().map(|&k| name(&m.get(&ctx, k, 4.0, whole(k.rx, k.ry)))).collect() };
         // 30 s on, for the spell and for each region.
         let later = |m: &mut DrawnMap| {
-            m.backoff.spell.lock().unwrap().failed_at = Some(Instant::now() - RETRY_AFTER);
+            m.backoff.backdate(RETRY_AFTER);
             for at in m.offline.values_mut() {
                 *at = Instant::now() - RETRY_AFTER;
             }
@@ -1201,6 +1201,88 @@ mod tests {
         assert_eq!(fetch.requests_to(5) - base, 2 + keys.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The first request for region 51_50 hangs on a connection to the network left behind
+    /// (Wi-Fi to mobile data and back) until the test lets it go, then fails as a timeout
+    /// does.
+    struct OldNetwork {
+        inner: Arc<FakeFetch>,
+    }
+
+    static OLD_NETWORK_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    static OLD_NETWORK_STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl osrs_map::Fetch for OldNetwork {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            // The first request for it only: asked again, it goes out on the new network.
+            if index == 5 && g.id == region_id(51, 50) && OLD_NETWORK_STARTED.fetch_add(1, Ordering::SeqCst) == 0 {
+                let deadline = Instant::now() + std::time::Duration::from_secs(60);
+                while OLD_NETWORK_HELD.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Err(osrs_js5::Js5Error::Http("timed out reading (old network)".into()));
+            }
+            self.inner.group(cache, index, g)
+        }
+    }
+
+    /// The phone's case: offline, then the network changes back while the one request
+    /// let out to try (51_50) hangs on a connection to the old network. Once the wait
+    /// is over again the map asks anew rather than waiting on that request, and gets
+    /// through; when the old request finally fails, that is no new offline spell.
+    #[test]
+    fn a_request_hanging_on_the_old_network_does_not_keep_the_map_offline() {
+        let dir = tmp_dir("old-network");
+        let fetch = cache_7(&(50..56).map(|rx| plain(rx, 50)).collect::<Vec<_>>());
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        fetch.set_offline_to(5, true);
+        let mut m = DrawnMap::with(&dir, Arc::new(OldNetwork { inner: fetch.clone() }), newest(Some(7)), 2, draw_chunk);
+        let ctx = egui::Context::default();
+        let later = |m: &mut DrawnMap| {
+            m.backoff.backdate(RETRY_AFTER);
+            for at in m.offline.values_mut() {
+                *at -= RETRY_AFTER;
+            }
+        };
+        // Offline: 52_50 fails and starts a spell.
+        assert!(matches!(show(&mut m, &ctx, key(52, 50), 4.0, whole(52, 50)), RegionState::Offline));
+        // 30 s on, 51_50 is the one tried, and hangs.
+        later(&mut m);
+        wait_until("51_50 tried", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(51, 50), 4.0, whole(51, 50));
+            OLD_NETWORK_STARTED.load(Ordering::SeqCst) >= 1
+        });
+        // The network is back; 30 s more pass with that request still out.
+        fetch.set_offline_to(5, false);
+        later(&mut m);
+        let keys: Vec<TileKey> = (52..56).map(|rx| key(rx, 50)).collect();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            next_frame(&ctx);
+            let ready = keys.iter().filter(|&&k| pieces(&m.get(&ctx, k, 4.0, whole(k.rx, k.ry))).is_some()).count();
+            if ready == keys.len() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "only {ready} of {} regions in while the old request hangs", keys.len());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The old request fails at last: no new spell, and a region asked now is fetched.
+        OLD_NETWORK_HELD.store(false, Ordering::SeqCst);
+        wait_until("51_50's old request ended", || {
+            next_frame(&ctx);
+            for &k in &keys {
+                m.get(&ctx, k, 4.0, whole(k.rx, k.ry));
+            }
+            !m.neighbour_pending((51, 50))
+        });
+        assert!(m.backoff.spell.lock().unwrap().failed_at.is_none(), "a failure from before the network came back starts no spell");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The version of each chunk of `key` at `bucket` kept, and whether it is to be drawn
     /// again.
     fn chunk_versions(m: &DrawnMap, bucket: u16) -> Vec<(u32, bool)> {

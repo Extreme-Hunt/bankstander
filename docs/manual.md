@@ -576,8 +576,10 @@ version, and nothing else unless said below:
   Only with no check ever made (a fresh install) does the map ask for `/caches.json`
   itself, as the weekly check does (its answer is then the weekly check's record); if that
   fails it asks again no sooner than 5 minutes later. After a failure (offline) nothing is
-  asked for half a minute, then one request; a region not in the map data is not asked
-  again that run. The data is the game's, fetched by the app and kept only in its cache,
+  asked for half a minute, then one request each half minute (even while an earlier one
+  still hangs on a network that went away, as after turning mobile data off by hand);
+  once one gets through the rest are asked at once. A region not in the map data is not
+  asked again that run. The data is the game's, fetched by the app and kept only in its cache,
   never shipped with it.
 - **Download** sends nothing from the app: it hands
   `https://github.com/Extreme-Hunt/bankstander/releases/latest` to the system (Windows

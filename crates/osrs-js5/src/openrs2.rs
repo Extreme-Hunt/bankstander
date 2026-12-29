@@ -30,6 +30,9 @@ impl Default for OpenRs2 {
 fn agent(https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(https_only)
+        // The name lookup has a bound of its own: the connect timeout starts after it,
+        // and a lookup on a network that went away would otherwise wait for DEADLINE.
+        .timeout_resolve(Some(Duration::from_secs(15)))
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_global(Some(DEADLINE))
@@ -346,6 +349,21 @@ pub fn latest_cache_id(caches_json: &str) -> Result<u32, Js5Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request on a network that went away (mobile data turned off by hand, Wi-Fi to
+    /// mobile data) fails within seconds at each step, the name lookup too: a lookup is
+    /// not bounded by the connect timeout, and with no bound of its own it waited for the
+    /// whole download's deadline, minutes, holding the map's one request out.
+    #[test]
+    fn every_step_of_a_request_has_its_own_short_bound() {
+        let agent = agent(true);
+        let config = agent.config();
+        let t = config.timeouts();
+        let short = Duration::from_secs(30);
+        assert!(t.resolve.is_some_and(|d| d <= short), "lookup: {:?}", t.resolve);
+        assert!(t.connect.is_some_and(|d| d <= short), "connect: {:?}", t.connect);
+        assert!(config.timeout_per_read().is_some_and(|d| d <= short), "each read: {:?}", config.timeout_per_read());
+    }
 
     /// The client refuses a plain-http URL before connecting to anything.
     #[test]

@@ -653,7 +653,7 @@ mod tests {
         };
         // 30 s on, for the spell and for each tile.
         let later = |tiles: &mut MapTiles| {
-            tiles.backoff.spell.lock().unwrap().failed_at = Some(Instant::now() - RETRY_AFTER);
+            tiles.backoff.backdate(RETRY_AFTER);
             for at in tiles.offline.values_mut() {
                 *at = Instant::now() - RETRY_AFTER;
             }
