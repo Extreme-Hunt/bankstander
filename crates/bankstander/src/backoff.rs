@@ -1,6 +1,6 @@
 //! Offline, the app doesn't keep asking: shared by the workers of one source (the map
-//! pictures, the map data), after a request fails for want of the network no request goes
-//! out until [`RETRY_AFTER`] has passed since, then one each [`RETRY_AFTER`] (whether or
+//! data), after a request fails for want of the network no request goes out
+//! until [`RETRY_AFTER`] has passed since, then one each [`RETRY_AFTER`] (whether or
 //! not the one before has ended: on a network change a request can hang on a connection
 //! to the network left behind until its own timeout, minutes on); one that reaches the
 //! server ends the spell. A request that began before the spell's end failing after it
@@ -86,7 +86,7 @@ impl Backoff {
     /// `request()` if the spell lets it go out, else `held()` without asking. A result
     /// `offline` says failed for want of the network; any other reached the server. A
     /// failure that starts a spell is logged, as is the end of one, naming `what` ("map
-    /// pictures").
+    /// data").
     pub(crate) fn request<T, E: std::fmt::Display>(
         &self,
         what: &str,

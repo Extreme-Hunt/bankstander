@@ -1,6 +1,4 @@
-//! OSRS item database sourced from the OSRS Wiki, plus item icons from RuneLite and map
-//! pictures from mejrs/layers_osrs (fetched at runtime only: that repository has no
-//! licence, so its pictures are never bundled).
+//! OSRS item database sourced from the OSRS Wiki, plus item icons from RuneLite.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,8 +12,6 @@ use std::time::Duration;
 pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
 const API_URL: &str = "https://oldschool.runescape.wiki/api.php";
 const ICON_BASE: &str = "https://static.runelite.net/cache/item/icon/";
-/// mejrs/layers_osrs's map squares at zoom 2 (256×256 for a 64×64-tile region).
-const MAP_TILE_BASE: &str = "https://raw.githubusercontent.com/mejrs/layers_osrs/master/mapsquares/-1/2/";
 /// Rows requested per page; also the Bucket API's maximum `limit`.
 const PAGE_SIZE: usize = 5000;
 /// How far each page's offset moves on: pages overlap by `PAGE_SIZE - PAGE_STEP` rows,
@@ -35,10 +31,6 @@ const PAGE_DEADLINE: Duration = Duration::from_secs(60);
 const ICON_DEADLINE: Duration = Duration::from_secs(30);
 /// An icon is 1 to 2 KB; a body bigger than this is refused.
 const MAX_ICON_BYTES: u64 = 1 << 20;
-/// The whole of one map picture's request.
-const MAP_TILE_DEADLINE: Duration = Duration::from_secs(30);
-/// A map picture is tens of KB; a body bigger than this is refused.
-const MAX_MAP_TILE_BYTES: u64 = 1 << 20;
 
 /// The process's one HTTP client: it keeps connections open, so icons after the first
 /// reuse a connection instead of each paying a TLS handshake. Each request also gets a
@@ -466,37 +458,17 @@ fn fetch_icon_at(agent: &ureq::Agent, url: &str, deadline: Duration) -> Result<V
     icon_body(agent.get(url).config().timeout_global(Some(deadline)).build().call())
 }
 
-/// The PNG of an icon response; a 404 is [`IconError::NotFound`].
+/// The PNG of an icon response; a 404 is [`IconError::NotFound`], a body over
+/// [`MAX_ICON_BYTES`] is refused.
 fn icon_body(r: Result<Response, ureq::Error>) -> Result<Vec<u8>, IconError> {
-    picture_body(r, "icon", MAX_ICON_BYTES)
-}
-
-/// The map picture of region (`rx`, `ry`) on `floor` (0 to 3) at zoom 2: the URL names
-/// only these.
-pub fn map_tile_url(floor: u8, rx: u8, ry: u8) -> String {
-    format!("{MAP_TILE_BASE}{floor}_{rx}_{ry}.png")
-}
-
-/// Fetches the map picture of region (`rx`, `ry`) on `floor` (see [`map_tile_url`]),
-/// with the icons' client and [`USER_AGENT`]. A 404 (no picture there) is
-/// [`IconError::NotFound`]; anything else that fails (offline, a timeout, a server error,
-/// throttling, a body over 1 MiB) is [`IconError::Failed`].
-pub fn fetch_map_tile(floor: u8, rx: u8, ry: u8) -> Result<Vec<u8>, IconError> {
-    let url = map_tile_url(floor, rx, ry);
-    picture_body(agent().get(&url).config().timeout_global(Some(MAP_TILE_DEADLINE)).build().call(), "map picture", MAX_MAP_TILE_BYTES)
-}
-
-/// The PNG of a picture response (`what`: "icon", "map picture"), refused over `cap`
-/// bytes; a 404 is [`IconError::NotFound`].
-fn picture_body(r: Result<Response, ureq::Error>, what: &str, cap: u64) -> Result<Vec<u8>, IconError> {
     let resp = match r {
         Ok(resp) => resp,
         Err(ureq::Error::StatusCode(404)) => return Err(IconError::NotFound),
-        Err(e) => return Err(IconError::Failed(format!("{what} request failed: {e}"))),
+        Err(e) => return Err(IconError::Failed(format!("icon request failed: {e}"))),
     };
-    body_capped(resp, cap).map_err(|e| match e {
-        BodyError::Read(e) => IconError::Failed(format!("{what} read failed: {e}")),
-        BodyError::TooBig(e) => IconError::Failed(format!("{what} refused: {e}")),
+    body_capped(resp, MAX_ICON_BYTES).map_err(|e| match e {
+        BodyError::Read(e) => IconError::Failed(format!("icon read failed: {e}")),
+        BodyError::TooBig(e) => IconError::Failed(format!("icon refused: {e}")),
     })
 }
 
@@ -583,31 +555,6 @@ mod tests {
     fn icon_url_is_runelite_by_id() {
         assert_eq!(icon_url(995), "https://static.runelite.net/cache/item/icon/995.png");
         assert_eq!(icon_url(5295), "https://static.runelite.net/cache/item/icon/5295.png");
-    }
-
-    /// A map picture's URL carries the floor and the region and nothing else.
-    #[test]
-    fn url_names_only_floor_and_region() {
-        assert_eq!(
-            map_tile_url(0, 50, 50),
-            "https://raw.githubusercontent.com/mejrs/layers_osrs/master/mapsquares/-1/2/0_50_50.png"
-        );
-        assert_eq!(
-            map_tile_url(3, 39, 155),
-            "https://raw.githubusercontent.com/mejrs/layers_osrs/master/mapsquares/-1/2/3_39_155.png"
-        );
-    }
-
-    #[test]
-    fn map_tile_404_is_not_found_other_errors_failed_body_capped() {
-        let status = ureq::Error::StatusCode;
-        assert_eq!(picture_body(Err(status(404)), "map picture", MAX_MAP_TILE_BYTES), Err(IconError::NotFound));
-        for code in [403, 429, 500, 503] {
-            assert!(matches!(picture_body(Err(status(code)), "map picture", MAX_MAP_TILE_BYTES), Err(IconError::Failed(_))), "{code}");
-        }
-        let big = "x".repeat(MAX_MAP_TILE_BYTES as usize + 1);
-        let r = picture_body(Ok(ok(&big)), "map picture", MAX_MAP_TILE_BYTES);
-        assert!(matches!(&r, Err(IconError::Failed(e)) if e.contains("map picture refused")), "{r:?}");
     }
 
     /// A 200 response with `body`.

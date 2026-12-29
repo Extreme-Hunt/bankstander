@@ -694,8 +694,7 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
   `<id>.none` for an item RuneLite has no icon for, kept a week), the Highlights map's
   data (`map/`: the reference tables of each game version, the groups by their checksum
   and `version.txt`, the last game version drawn and the one before; kept to 40 MB, the
-  least recently used deleted once a run; an older version's `map-tiles/` folder of
-  map pictures is no longer used and may be deleted), the
+  least recently used deleted once a run), the
   built RuneScape fonts (`fonts/`) and the game menus (`menus/`: the index and when it
   was last checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).

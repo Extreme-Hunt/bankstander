@@ -18,8 +18,7 @@ use osrs_items::{IconError, ItemDb};
 use osrs_sync::write_atomic;
 
 const WORKERS: usize = 4;
-/// A failed icon (or map picture) is asked for again after this long (it may have been
-/// offline).
+/// A failed icon is asked for again after this long (it may have been offline).
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// A queued job that no frame has asked for in this many frames is dropped unloaded.
 pub(crate) const STALE_FRAMES: u64 = 2;
@@ -95,7 +94,7 @@ pub(crate) enum Done<R> {
     Panicked(String),
 }
 
-/// Background workers that run the jobs the frames ask for (icons, map pictures): those
+/// Background workers that run the jobs the frames ask for (icons, the map): those
 /// asked for in the newest frame first, and a queued job no frame asked for in
 /// [`STALE_FRAMES`] dropped unrun. A panicking job fails only itself.
 pub(crate) struct Pool<K> {
@@ -398,9 +397,9 @@ pub(crate) struct Cached<'a> {
     pub png: &'a Path,
     /// The mark that `source` has none.
     pub none: &'a Path,
-    /// "icon 995", "map picture 0_50_50".
+    /// "icon 995".
     pub what: &'a str,
-    /// "RuneLite", "GitHub".
+    /// "RuneLite".
     pub source: &'a str,
 }
 
