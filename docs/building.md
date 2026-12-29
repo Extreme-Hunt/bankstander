@@ -336,9 +336,17 @@ bankstander --lib demo_video -- --ignored` writes `target/demo/bankstander.mp4`:
 swaps, bank tags, ground items, Highlights and its map, the map symbols setting, then
 Save, on made-up accounts. The phone's status bar, keyboard and touches are drawn over
 the app; a map is filmed only once fully drawn. GitHub plays only videos uploaded
-through its website, so the README's is not in the repo. To renew it, drag the new file into
-a comment on a pull request, post it, and put its link on a line of its own under the
-README's introduction.
+through its website, up to 10 MB on a free account, so the README's is not in the repo. To
+renew it, make the new file small enough (for 2.5 minutes 30 fps at 495 kbit/s gives 9.5 MB;
+a longer video needs a lower `-b:v`), drag `demo-small.mp4` into a comment on a pull request,
+post it, and put its link on a line of its own under the README's introduction:
+
+```sh
+cd target/demo
+x264="-an -vf fps=30 -c:v libx264 -preset slow -tune animation -b:v 495k -pix_fmt yuv420p"
+ffmpeg -y -i bankstander.mp4 $x264 -pass 1 -f null - &&
+    ffmpeg -y -i bankstander.mp4 $x264 -pass 2 -movflags +faststart demo-small.mp4
+```
 
 The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never
 committed.

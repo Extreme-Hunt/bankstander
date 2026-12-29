@@ -5,7 +5,7 @@ shift-click swaps, bank tags and hidden ground items, for every Jagex account on
 The phone app is the main one (Android, with root: the game keeps these files in its
 private folder). A desktop app does the same for the PC client on Windows, Linux and macOS.
 
-https://github.com/user-attachments/assets/c44cc878-2e58-447d-822f-5cc3a993c21b
+https://github.com/user-attachments/assets/0906355d-f711-4341-8603-148bce764f4e
 
 <table>
   <tr>
