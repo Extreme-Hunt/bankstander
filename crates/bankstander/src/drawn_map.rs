@@ -9,8 +9,10 @@
 //! bucket covering it is shown instead (larger buckets first); "loading" only when a
 //! region shows nothing. A chunk is drawn as soon as its own region decodes, with the
 //! neighbours already in; each remembers the neighbours (in its version's index 5) it was
-//! drawn without within [`REACH`] tiles of its edge, asks for them after the regions in
-//! view, and is drawn again when one arrives, its old picture shown until then.
+//! drawn without that its drawing reads (`osrs_map::chunk_reach`: 5 tiles past its edges,
+//! and with map symbols on as far as a sprite reaches, so the south neighbour always),
+//! asks for them after the regions in view, and is drawn again when one arrives, its old
+//! picture shown until then.
 //!
 //! Map scene sprites are drawn only with the symbols choice on (Settings › "Show map
 //! symbols", on by default, see [`DrawnMap::set_symbols`]); switched, every chunk is drawn
@@ -38,7 +40,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use osrs_js5::{GroupInfo, Js5Error};
-use osrs_map::{bucket_for, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, SIDE};
+use osrs_map::{bucket_for, chunk_reach, chunk_tiles, Area, ChunkKey, Defs, Found, Image, MapError, Region, Store, Version, Versions, BUCKETS, SIDE};
 
 use crate::backoff::Backoff;
 use crate::icons::{Done, Pool, RETRY_AFTER, STALE_FRAMES};
@@ -55,10 +57,6 @@ pub(crate) const MAX_TEXTURE_BYTES: usize = 64 << 20;
 /// farthest zoom on a phone, 7 × 14 (`ui::map::MAX_REGIONS`), and the ring of neighbours
 /// they are drawn with, 9 × 16, so a map zoomed fully out never lets go of one it shows.
 pub(crate) const MAX_REGIONS_KEPT: usize = 144;
-/// How far past a chunk's edge its drawing reads, in tiles: the underlay blend's 5 (map
-/// scenes reach 3).
-const REACH: i32 = 5;
-
 /// One region of the map on one floor: region (`rx`, `ry`) on `floor` (0 to 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileKey {
@@ -817,14 +815,16 @@ fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
     };
     let centre = near[1][1].clone()?;
     let v = &centre.version;
-    let n = i32::from(chunk_tiles(k.bucket));
-    let (x0, y0) = (i32::from(k.cx) * n, i32::from(k.cy) * n);
-    let side = SIDE as i32;
-    // Whether the chunk's tiles, REACH beyond its edges, reach into column (or row) `d`.
-    let reaches = |d: usize, lo: i32| match d {
-        0 => lo - REACH < 0,
+    let n = i64::from(chunk_tiles(k.bucket));
+    let (x0, y0) = (i64::from(k.cx) * n, i64::from(k.cy) * n);
+    let side = SIDE as i64;
+    // Whether what the chunk's drawing reads, from its west or south edge `before` tiles
+    // back and from its east or north `after` on, reaches into column (or row) `d`.
+    let [west, east, south, north] = chunk_reach(k.bucket, symbols);
+    let reaches = |d: usize, lo: i64, before: i64, after: i64| match d {
+        0 => lo < before,
         1 => true,
-        _ => lo + n + REACH > side,
+        _ => lo + n + after > side,
     };
     let mut regions: [[Option<&Region>; 3]; 3] = [[None; 3]; 3];
     let mut without = Vec::new();
@@ -835,7 +835,7 @@ fn draw_job(shared: &Shared, draw: Draw, k: ChunkKey) -> Option<Drawn> {
             // chunk.
             let same = near[dx][dy].as_ref().filter(|r| r.version.cache_id == v.cache_id);
             regions[dx][dy] = same.map(|r| &r.region);
-            if same.is_none() && reaches(dx, x0) && reaches(dy, y0) {
+            if same.is_none() && reaches(dx, x0, west, east) && reaches(dy, y0, south, north) {
                 if let Some(nb) = neighbour((k.rx, k.ry), dx, dy).filter(|nb| v.has_region(nb.0, nb.1)) {
                     without.push(nb);
                 }
@@ -1048,6 +1048,39 @@ mod tests {
             !m.busy() && draws(edge) == 2
         });
         assert_eq!(draws(far), 1, "far from the edge: not drawn again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A map scene's sprite can stand any number of tiles north of its loc (its offset_y),
+    /// so with symbols on a chunk far from the region's south edge waits for the south
+    /// neighbour too, and is drawn again when it arrives.
+    #[test]
+    fn south_neighbour_arrival_redraws_chunk_far_north() {
+        static GATE: Gate = Gate::new();
+        static DRAWN: Mutex<Vec<ChunkKey>> = Mutex::new(Vec::new());
+        fn counted(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
+            DRAWN.lock().unwrap().push(k);
+            draw_chunk(defs, area, k, symbols)
+        }
+        let draws = |k: ChunkKey| DRAWN.lock().unwrap().iter().filter(|&&d| d == k).count();
+        let dir = tmp_dir("south-neighbour");
+        let fetch = Arc::new(GatedGroup { inner: cache_7(&[plain(50, 50), plain(50, 49)]), gate: &GATE, group: region_id(50, 49) });
+        let mut m = DrawnMap::with(&dir, fetch, newest(Some(7)), FETCH_WORKERS, counted);
+        let ctx = egui::Context::default();
+        let far = chunk(128, 20, 40);
+        let shown = tiles(50, 50, 20.0, 40.0, 24.0, 44.0);
+        wait_until("drawn without the south neighbour", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 128.0, shown);
+            pieces(&s).is_some_and(|p| p.len() == 1) && m.neighbour_pending((50, 49))
+        });
+        assert_eq!(draws(far), 1);
+        GATE.open();
+        wait_until("drawn again", || {
+            next_frame(&ctx);
+            let _ = m.get(&ctx, key(50, 50), 128.0, shown);
+            !m.busy() && draws(far) == 2
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

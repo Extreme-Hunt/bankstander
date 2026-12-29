@@ -221,13 +221,23 @@ pub(crate) fn decode_texture(id: u32, b: &[u8]) -> Result<u16, MapError> {
     }
 }
 
-/// The map scene sprite group, each frame normalised.
+/// The widest and tallest a map scene sheet may be, in pixels (the game's are 8×8).
+pub(crate) const MAX_SCENE_SIDE: u16 = 64;
+/// The most pixels all a sheet's frames may hold together: 1024 frames of
+/// [`MAX_SCENE_SIDE`] square (the game has about 272 of 8×8).
+const MAX_SCENE_PIXELS: usize = 1024 * 64 * 64;
+
+/// The map scene sprite group, each frame normalised. A sheet over [`MAX_SCENE_SIDE`] a
+/// side, or over [`MAX_SCENE_PIXELS`] in all, refuses before anything is allocated.
 pub(crate) fn decode_scenes(b: &[u8]) -> Result<Vec<Sprite>, MapError> {
     let g = decode_sprite_group(b)?;
     if g.unread != 0 {
         return Err(refused(format!("map scenes leave {} pixel bytes unread", g.unread)));
     }
     let (width, height) = (usize::from(g.width), usize::from(g.height));
+    if g.width > MAX_SCENE_SIDE || g.height > MAX_SCENE_SIDE || g.frames.len() * width * height > MAX_SCENE_PIXELS {
+        return Err(refused(format!("map scenes are {} frames of {width}×{height}, more than they can be", g.frames.len())));
+    }
     let mut out = Vec::with_capacity(g.frames.len());
     for (i, f) in g.frames.iter().enumerate() {
         let (ox, oy, w, h) = (usize::from(f.offset_x), usize::from(f.offset_y), usize::from(f.width), usize::from(f.height));
@@ -392,6 +402,22 @@ mod tests {
         let mut b = sprite_group(1, 1, &[5], &[one]);
         b.insert(2, 0);
         assert!(is_refused(decode_scenes(&b)));
+    }
+
+    /// A map scene sheet whose footer claims frames over 64×64, or more frames of its size
+    /// than 1024 of 64×64 hold, refuses before anything is allocated for it (a hostile
+    /// footer of 65535 × 65535 would ask for 17 GB a frame).
+    #[test]
+    fn map_scene_sheet_too_large_refuses() {
+        let one = SpriteFrame { offset_x: 0, offset_y: 0, width: 1, height: 1, indices: vec![1], alpha: None };
+        assert_eq!(decode_scenes(&sprite_group(64, 64, &[5], &[one.clone()])).unwrap()[0].argb.len(), 64 * 64);
+        for (w, h) in [(65, 1), (1, 65), (65, 65)] {
+            assert!(is_refused(decode_scenes(&sprite_group(w, h, &[5], &[one.clone()]))), "{w}×{h}");
+        }
+        let empty = SpriteFrame { offset_x: 0, offset_y: 0, width: 0, height: 0, indices: vec![], alpha: None };
+        assert_eq!(decode_scenes(&sprite_group(64, 64, &[5], &vec![empty.clone(); 1024])).unwrap().len(), 1024);
+        assert!(is_refused(decode_scenes(&sprite_group(64, 64, &[5], &vec![empty.clone(); 1025]))), "1025 frames of 64×64");
+        assert!(is_refused(decode_scenes(&sprite_group(u16::MAX, u16::MAX, &[5], &vec![empty; 272]))), "65535 × 65535");
     }
 
     /// The newest cache on OpenRS2: its underlays, overlays, textures, loc definitions

@@ -18,6 +18,7 @@
 //! per tile a chunk is [`chunk_tiles`]`(b)` tiles square. Nothing drawn is transparent.
 
 use crate::colour::{blend_mean, blend_terms};
+use crate::defs::MAX_SCENE_SIDE;
 use crate::{overlay_polygon, Defs, Loc, Region, Sprite, Tile, PLANES, SIDE};
 
 /// The scales chunks are drawn at, in pixels per tile.
@@ -247,9 +248,27 @@ const WALLS_FROM: i64 = 2;
 /// the screen shows more than 4 px a tile (at bucket 4 a sprite would be shown shrunk
 /// below its own pixels).
 const SPRITES_FROM: i64 = 8;
-/// How many tiles outside a chunk the locs drawn into it may stand (a map scene reaches
-/// past its tile).
-const LOC_REACH: i64 = 3;
+/// The most tiles a map scene sprite covers along a side: [`MAX_SCENE_SIDE`] pixels at
+/// 4 a tile.
+const SCENE_TILES: i64 = MAX_SCENE_SIDE as i64 / 4;
+
+/// How far past a chunk's edges the regions its drawing reads lie, in tiles, toward the
+/// west, east, south and north: the underlay blend's 5 (and walls, on their own tile),
+/// and with map scene sprites (`symbols` and `bucket` at least [`SPRITES_FROM`]) each
+/// sprite's reach. A sprite stands east of its loc's tile up to [`SCENE_TILES`], south of
+/// its anchor up to as many and one more (a wall type with size_y 0), and its anchor
+/// is `max(2, offset_y)` or `size_y` tiles north of the loc, any number: so its reach to
+/// the south is unbounded. Only the eight neighbours are read ([`Area`]): a sprite from
+/// two regions south (offset_y past 64) is not drawn; the game has none (offsets it
+/// stores as negative read as 65 000 and more and are far off the map anyway).
+pub fn chunk_reach(bucket: u16, symbols: bool) -> [i64; 4] {
+    let blend = i64::from(BLEND);
+    if symbols && i64::from(bucket) >= SPRITES_FROM {
+        [blend.max(SCENE_TILES), blend, i64::MAX, blend.max(SCENE_TILES + 1)]
+    } else {
+        [blend; 4]
+    }
+}
 
 type Rect = [(f32, f32); 4];
 
@@ -314,8 +333,8 @@ impl Clip {
 
 impl Ground<'_> {
     /// Layer `z`'s walls and doors, then its map scene sprites, over `px` (RuneLite
-    /// `drawObjects`): the locs standing up to [`LOC_REACH`] tiles outside the chunk, the
-    /// neighbours' too, clipped to the chunk. Unknown loc types and ids draw nothing.
+    /// `drawObjects`): of the centre's and the neighbours' locs, each whose wall or sprite
+    /// covers part of the chunk, clipped to it. Unknown loc types and ids draw nothing.
     ///
     /// A loc's anchor tile is `(x, y + size_y − 1)`. Types 0 to 3 and 9 with a map scene
     /// draw its sprite there and no line; else types 0, 2, 3 and 9 draw their
@@ -325,6 +344,10 @@ impl Ground<'_> {
     /// and each of its pixels is a block of `b / 4` square. Below [`WALLS_FROM`] px a tile
     /// no wall is drawn, below [`SPRITES_FROM`] (or with symbols off) no sprite (a wall
     /// type with a map scene then draws nothing).
+    ///
+    /// RuneLite draws a type 9 with a map scene twice, at `size_y` in its wall pass and at
+    /// `max(2, offset_y)` in its sprite pass; it is drawn once here, at `size_y`, as the
+    /// other wall types.
     fn locs(&self, px: &mut [u32], z: usize) {
         let (n, b) = (self.n as i64, self.b as i64);
         if b < WALLS_FROM {
@@ -333,31 +356,47 @@ impl Ground<'_> {
         let (x0, y0, side) = (self.x0 as i64, self.y0 as i64, SIDE as i64);
         let clip = Clip { side: n * b, right: (side - x0).clamp(0, n) * b, top: (n - (side - y0).clamp(0, n)) * b };
         let sprites_drawn = self.symbols && b >= SPRITES_FROM;
+        // Whether tiles `lo .. hi` (quarters of a tile, so a sprite's own width) meet the
+        // chunk's `c0 .. c0 + n`.
+        let meets = |lo: i64, hi: i64, c0: i64| lo < 4 * (c0 + n) && hi > 4 * c0;
         let mut sprites: Vec<(&Sprite, i64, i64, i64)> = Vec::new();
         for (dx, column) in self.area.regions.iter().enumerate() {
             for (dy, r) in column.iter().enumerate() {
                 let Some(r) = r else { continue };
                 for l in &r.locs {
                     let (x, y) = ((dx as i64 - 1) * side + i64::from(l.x), (dy as i64 - 1) * side + i64::from(l.y));
-                    let near = |v: i64, v0: i64| (v0 - LOC_REACH..v0 + n + LOC_REACH).contains(&v);
-                    if !near(x, x0) || !near(y, y0) || !on_layer(r, l, z) {
+                    // Nothing a loc draws lies west of its tile or more than SCENE_TILES east,
+                    // nor more than SCENE_TILES + 1 south of it: the rest cannot meet the chunk.
+                    if !meets(4 * x, 4 * (x + SCENE_TILES), x0) || y >= y0 + n + SCENE_TILES + 1 {
                         continue;
                     }
                     let Some(info) = self.defs.loc(l.id) else { continue };
-                    let scene = |id| self.defs.scene(id);
                     let size_y = i64::from(info.size_y);
-                    match (l.kind, info.map_scene) {
-                        (0..=3 | 9 | 10 | 11 | 22, Some(_)) if !sprites_drawn => {}
-                        (0..=3 | 9, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, size_y))),
-                        (10 | 11 | 22, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, i64::from(info.offset_y).max(2)))),
+                    let rows = match (l.kind, info.map_scene) {
+                        (0..=3 | 9 | 10 | 11 | 22, Some(_)) if !sprites_drawn => continue,
+                        (0..=3 | 9, Some(_)) => size_y,
+                        (10 | 11 | 22, Some(_)) => i64::from(info.offset_y).max(2),
                         (0 | 2 | 3 | 9, None) => {
+                            // The wall's own tile, x and y + size_y − 1.
+                            let wy = y + size_y - 1;
+                            if !meets(4 * x, 4 * x + 4, x0) || !meets(4 * wy, 4 * wy + 4, y0) || !on_layer(r, l, z) {
+                                continue;
+                            }
                             let rgb = if info.door { DOOR } else { WALL };
                             let (left, top) = ((x - x0) * b, (n + y0 - size_y - y) * b);
                             for poly in wall_shapes(l.kind, l.rotation).into_iter().flatten() {
                                 fill(px, &clip, left, top, self.b, poly, rgb);
                             }
+                            continue;
                         }
-                        _ => {}
+                        _ => continue,
+                    };
+                    let Some(s) = info.map_scene.and_then(|id| self.defs.scene(id)) else { continue };
+                    // The sprite covers x .. x + w/4 and, from its top y + rows − 1, h/4 down
+                    // (at b/4 px a sprite pixel, never more).
+                    let top = 4 * (y + rows - 1);
+                    if meets(4 * x, 4 * x + i64::from(s.width), x0) && meets(top - i64::from(s.height), top, y0) && on_layer(r, l, z) {
+                        sprites.push((s, x, y, rows));
                     }
                 }
             }
@@ -436,7 +475,7 @@ fn contains(poly: &[(f64, f64)], pt: (f64, f64)) -> bool {
 mod tests {
     use super::*;
     use crate::shapes::area;
-    use crate::testutil::{def_groups, locs, region_group, terrain};
+    use crate::testutil::{def_groups, locs, region_group, terrain, LOC_DOOR, LOC_SCENE, LOC_WALL};
     use crate::{decode_defs, decode_region, Loc, Tile, SIDE};
 
     /// Underlay 0's colour alone, overlay 0's and overlay 1's (see `testutil::def_groups`).
@@ -941,6 +980,120 @@ mod tests {
         let own = with_locs(50, 50, &[], &[loc(3, 10, 0, 3, 1)]);
         let img = draw_chunk(&d, &Area::alone(&own), key(0, 128, 1, 0), true);
         assert_eq!((count(&img, RING), px(&img, 127, 256), px(&img, 128, 256)), (128 * 256, opaque(RING), 0));
+    }
+
+    /// The test definitions with an 8×8 map scene all [`RING`], and two more locs with it:
+    /// 4 with offset_y 10 and 5 with size_y 6.
+    fn tall_defs() -> Defs {
+        let mut owned = def_groups();
+        let frame = osrs_js5::SpriteFrame { offset_x: 0, offset_y: 0, width: 8, height: 8, indices: vec![1; 64], alpha: None };
+        owned.scenes = osrs_js5::testutil::sprite_group(8, 8, &[RING], &[frame]);
+        let rising: &[u8] = &[68, 0, 0, 72, 0, 10, 0];
+        let tall: &[u8] = &[68, 0, 0, 15, 6, 0];
+        owned.config.groups[2].files = vec![1, 2, 3, 4, 5];
+        owned.locs = osrs_js5::testutil::group(&[LOC_WALL, LOC_DOOR, LOC_SCENE, rising, tall], 1);
+        let d = decode_defs(&owned.groups()).unwrap();
+        assert_eq!((d.loc(4).unwrap().offset_y, d.loc(5).unwrap().size_y), (10, 6));
+        d
+    }
+
+    /// Chunks `cxs` × `cys` of `area`'s centre at `bucket`, put together (west to east,
+    /// north to south) into one picture.
+    fn assemble(d: &Defs, area: &Area, bucket: u16, cxs: std::ops::Range<u8>, cys: std::ops::Range<u8>) -> Image {
+        let side = u32::from(chunk_tiles(bucket)) * u32::from(bucket);
+        let (w, h) = (side * cxs.len() as u32, side * cys.len() as u32);
+        let mut out = Image { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
+        for cx in cxs.clone() {
+            for cy in cys.clone() {
+                let c = draw_chunk(d, area, key(0, bucket, cx, cy), true);
+                let (left, top) = (u32::from(cx - cxs.start) * side, u32::from(cys.end - 1 - cy) * side);
+                for y in 0..side {
+                    let (from, to) = ((y * side * 4) as usize, (((top + y) * w + left) * 4) as usize);
+                    out.rgba[to..to + (side * 4) as usize].copy_from_slice(&c.rgba[from..from + (side * 4) as usize]);
+                }
+            }
+        }
+        out
+    }
+
+    /// A map scene is the same picture at every bucket it is drawn at, scaled: chosen for a
+    /// chunk by the tiles its sprite covers, not by its loc's tile, so one anchored far
+    /// from its loc (offset_y 10, size_y 6), or reaching in from a neighbour (south, west,
+    /// north), is neither dropped nor cut at a chunk's edge.
+    #[test]
+    fn map_scenes_are_the_same_at_every_bucket() {
+        let d = tall_defs();
+        let centre = with_locs(50, 50, &[], &[loc(4, 10, 0, 10, 20), loc(5, 0, 0, 30, 40), loc(3, 22, 0, 50, 50), loc(4, 11, 0, 3, 0)]);
+        let (south, west, north) = (with_locs(50, 49, &[], &[loc(4, 10, 0, 5, 60)]), with_locs(49, 50, &[], &[loc(3, 10, 0, 63, 30)]), with_locs(50, 51, &[], &[loc(3, 10, 0, 40, 0)]));
+        let mut area = Area::alone(&centre);
+        (area.regions[1][0], area.regions[0][1], area.regions[1][2]) = (Some(&south), Some(&west), Some(&north));
+        // Four whole 8×8 sprites, one from the south, half of the west's and the north's.
+        let sprite_px = 5 * 64 + 2 * 32;
+        let fine: Vec<Image> = (0..256u32)
+            .map(|k| draw_chunk(&d, &area, key(0, 128, (k % 16) as u8, (k / 16) as u8), true))
+            .collect();
+        assert_eq!(fine.iter().map(|c| count(c, RING)).sum::<usize>(), sprite_px * 32 * 32, "every sprite pixel at 128 px");
+        for b in [8u16, 16, 32] {
+            let chunks = (64 / chunk_tiles(b)) as u8;
+            let whole = assemble(&d, &area, b, 0..chunks, 0..chunks);
+            let scale = u32::from(b) / 4;
+            assert_eq!(count(&whole, RING), sprite_px * (scale * scale) as usize, "bucket {b}");
+            // Each pixel at `b` is a block of 128 / b square at 128 px.
+            let f = 128 / u32::from(b);
+            for (k, c) in fine.iter().enumerate() {
+                let (cx, cy) = (k as u32 % 16, k as u32 / 16);
+                let (left, top) = (cx * 4 * u32::from(b), (60 - cy * 4) * u32::from(b));
+                for y in (f / 2..512).step_by(f as usize) {
+                    for x in (f / 2..512).step_by(f as usize) {
+                        assert_eq!(px(c, x, y), px(&whole, left + x / f, top + y / f), "bucket {b}, chunk ({cx}, {cy}), {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a chunk's drawing reads past its edges: the blend's 5 tiles; with sprites a
+    /// 64-px sprite's 16 tiles east of its loc (so read 16 west), 17 below its anchor (read
+    /// north) and any number north of its loc (read south without bound).
+    #[test]
+    fn chunk_reach_covers_the_blend_and_sprites() {
+        assert_eq!((chunk_reach(4, true), chunk_reach(128, false)), ([5; 4], [5; 4]));
+        assert_eq!(chunk_reach(8, true), [16, 5, i64::MAX, 17]);
+    }
+
+    /// A sprite anchored 9 tiles north of its loc (offset_y 10), its loc 4 tiles south of
+    /// the region in the south neighbour, is drawn in the chunk it lands on.
+    #[test]
+    fn map_scene_rising_from_the_south_lands_in_its_chunk() {
+        let d = tall_defs();
+        let centre = with_locs(50, 50, &[], &[]);
+        let south = with_locs(50, 49, &[], &[loc(4, 10, 0, 10, 60)]);
+        let mut area = Area::alone(&centre);
+        area.regions[1][0] = Some(&south);
+        // Its top at y = −4 + 10 − 1 = 5 (tiles 3 and 4): row (n − 5)·b; column 10·b.
+        for (b, cx) in [(16u16, 0u8), (32, 0)] {
+            let img = draw_chunk(&d, &area, key(0, b, cx, 0), true);
+            let (n, b32) = (u32::from(chunk_tiles(b)), u32::from(b));
+            let (left, top, side) = (10 * b32, (n - 5) * b32, 2 * b32);
+            assert_eq!(count(&img, RING), (side * side) as usize, "bucket {b}");
+            assert_eq!((px(&img, left, top), px(&img, left + side - 1, top + side - 1)), (opaque(RING), opaque(RING)), "bucket {b}");
+        }
+    }
+
+    /// At 128 px (4-tile chunks) a sprite 9 tiles north of its loc that crosses a chunk
+    /// edge both ways is drawn whole across the four chunks.
+    #[test]
+    fn map_scene_crossing_chunk_edges_is_whole() {
+        let d = tall_defs();
+        let centre = with_locs(50, 50, &[], &[loc(4, 10, 0, 3, 0)]);
+        // Tiles x 3..5, y 7..9; chunks x 0..2, y 1..3, the picture's top at y = 12.
+        let img = assemble(&d, &Area::alone(&centre), 128, 0..2, 1..3);
+        assert_eq!(count(&img, RING), 256 * 256);
+        for y in 384..640 {
+            for x in 384..640 {
+                assert_eq!(px(&img, x, y), opaque(RING), "{x}, {y}");
+            }
+        }
     }
 
     /// Locs follow the tiles' floor rule: a plane-1 wall on a tile whose plane 1 has
