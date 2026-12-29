@@ -155,12 +155,20 @@ How the app works, in detail. What it is and how to install it is in the
   outlined in gold. The wheel or a pinch zooms about the pointer, a drag pans, **+** and
   **−** zoom (as do + and - and the arrow keys once the map has the keyboard); with a mouse
   the position of the tile under the pointer shows at the bottom left. Lines between the
-  tiles show from close zoom. The pictures are fetched while the map shows (see
-  [What the app sends over the network](#what-the-app-sends-over-the-network)): while one
-  is coming a strip says "Loading map…"; offline the strip says "Map pictures can't be
-  fetched (offline): your markers on a grid." and they are asked again every half minute;
-  a region with no picture says "No map picture for part of this area: your markers on a
-  grid.". The markers are always drawn. Tapping the map of a marker changes nothing.
+  tiles show from close zoom. The app draws the map itself from the game's own map data
+  (as RuneLite reads it): the ground's colours blended as the game does, floor shapes,
+  walls and doors as lines a quarter of a tile wide (doors red), and the map's symbols;
+  sharp at every zoom, each part drawn for the scale it is shown at. An upper floor is
+  drawn over a darkened copy of the floors below. The data is fetched while the map shows
+  and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)):
+  while a region is coming a strip says "Loading map…"; offline the strip says "Map
+  pictures can't be fetched (offline): your markers on a grid." and they are asked again
+  every half minute (what was fetched before is drawn offline too); a region with no map
+  data (open sea, or data this version can't read) says "No map picture for part of this
+  area: your markers on a grid.". When the game has updated and this version can't read
+  the new data yet, the map is drawn from the last game version it could, and a strip says
+  "Map from an older game version: the newest can't be drawn yet.". The markers are always
+  drawn. Tapping the map of a marker changes nothing.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
   shape ("2 lines not shown"); all of it is carried as it is. When a tab's own file holds
@@ -554,13 +562,20 @@ version, and nothing else unless said below:
   is a new version" is on, and on Check for updates: `GET
   /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
   Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
-- **GitHub** (`raw.githubusercontent.com`), only while a Highlights map is shown, for a
-  region and floor whose picture isn't cached: `GET
-  /mejrs/layers_osrs/master/mapsquares/-1/2/<floor>_<rx>_<ry>.png` (the floor and the
-  region, nothing else), the same User-Agent as the Wiki's, at most 1 MiB. A region with
-  no picture is asked about again after a week; one that couldn't be fetched (offline)
-  after half a minute. The pictures are mejrs's map of the game, fetched by the app and
-  kept only in its cache, never shipped with it.
+- **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown, for
+  the game's map data not cached yet, the same User-Agent, at most two requests at a
+  time. Once per game version (about 750 KB, kept): the reference tables of the config,
+  map, sprite and texture indexes (`GET /caches/runescape/<cache>/archives/255/groups/<index>.dat`)
+  and the groups the map needs from them (`GET /caches/runescape/<cache>/archives/<archive>/groups/<group>.dat`:
+  the ground, floor and object definitions, the textures and the map symbols). Then per
+  region shown, and its neighbours (the ground blends across region edges): its map group,
+  `GET /caches/runescape/archives/5/groups/<group>/versions/<version>/checksums/<crc>.dat`
+  (about 4 KB each; the region's number, version and checksum, nothing else). A game
+  update fetches again only the regions that changed. Which version is the newest comes
+  from the menus' weekly check (no extra request). After a failure (offline) nothing is
+  asked for half a minute, then one request; a region not in the map data is not asked
+  again that run. The data is the game's, fetched by the app and kept only in its cache,
+  never shipped with it.
 - **Download** sends nothing from the app: it hands
   `https://github.com/Extreme-Hunt/bankstander/releases/latest` to the system (Windows
   Explorer, `xdg-open` on Linux, `open` on macOS, a browser on the phone), whose browser
@@ -658,8 +673,10 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 
 - `cache\`: the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and
   `<id>.none` for an item RuneLite has no icon for, kept a week), the Highlights map's
-  pictures (`map-tiles/2/<floor>_<rx>_<ry>.png`, and `.none` for a region with no
-  picture, kept a week; kept to 40 MB, the least recently used deleted once a run), the
+  data (`map/`: the reference tables of each game version, the groups by their checksum
+  and `version.txt`, the last game version drawn and the one before; kept to 40 MB, the
+  least recently used deleted once a run; an older version's `map-tiles/` folder of
+  map pictures is no longer used and may be deleted), the
   built RuneScape fonts (`fonts/`) and the game menus (`menus/`: the index and when it
   was last checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).

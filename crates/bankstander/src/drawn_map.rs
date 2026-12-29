@@ -25,9 +25,6 @@
 //! drawn this frame or the last. The map's files are pruned once a run, off the UI thread.
 //! Nothing starts (no thread, no request, no prune) until a region is first asked for.
 
-// The Highlights map draws from it from the next change on; until then only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

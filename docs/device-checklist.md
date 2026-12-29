@@ -309,6 +309,30 @@ it doesn't, write what you saw under the item.
     - [ ] (h) Save refused, nothing written: ________
     - [ ] (i) No empty icon space: ________
 
+18d. **The drawn map on the phone.** Highlights › Tile markers, tap a marker (the map
+    page opens); start on Wi-Fi with the app's `map/` cache folder empty (Clear cache).
+    - (a) *Sharp at the closest zoom.* Tap **+** until it zooms no further (48 pt a tile).
+      *Expected:* walls are thick bars (a quarter of a tile), doors red; the map's symbols
+      and the edges of floor shapes are sharp, not blurred or stepped.
+    - (b) *Pinch and pan.* Pinch out and in across the whole zoom range and pan around.
+      *Expected:* as smooth as before; crossing a zoom step never flashes to the grid or
+      "Loading map…" (the old drawing stays until the new one is in).
+    - (c) *Floor 1.* Switch to Floor 1 where a building has an upper floor.
+      *Expected:* the upper floor drawn over a darkened ground floor.
+    - (d) *Offline from the cache.* After (a)–(c), turn on airplane mode, close and reopen
+      the app, and open the same map. *Expected:* the same area draws fully from the cache,
+      with no strip.
+    - (e) *Mobile data.* Airplane mode off, Wi-Fi off, on mobile data: open the map in an
+      area not seen before (pan a few regions away). *Expected:* it fills in without a long
+      wait. Write down roughly how long a fresh screen takes. If it is slow, record it and
+      return to the user before Task 10 (the fix then: index 20 ground, to cut the
+      neighbour fetches).
+    - [ ] (a) Thick walls, sharp symbols at 48 pt: ________
+    - [ ] (b) Pinch and pan smooth, no flash: ________
+    - [ ] (c) Floor 1 over a darkened ground floor: ________
+    - [ ] (d) Drawn offline from the cache: ________
+    - [ ] (e) Mobile data, time for a fresh screen: ________
+
 ## Desktop (Windows)
 
 19. **Default interface size and resizing** (egui-winit's monitor size; see `Display`

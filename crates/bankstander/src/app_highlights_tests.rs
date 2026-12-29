@@ -4,14 +4,15 @@
 
 use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
-use crate::map_tiles::{Fetch, MapTiles, TileKey};
+use crate::drawn_map::{no_network, DrawnMap, Newest};
 use crate::session::HighlightsRead;
-use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, NO_PICTURE_STRIP, OFFLINE_STRIP, OPEN_PPT};
+use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, MAX_PPT, NO_PICTURE_STRIP, OFFLINE_STRIP, OLDER_STRIP, OPEN_PPT};
 use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE, TRY_AGAIN, UNREADABLE};
 use crate::ui::map::Tile;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Highlights;
-use osrs_items::IconError;
+use osrs_map::testutil::{def_groups, fake_region_files, locs, FakeFetch, FakeRegion};
+use std::sync::Arc;
 
 const DESKTOP: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
 const PHONE: egui::Vec2 = egui::Vec2::new(360.0, 800.0);
@@ -645,38 +646,123 @@ fn ctrl_f_focuses_highlights_search() {
 
 // ---- The map -------------------------------------------------------------------
 
-/// A made-up map picture (never a real one): 256×256, a colour per floor, in a checker
-/// of 8-tile squares shifted per region.
-fn picture(k: TileKey) -> Result<Vec<u8>, IconError> {
-    let base: [u8; 3] = [[74, 107, 48], [96, 92, 70], [70, 84, 104], [100, 70, 90]][usize::from(k.floor) % 4];
-    let img = image::RgbaImage::from_fn(256, 256, |x, y| {
-        let odd = (x / 32 + y / 32 + u32::from(k.rx) + u32::from(k.ry)) % 2 == 1;
-        let s = if odd { 14 } else { 0 };
-        image::Rgba([base[0] + s, base[1] + s, base[2] + s, 255])
-    });
-    let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-    Ok(png)
+/// The made-up game cache the map is drawn from in these tests.
+const PICTURES: u32 = 7;
+/// The regions [`pictures`] has: around the markers of [`sample`] and [`shot_read`].
+const PICTURE_RX: std::ops::RangeInclusive<u8> = 42..=54;
+const PICTURE_RY: std::ops::RangeInclusive<u8> = 46..=54;
+
+/// A region's terrain file (never real data): the ground floor all underlay, in a checker
+/// of 8-tile squares of underlays 0 and 1 shifted per region; the floors above empty (as
+/// `osrs_map::testutil::terrain` writes it, without its per-tile search).
+fn checker_terrain(rx: u8, ry: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    for plane in 0..4usize {
+        for x in 0..64usize {
+            for y in 0..64usize {
+                if plane > 0 {
+                    out.extend(0u16.to_be_bytes());
+                    continue;
+                }
+                let underlay = ((x / 8 + y / 8 + usize::from(rx) + usize::from(ry)) % 2) as u16;
+                out.extend((underlay + 82).to_be_bytes());
+                out.extend(1u16.to_be_bytes());
+                out.push(7);
+            }
+        }
+    }
+    out
 }
 
-/// No region has a picture (a 404).
-fn no_picture(_: TileKey) -> Result<Vec<u8>, IconError> {
-    Err(IconError::NotFound)
+/// An in-memory OpenRS2 (synthetic data only) with cache [`PICTURES`]: the made-up
+/// definitions and the regions of [`PICTURE_RX`] × [`PICTURE_RY`].
+fn pictures() -> Arc<FakeFetch> {
+    let regions: Vec<FakeRegion> =
+        PICTURE_RX.flat_map(|rx| PICTURE_RY.map(move |ry| fake_region_files(rx, ry, &checker_terrain(rx, ry), &locs(&[])))).collect();
+    let fetch = Arc::new(FakeFetch::new());
+    fetch.add_cache(PICTURES, &def_groups(), &regions);
+    fetch
 }
 
-/// The map's pictures from `fetch`, cached in a folder of this test's own.
-fn use_tiles(h: &mut AppHarness, tag: &str, fetch: Fetch) {
-    let dir = std::env::temp_dir().join(format!("bankstander-hl-map-{tag}-{}", std::process::id()));
+/// The newest game cache, as the menus' weekly check would say.
+fn newest(id: Option<u32>) -> Newest {
+    Arc::new(move || id)
+}
+
+/// A [`FakeFetch`] whose index-5 group requests (the regions) are listed, and with a
+/// gate, wait at it first.
+struct Watched {
+    inner: Arc<FakeFetch>,
+    asked: std::sync::Mutex<Vec<u32>>,
+    gate: Option<&'static crate::test_support::Gate>,
+}
+
+impl Watched {
+    fn new(inner: Arc<FakeFetch>, gate: Option<&'static crate::test_support::Gate>) -> Arc<Watched> {
+        Arc::new(Watched { inner, asked: std::sync::Mutex::new(Vec::new()), gate })
+    }
+
+    /// The regions asked for, in order.
+    fn regions(&self) -> Vec<(u8, u8)> {
+        self.asked.lock().unwrap().iter().map(|&g| ((g >> 8) as u8, g as u8)).collect()
+    }
+}
+
+impl osrs_map::Fetch for Watched {
+    fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        self.inner.reference_table(cache, index)
+    }
+
+    fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+        if index == 5 {
+            self.asked.lock().unwrap().push(g.id);
+            if let Some(gate) = self.gate {
+                gate.pass();
+            }
+        }
+        self.inner.group(cache, index, g)
+    }
+}
+
+/// The folder this test's map keeps its files in.
+fn tiles_dir(tag: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("bankstander-hl-map-{tag}-{}", std::process::id()))
+}
+
+/// The map drawn from `fetch`, its files in a folder of this test's own, the newest cache
+/// unknown.
+fn use_tiles(h: &mut AppHarness, tag: &str, fetch: Arc<dyn osrs_map::Fetch>) {
+    use_tiles_with(h, tag, fetch, newest(None));
+}
+
+/// The map drawn from `fetch`, the newest cache from `newest`.
+fn use_tiles_with(h: &mut AppHarness, tag: &str, fetch: Arc<dyn osrs_map::Fetch>, newest: Newest) {
+    let dir = tiles_dir(tag);
     let _ = std::fs::remove_dir_all(&dir);
-    h.state_mut().as_mut().unwrap().map_tiles = MapTiles::new(&dir, fetch);
+    h.state_mut().as_mut().unwrap().drawn_map = DrawnMap::new(&dir, fetch, newest);
 }
 
-/// The app at `size` on Tile markers, its map pictures from `fetch`.
-fn on_map(tag: &str, size: egui::Vec2, read: Read, fetch: Fetch) -> AppHarness {
+/// The map drawn from [`pictures`], cache [`PICTURES`] the newest.
+fn use_pictures(h: &mut AppHarness, tag: &str) {
+    use_tiles_with(h, tag, pictures(), newest(Some(PICTURES)));
+}
+
+/// The app at `size` on Tile markers, its map drawn from `fetch` (the newest cache
+/// unknown).
+fn on_map(tag: &str, size: egui::Vec2, read: Read, fetch: Arc<dyn osrs_map::Fetch>) -> AppHarness {
+    on_map_with(tag, size, read, fetch, newest(None))
+}
+
+fn on_map_with(tag: &str, size: egui::Vec2, read: Read, fetch: Arc<dyn osrs_map::Fetch>, newest: Newest) -> AppHarness {
     let mut h = on_highlights(tag, size, read);
-    use_tiles(&mut h, tag, fetch);
+    use_tiles_with(&mut h, tag, fetch, newest);
     to_markers(&mut h);
     h
+}
+
+/// The app at `size` on Tile markers, its map drawn from [`pictures`].
+fn on_pictures(tag: &str, size: egui::Vec2, read: Read) -> AppHarness {
+    on_map_with(tag, size, read, pictures(), newest(Some(PICTURES)))
 }
 
 fn view(h: &AppHarness) -> MapView {
@@ -697,6 +783,16 @@ fn step_until_painted(h: &mut AppHarness, text: &str, shown: bool) {
         h.run_steps(1);
         shows(h, text) == shown
     });
+}
+
+/// Steps until the map has nothing left to open, fetch, draw or upload (a region shows
+/// as soon as part of it is in: the review PNGs want it whole).
+fn settle_map(h: &mut AppHarness) {
+    crate::test_support::wait_until("the map settled", || {
+        h.run_steps(1);
+        !app(h).drawn_map.busy()
+    });
+    h.run_steps(2);
 }
 
 /// The last frame's rects outlined in the markers' cyan.
@@ -735,7 +831,7 @@ fn lines_and_pictures(h: &AppHarness, colour: egui::Color32, within: Rect) -> (u
 
 #[test]
 fn tap_marker_opens_map_on_it() {
-    let mut h = on_map("hl-map-open", PHONE, sample(), picture);
+    let mut h = on_pictures("hl-map-open", PHONE, sample());
     assert!(!map_shown(&h), "a phone's list has no map beside it");
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
@@ -755,7 +851,7 @@ fn tap_marker_opens_map_on_it() {
 fn back_and_escape_close_map_page() {
     let lines: Vec<String> = (0..40).map(|i| format!("0,{i},1")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let mut h = on_map("hl-map-back", PHONE, read_of(&files(&[], &[("50_50_thl.json", &lines)])), crate::map_tiles::no_network);
+    let mut h = on_map("hl-map-back", PHONE, read_of(&files(&[], &[("50_50_thl.json", &lines)])), no_network());
     super::bring_into_view(&mut h, "3230, 3201");
     h.run_steps(2);
     let before = h.get_by_label("3230, 3201").rect();
@@ -785,7 +881,7 @@ fn back_and_escape_close_map_page() {
 
 #[test]
 fn desktop_row_centres_map() {
-    let mut h = on_map("hl-map-desktop", DESKTOP, sample(), picture);
+    let mut h = on_pictures("hl-map-desktop", DESKTOP, sample());
     assert!(map_shown(&h), "the map beside the list");
     let r = map_rect(&h);
     assert!((360.0..=421.0).contains(&r.left()), "the list is 360 to 420 pt wide: {r:?}");
@@ -815,7 +911,7 @@ fn desktop_row_centres_map() {
 
 #[test]
 fn wheel_zooms_drag_pans_hover_shows_position() {
-    let mut h = on_map("hl-map-input", DESKTOP, sample(), picture);
+    let mut h = on_pictures("hl-map-input", DESKTOP, sample());
     let r = map_rect(&h);
     let at = r.center() + vec2(60.0, -40.0);
     h.hover_at(at);
@@ -849,15 +945,60 @@ fn wheel_zooms_drag_pans_hover_shows_position() {
     assert!(h.get_by_role_and_label(Role::Button, "Zoom in").rect().width() >= 44.0);
 }
 
+/// The map drawn from the game's data: no strip, the pictures over the plain fill, the
+/// markers over them.
 #[test]
-fn offline_strip_over_grid() {
-    let mut h = on_map("hl-map-offline", PHONE, sample(), crate::map_tiles::no_network);
+fn drawn_region_has_no_strip() {
+    let mut h = on_pictures("hl-map-drawn", PHONE, sample());
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    h.run_steps(2);
+    assert!(map_shown(&h), "the map node shows");
+    for strip in [OLDER_STRIP, OFFLINE_STRIP, NO_PICTURE_STRIP, LOADING_STRIP] {
+        assert!(!shows(&h, strip), "no strip: {strip:?} shows");
+    }
+    let r = map_rect(&h);
+    // Inside the map's edge (the floor switch's line runs along it).
+    let (lines, pictures) = lines_and_pictures(&h, theme::BORDER, r.shrink(4.0));
+    assert!(pictures > 0, "the map is drawn");
+    assert_eq!(lines, 0, "no grid of the plain map");
+    assert!(marker_rects(&h).iter().any(|m| m.contains(r.center())), "the markers over it");
+}
+
+/// Review focus 2: a newer game cache whose definitions don't decode (an opcode this app
+/// doesn't know): the map is drawn from the last good one, and the strip says so.
+#[test]
+fn older_version_strip_shows() {
+    let tag = "hl-map-older";
+    let fetch = pictures();
+    let mut h = on_map_with(tag, PHONE, sample(), fetch.clone(), newest(Some(PICTURES + 1)));
+    // Cache 7 drawn before (kept on disk); cache 8's overlays don't decode.
+    osrs_map::Store::new(&tiles_dir(tag), fetch.clone()).versions(Some(PICTURES)).unwrap();
+    let mut odd = def_groups();
+    odd.config.groups[1].files = vec![0];
+    odd.overlays = vec![9, 0];
+    fetch.add_cache(PICTURES + 1, &odd, &[]);
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, OLDER_STRIP, true);
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    h.run_steps(2);
+    assert!(shows(&h, OLDER_STRIP), "still said once drawn");
+    let r = map_rect(&h);
+    assert!(r.contains_rect(painted(&h, OLDER_STRIP)[0].0), "the strip is over the map");
+    assert!(lines_and_pictures(&h, theme::BORDER, r).1 > 0, "drawn from the older version");
+    assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP));
+}
+
+#[test]
+fn offline_strip_unchanged() {
+    let mut h = on_map("hl-map-offline", PHONE, sample(), no_network());
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
     let r = map_rect(&h);
     let strip = painted(&h, OFFLINE_STRIP)[0].0;
     assert!(r.contains_rect(strip), "the strip is over the map: {strip:?} in {r:?}");
     assert!(!shows(&h, NO_PICTURE_STRIP), "offline is not no picture");
+    assert!(!shows(&h, OLDER_STRIP), "offline is not an older version");
     step_until_painted(&mut h, LOADING_STRIP, false);
     let (lines, pictures) = lines_and_pictures(&h, theme::BORDER, r);
     assert!(lines > 10, "a grid on the plain background: {lines} lines");
@@ -869,7 +1010,7 @@ fn offline_strip_over_grid() {
 /// again (and come back with the network), with no input meanwhile.
 #[test]
 fn offline_map_asks_again_after_30s() {
-    let mut h = on_map("hl-map-retry", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-map-retry", PHONE, sample(), no_network());
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
     step_until_painted(&mut h, LOADING_STRIP, false);
@@ -879,13 +1020,18 @@ fn offline_map_asks_again_after_30s() {
     assert!(delay <= std::time::Duration::from_secs(31), "asked again within about 30 s: {delay:?}");
 }
 
+/// Review focus 5: a region not in the game's map data (open sea): "no map picture", a
+/// grid, never offline.
 #[test]
-fn no_picture_strip() {
-    let mut h = on_map("hl-map-none", PHONE, sample(), no_picture);
+fn missing_region_says_no_picture() {
+    let fetch = Arc::new(FakeFetch::new());
+    fetch.add_cache(PICTURES, &def_groups(), &[]);
+    let mut h = on_map_with("hl-map-none", PHONE, sample(), fetch, newest(Some(PICTURES)));
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, NO_PICTURE_STRIP, true);
     step_until_painted(&mut h, LOADING_STRIP, false);
     assert!(!shows(&h, OFFLINE_STRIP), "no picture is not offline");
+    assert!(!shows(&h, OLDER_STRIP));
     let r = map_rect(&h);
     assert!(lines_and_pictures(&h, theme::BORDER, r).0 > 10, "a grid where the pictures would be");
     assert!(!marker_rects(&h).is_empty());
@@ -894,18 +1040,13 @@ fn no_picture_strip() {
 #[test]
 fn loading_while_pending() {
     static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
-    fn slow(k: TileKey) -> Result<Vec<u8>, IconError> {
-        GATE.pass();
-        picture(k)
-    }
-    let mut h = on_map("hl-map-loading", PHONE, sample(), slow);
+    let mut h = on_map_with("hl-map-loading", PHONE, sample(), Watched::new(pictures(), Some(&GATE)), newest(Some(PICTURES)));
     press_label(&mut h, "3203, 3205");
-    h.run_steps(3);
-    assert!(shows(&h, LOADING_STRIP), "Loading map… while the pictures are fetched");
+    step_until_painted(&mut h, LOADING_STRIP, true);
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP), "loading is neither offline nor no picture");
     assert!(!marker_rects(&h).is_empty(), "the markers are drawn meanwhile");
     // No frame after frame while it waits: the workers ask for a repaint when it is done.
-    // A single frame may still be asked for (a worker dropping a picture no longer wanted
+    // A single frame may still be asked for (a worker dropping a region no longer wanted
     // after the map centred asks for one), so this checks it doesn't ask every frame.
     let idle = (0..8)
         .filter(|_| {
@@ -917,12 +1058,54 @@ fn loading_while_pending() {
     assert!(shows(&h, LOADING_STRIP));
     GATE.open();
     // The workers ask for the repaint themselves: no frame is run until they have.
-    crate::test_support::wait_until("a repaint asked for once the picture is in", || h.ctx.has_requested_repaint());
+    crate::test_support::wait_until("a repaint asked for once a region is in", || h.ctx.has_requested_repaint());
     step_until_painted(&mut h, LOADING_STRIP, false);
     h.run_steps(2);
     let r = map_rect(&h);
     assert!(lines_and_pictures(&h, theme::BORDER, r).1 > 0, "the pictures are drawn");
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP));
+}
+
+/// At the closest zoom on a phone (2.625 pixels a point, 48 pt a tile: 126 px a tile) the
+/// map is drawn at 128 px a tile.
+#[test]
+fn closest_zoom_asks_the_128_bucket_on_a_phone() {
+    let tag = "hl-map-bucket";
+    let mut h = with_app(egui_kittest::Harness::builder().with_size(PHONE).with_pixels_per_point(2.625), tag);
+    wait_sync_idle(&mut h);
+    set_read(&mut h, sample());
+    h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
+    h.run_steps(3);
+    use_pictures(&mut h, tag);
+    to_markers(&mut h);
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(2);
+    while view(&h).ppt < MAX_PPT {
+        press_button(&mut h, "Zoom in");
+        h.run_steps(1);
+    }
+    let buckets = |h: &AppHarness| {
+        let mut ids = Vec::new();
+        fn walk(s: &egui::Shape, ids: &mut Vec<egui::TextureId>) {
+            match s {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => ids.push(m.texture_id),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, ids)),
+                _ => {}
+            }
+        }
+        for cs in &h.output().shapes {
+            walk(&cs.shape, &mut ids);
+        }
+        let tex = h.ctx.tex_manager();
+        let tex = tex.read();
+        // Named map-<floor>-<rx>-<ry>-<bucket>-<cx>-<cy>.
+        ids.iter().filter_map(|id| tex.meta(*id)).filter_map(|m| m.name.strip_prefix("map-").map(|n| n.split('-').nth(3).unwrap_or("").to_string())).collect::<Vec<_>>()
+    };
+    crate::test_support::wait_until("the map drawn at the 128 bucket alone", || {
+        h.run_steps(1);
+        let b = buckets(&h);
+        !b.is_empty() && b.iter().all(|b| b == "128") && !shows(&h, LOADING_STRIP)
+    });
 }
 
 #[test]
@@ -933,7 +1116,7 @@ fn floor_switch_counts() {
     // floors fit, their names and counts inside their cells.
     let _phone = crate::ui::widgets::phone_touch_for_test();
     for w in [327.0, 360.0] {
-        let mut h = on_map(&format!("hl-map-floors-fit-{w}"), vec2(w, 800.0), read.clone(), picture);
+        let mut h = on_pictures(&format!("hl-map-floors-fit-{w}"), vec2(w, 800.0), read.clone());
         press_label(&mut h, "3203, 3205");
         h.run_steps(2);
         let out = super::layout_tests::overflows(&h, "map page");
@@ -945,7 +1128,7 @@ fn floor_switch_counts() {
         }
     }
     drop(_phone);
-    let mut h = on_map("hl-map-floors", PHONE, read, picture);
+    let mut h = on_pictures("hl-map-floors", PHONE, read);
     press_label(&mut h, "3203, 3205");
     h.run_steps(2);
     for (label, on) in [("Ground, 2 here", true), ("Floor 1, 1 here", false), ("Floor 2, none here", false), ("Floor 3, none here", false)] {
@@ -960,34 +1143,35 @@ fn floor_switch_counts() {
     assert!(h.get_by_role_and_label(Role::RadioButton, "Floor 1, 1 here").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
 }
 
-/// Only the floor shown is fetched, and only the regions in view.
+/// Only the regions in view are fetched, each once, and the neighbours they are drawn
+/// with (a region's data holds every floor: another floor fetches nothing more).
 #[test]
-fn only_shown_floor_and_visible_regions_fetched() {
-    static ASKED: std::sync::Mutex<Vec<TileKey>> = std::sync::Mutex::new(Vec::new());
-    fn counted(k: TileKey) -> Result<Vec<u8>, IconError> {
-        ASKED.lock().unwrap().push(k);
-        picture(k)
-    }
-    let mut h = on_map("hl-map-asked", PHONE, sample(), counted);
-    assert!(ASKED.lock().unwrap().is_empty(), "nothing before a map shows");
+fn only_visible_regions_fetched() {
+    let fetch = Watched::new(pictures(), None);
+    let mut h = on_map_with("hl-map-asked", PHONE, sample(), fetch.clone(), newest(Some(PICTURES)));
+    assert!(fetch.regions().is_empty(), "nothing before a map shows");
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, LOADING_STRIP, false);
+    h.run_steps(2);
     let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[])).into_iter().collect();
-    let asked: std::collections::BTreeSet<(u8, u8, u8)> = ASKED.lock().unwrap().iter().map(|k| (k.floor, k.rx, k.ry)).collect();
-    let expected: std::collections::BTreeSet<(u8, u8, u8)> = in_view.iter().map(|&(x, y)| (0, x, y)).collect();
-    assert_eq!(asked, expected, "the ground floor's regions in view, each once");
+    let asked = fetch.regions();
+    let once: std::collections::BTreeSet<(u8, u8)> = asked.iter().copied().collect();
+    assert_eq!(once.len(), asked.len(), "each region once: {asked:?}");
+    assert!(in_view.is_subset(&once), "the regions in view: {in_view:?} of {once:?}");
+    let near = |&(x, y): &(u8, u8)| in_view.iter().any(|&(vx, vy)| x.abs_diff(vx) <= 1 && y.abs_diff(vy) <= 1);
+    assert!(once.iter().all(near), "else only their neighbours: {once:?}");
     assert!(in_view.len() <= 20);
     press_label(&mut h, "Floor 1, 1 here");
     step_until_painted(&mut h, LOADING_STRIP, false);
-    let floors: std::collections::BTreeSet<u8> = ASKED.lock().unwrap().iter().map(|k| k.floor).collect();
-    assert_eq!(floors, [0, 1].into(), "floor 1 once shown; never floors 2 or 3");
+    h.run_steps(2);
+    assert_eq!(fetch.regions(), asked, "floor 1 fetches nothing more");
 }
 
 /// The folder read again while the map page shows: the page closes (its marker may be
 /// gone), back to the list.
 #[test]
 fn new_read_closes_map_page() {
-    let mut h = on_map("hl-map-reread", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-map-reread", PHONE, sample(), no_network());
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     assert!(map_shown(&h));
@@ -1010,7 +1194,7 @@ fn new_read_closes_map_page() {
 #[test]
 fn far_marker_centres_and_pan_stays_clamped() {
     let read = read_of(&files(&[], &[("50_50_thl.json", &["0,3,5"]), ("109_109_thl.json", &["0,24,24"])]));
-    let mut h = on_map("hl-map-far", PHONE, read, crate::map_tiles::no_network);
+    let mut h = on_map("hl-map-far", PHONE, read, no_network());
     press_label(&mut h, "7000, 7000");
     h.run_steps(2);
     assert_eq!(view(&h).centre, egui::pos2(7000.5, 7000.5), "centred exactly on it");
@@ -1235,7 +1419,7 @@ fn delete_removes_selected_marker() {
 
 #[test]
 fn mark_picks_then_commits_stays_open() {
-    let mut h = on_map("hl-mark", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-mark", PHONE, sample(), no_network());
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
     assert_eq!(mode(&h), MapMode::Mark);
@@ -1268,7 +1452,7 @@ fn mark_picks_then_commits_stays_open() {
 
 #[test]
 fn marked_tile_disables_commit() {
-    let mut h = on_map("hl-mark-marked", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-mark-marked", DESKTOP, sample(), no_network());
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
     // 3203, 3205 is marked on the ground: its tile on the map.
@@ -1293,7 +1477,7 @@ fn marked_tile_disables_commit() {
 
 #[test]
 fn map_tap_never_removes() {
-    let mut h = on_map("hl-map-tap", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-map-tap", PHONE, sample(), no_network());
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     // The marker is in the map's middle: tapping it on its own page does nothing.
@@ -1317,7 +1501,7 @@ fn map_tap_never_removes() {
 
 #[test]
 fn move_one_change_back_cancels_first() {
-    let mut h = on_map("hl-move", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-move", PHONE, sample(), no_network());
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     press_button(&mut h, MOVE);
@@ -1359,7 +1543,7 @@ fn move_one_change_back_cancels_first() {
 
 #[test]
 fn escape_cancels_move() {
-    let mut h = on_map("hl-move-escape", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-move-escape", DESKTOP, sample(), no_network());
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     press_button(&mut h, MOVE);
@@ -1386,7 +1570,7 @@ fn escape_cancels_move() {
 
 #[test]
 fn mark_opens_last_looked_else_lumbridge() {
-    let mut h = on_map("hl-mark-opens", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-mark-opens", DESKTOP, sample(), no_network());
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
     let v = view(&h);
@@ -1416,7 +1600,7 @@ fn mark_opens_last_looked_else_lumbridge() {
 
 #[test]
 fn place_search_moves_map() {
-    let mut h = on_map("hl-place-search", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-place-search", DESKTOP, sample(), no_network());
     use_menus(&mut h, Some(menus_with_labels()));
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
@@ -1449,7 +1633,7 @@ fn refused_mark_says_why() {
     let mut fs = files(&[], &[("45_51_thl.json", &["0,54,18"])]);
     fs.push(("50_50_thl.json".into(), b"{".to_vec()));
     fs.push(("groups_hl.json".into(), b"{".to_vec()));
-    let mut h = on_map("hl-refused", DESKTOP, read_of(&fs), crate::map_tiles::no_network);
+    let mut h = on_map("hl-refused", DESKTOP, read_of(&fs), no_network());
     use_menus(&mut h, Some(menus_with_tags()));
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
@@ -1484,7 +1668,7 @@ fn bottom_bar_per_tab_phone_desktop() {
     assert!(h.query_by_label("3203, 3205").is_none(), "a page on the phone");
     assert!(h.query_by_role_and_label(Role::Button, MARK_A_TILE).is_none() && h.query_by_role_and_label(Role::Button, "Done").is_some());
     drop(h);
-    let mut h = on_map("hl-bar-desktop", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-bar-desktop", DESKTOP, sample(), no_network());
     let mark = h.get_by_role_and_label(Role::Button, MARK_A_TILE).rect();
     assert!(mark.bottom() > DESKTOP.y * 0.8, "at the bottom: {mark:?}");
     press_button(&mut h, MARK_A_TILE);
@@ -1597,7 +1781,7 @@ fn picker_follows_new_menus_with_fewer_tags() {
 #[test]
 fn bar_edit_undo_in_the_bar_not_over_the_map() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = on_map("hl-bar-undo", vec2(288.0, 640.0), sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-bar-undo", vec2(288.0, 640.0), sample(), no_network());
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
     let t = tile_off_middle(&h, 0.0, 0.0);
@@ -1636,7 +1820,7 @@ fn bar_edit_undo_in_the_bar_not_over_the_map() {
 /// A move's Undo shows in the marker's bar after it.
 #[test]
 fn move_undo_in_the_marker_bar() {
-    let mut h = on_map("hl-move-undo", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-move-undo", PHONE, sample(), no_network());
     press_label(&mut h, "3210, 3200");
     h.run_steps(2);
     press_button(&mut h, MOVE);
@@ -1663,7 +1847,7 @@ fn map_stays_put_under_the_finger() {
         set_read(&mut h, sample());
         h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
         h.run_steps(3);
-        use_tiles(&mut h, tag, crate::map_tiles::no_network);
+        use_tiles(&mut h, tag, no_network());
         to_markers(&mut h);
         assert!(h.query_by_role_and_label(Role::Button, "Undo").is_none(), "{tag}: no edit yet (the top bar shows no Undo)");
         press_button(&mut h, MARK_A_TILE);
@@ -1701,7 +1885,7 @@ fn map_stays_put_under_the_finger() {
 #[test]
 fn list_toast_goes_when_marking_or_moving_begins() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = on_map("hl-toast-goes", PHONE, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-toast-goes", PHONE, sample(), no_network());
     let remove_first = |h: &mut AppHarness| {
         let cross = h.get_all_by_role(Role::Button).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Remove "))).unwrap().rect().center();
         super::bank_tests::tap(h, cross, egui::PointerButton::Primary);
@@ -1729,7 +1913,7 @@ fn list_toast_goes_when_marking_or_moving_begins() {
 fn refusal_line_goes_with_what_it_was_about() {
     let mut fs = files(&[], &[("45_51_thl.json", &["0,54,18"])]);
     fs.push(("50_50_thl.json".into(), b"{".to_vec()));
-    let mut h = on_map("hl-refusal-goes", DESKTOP, read_of(&fs), crate::map_tiles::no_network);
+    let mut h = on_map("hl-refusal-goes", DESKTOP, read_of(&fs), no_network());
     let refuse = |h: &mut AppHarness| {
         press_button(h, MARK_A_TILE);
         h.run_steps(2);
@@ -1770,7 +1954,7 @@ fn refusal_line_goes_with_what_it_was_about() {
 /// A tile picked is of the floor it was picked on: switching floor lets it go.
 #[test]
 fn floor_switch_lets_the_pick_go() {
-    let mut h = on_map("hl-pick-floor", DESKTOP, sample(), crate::map_tiles::no_network);
+    let mut h = on_map("hl-pick-floor", DESKTOP, sample(), no_network());
     press_button(&mut h, MARK_A_TILE);
     h.run_steps(2);
     tap_map(&mut h, 0.0, 0.0);
@@ -1841,7 +2025,7 @@ fn editing_fits_360_and_large_text() {
     let mut out = Vec::new();
     for (size, scale) in [((360.0, 800.0), 100), ((327.0, 727.0), 100), ((360.0, 800.0), 125), ((288.0, 640.0), 100)] {
         let mut h = super::layout_tests::phone_harness(&format!("hl-fit-{}-{scale}", size.0), size);
-        use_tiles(&mut h, &format!("hl-fit-{}-{scale}", size.0), crate::map_tiles::no_network);
+        use_tiles(&mut h, &format!("hl-fit-{}-{scale}", size.0), no_network());
         h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(scale);
         h.run_steps(3);
         editing_scenes(&mut h, &mut out);
@@ -1891,12 +2075,13 @@ fn map_screenshots() {
     for (tag, size, ppp, suffix) in [("hl-map-shot-phone", PHONE, 2.0, "phone"), ("hl-map-shot-desktop", DESKTOP, 1.0, "desktop")] {
         let mut h = shot_harness(tag, size, ppp);
         set_read(&mut h, shot_read());
-        use_tiles(&mut h, tag, picture);
+        use_pictures(&mut h, tag);
         h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
         h.run_steps(2);
         to_markers(&mut h);
         press_label(&mut h, "2934, 3282");
         step_until_painted(&mut h, LOADING_STRIP, false);
+        settle_map(&mut h);
         let at = map_rect(&h).center() + vec2(40.0, 30.0);
         h.hover_at(at);
         h.run_steps(3);
@@ -1904,7 +2089,7 @@ fn map_screenshots() {
     }
     let mut h = shot_harness("hl-map-shot-offline", PHONE, 2.0);
     set_read(&mut h, shot_read());
-    use_tiles(&mut h, "hl-map-shot-offline", crate::map_tiles::no_network);
+    use_tiles(&mut h, "hl-map-shot-offline", no_network());
     h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
     h.run_steps(2);
     to_markers(&mut h);
@@ -1919,7 +2104,7 @@ fn map_screenshots() {
 /// Review PNGs of editing (`.superpowers/shots/editor/hl-5.6-*.png`, git-ignored), wide
 /// (1280x800) and on a 360 dp phone at Interface size 125 % (288x640 pt): NPC highlights
 /// with a tag, Tag all, the marking map with a tile picked, a move under way, and a
-/// folder that can't be read. The map pictures are made up (`picture`).
+/// folder that can't be read. The map is drawn from made-up data (`pictures`).
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn editing_screenshots() {
@@ -1927,7 +2112,7 @@ fn editing_screenshots() {
     for (name, wide) in [("wide", true), ("288", false)] {
         let tag = format!("hl-5.6-shot-{name}");
         let mut h = if wide { shot_harness(&tag, DESKTOP, 1.0) } else { super::layout_tests::shot_at(&tag, (288.0, 640.0), 2.625 * 1.25) };
-        use_tiles(&mut h, &tag, picture);
+        use_pictures(&mut h, &tag);
         set_read(&mut h, shot_read());
         use_menus(&mut h, Some(menus_with_tags()));
         h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
@@ -1950,6 +2135,7 @@ fn editing_screenshots() {
         h.run_steps(2);
         tap_map(&mut h, 2.0 * OPEN_PPT, -OPEN_PPT);
         step_until_painted(&mut h, LOADING_STRIP, false);
+        settle_map(&mut h);
         shot(&mut h, "mark-pick");
         let t = tile_off_middle(&h, 2.0 * OPEN_PPT, -OPEN_PPT);
         press_button(&mut h, &mark_label(t));
@@ -1965,6 +2151,7 @@ fn editing_screenshots() {
         h.run_steps(2);
         tap_map(&mut h, OPEN_PPT, -OPEN_PPT);
         step_until_painted(&mut h, LOADING_STRIP, false);
+        settle_map(&mut h);
         shot(&mut h, "move");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);

@@ -17,6 +17,9 @@
 //! time once a run, off the UI thread.
 //! Nothing starts (no thread, no request, no prune) until a tile is first asked for.
 
+// The Highlights map draws itself now (`drawn_map`); this goes in the next change.
+#![allow(dead_code)]
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};

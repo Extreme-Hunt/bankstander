@@ -1,13 +1,14 @@
-//! The Highlights map: the world as mejrs/layers_osrs's map pictures (one per region and
-//! floor, see `map_tiles`), north up, with the tile markers drawn over it.
+//! The Highlights map: the world as the app draws it from the game's cache (see
+//! `drawn_map`), north up, with the tile markers drawn over it.
 //!
 //! A [`MapView`] is where the map looks (its centre in world tiles, its floor, its zoom in
 //! points per tile). [`map`] draws it in the room left in the `Ui` and handles its input:
 //! the wheel or a pinch zooms about the pointer, a drag pans, the ± buttons (and +, - and
 //! the arrow keys while the map has the keyboard focus) zoom and pan. Only the regions in
-//! view are asked for, every frame they are drawn; a region whose picture can't be fetched
-//! (offline) or that has none is a plain grid, said by a strip over the map, and so is a
-//! picture still loading. The markers are always drawn: those on the floor shown filled,
+//! view are asked for, every frame they are drawn, at the screen's own pixels a tile; a
+//! region whose data can't be fetched (offline) or that has none is a plain grid, said by
+//! a strip over the map, and so is one still loading. A strip also says when the map is
+//! from an older game version (the newest can't be drawn yet). The markers are always drawn: those on the floor shown filled,
 //! those on other floors dashed, the selected one outlined in gold. While marking or
 //! moving, the tile picked is drawn in gold and the marker being moved faded where it was.
 
@@ -15,7 +16,7 @@ use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Role, Sense,
 use osrs_formats::{floor_name, TileMarker};
 
 use crate::icons::RETRY_AFTER;
-use crate::map_tiles::{MapTiles, TileKey, TileState};
+use crate::drawn_map::{DrawnMap, RegionState, TileKey};
 use crate::ui::{theme, widgets};
 
 /// A region's side, in tiles.
@@ -57,6 +58,8 @@ pub(crate) const OFFLINE_STRIP: &str = "Map pictures can't be fetched (offline):
 pub(crate) const NO_PICTURE_STRIP: &str = "No map picture for part of this area: your markers on a grid.";
 /// Over the map while a picture in view is read, fetched or decoded.
 pub(crate) const LOADING_STRIP: &str = "Loading map\u{2026}";
+/// Over the map while it is drawn from an older game version than the newest.
+pub(crate) const OLDER_STRIP: &str = "Map from an older game version: the newest can't be drawn yet.";
 
 /// The markers' colour (the game's default tile marker colour).
 const MARKER: Color32 = Color32::from_rgb(0x00, 0xff, 0xff);
@@ -101,7 +104,7 @@ pub struct Tile {
     pub y: i32,
 }
 
-/// What the map draws over the pictures.
+/// What the map draws over its pictures.
 pub struct MapMarks<'a> {
     pub markers: &'a [TileMarker],
     /// The marker selected (an index into `markers`), outlined.
@@ -235,6 +238,8 @@ pub(crate) fn regions_in_view(view: &MapView, rect: Rect, bounds: Rect) -> Vec<(
 /// What the regions in view are waiting on (for the strips and the repaints).
 #[derive(Default)]
 struct Waiting {
+    /// The map is from an older game version.
+    older: bool,
     offline: bool,
     no_picture: bool,
     loading: bool,
@@ -242,7 +247,7 @@ struct Waiting {
 
 /// The map of `view` in all the room left in `ui`, with `marks` over it; handles its
 /// input (see the module's doc).
-pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMarks) -> MapOut {
+pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut DrawnMap, marks: &MapMarks) -> MapOut {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let id = ui.make_persistent_id("hl-map");
@@ -258,29 +263,38 @@ pub fn map(ui: &mut Ui, view: &mut MapView, tiles: &mut MapTiles, marks: &MapMar
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, PLAIN);
     let mut waiting = Waiting::default();
+    // Drawn at the screen's pixels, not the points'.
+    let px_per_tile = view.ppt * ui.ctx().pixels_per_point();
+    let shown = world_in_view(view, rect);
     for (rx, ry) in regions_in_view(view, rect, bounds) {
-        let at = tile_rect(view, rect, f32::from(rx) * REGION, f32::from(ry) * REGION, REGION);
-        let state = tiles.get(ui.ctx(), TileKey { floor: view.plane, rx, ry });
+        let (x, y) = (f32::from(rx) * REGION, f32::from(ry) * REGION);
+        let at = tile_rect(view, rect, x, y, REGION);
+        let region = Rect::from_min_size(pos2(x, y), vec2(REGION, REGION));
+        let state = tiles.get(ui.ctx(), TileKey { floor: view.plane, rx, ry }, px_per_tile, region.intersect(shown));
         let picture = match state {
-            TileState::Ready(tex) => {
-                painter.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            RegionState::Ready(pieces) => {
+                for piece in &pieces {
+                    let w = piece.world;
+                    painter.image(piece.tex.id(), tile_rect(view, rect, w.min.x, w.min.y, w.width()), piece.uv, Color32::WHITE);
+                }
                 true
             }
-            TileState::Loading => {
+            RegionState::Loading => {
                 waiting.loading = true;
                 false
             }
-            TileState::NoPicture => {
+            RegionState::NoPicture => {
                 waiting.no_picture = true;
                 false
             }
-            TileState::Offline => {
+            RegionState::Offline => {
                 waiting.offline = true;
                 false
             }
         };
         grid(&painter, view, rect, at, picture);
     }
+    waiting.older = tiles.older();
     draw_marks(&painter, view, rect, marks);
     // Loading needs no repaints of its own: the workers ask for one when a picture is done.
     if waiting.offline {
@@ -452,7 +466,8 @@ fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &M
         ui.painter().rect_filled(r, theme::RADIUS, OVERLAY);
         ui.painter().galley(r.min + pad, g, theme::TEXT);
     }
-    let strips: Vec<&str> = [(waiting.offline, OFFLINE_STRIP), (waiting.no_picture, NO_PICTURE_STRIP), (waiting.loading, LOADING_STRIP)]
+    let strips: Vec<&str> =
+        [(waiting.older, OLDER_STRIP), (waiting.offline, OFFLINE_STRIP), (waiting.no_picture, NO_PICTURE_STRIP), (waiting.loading, LOADING_STRIP)]
         .into_iter()
         .filter_map(|(on, s)| on.then_some(s))
         .collect();

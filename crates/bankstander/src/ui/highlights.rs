@@ -33,7 +33,7 @@ use crate::add_dialog::{AddDialog, AddEvent, AddRow, DONE};
 use crate::app::count_label;
 use crate::controller::ToastAction;
 use crate::highlights_state::{matching, tag_choices, LabelIndex, Place, PlaceCache, TagChoice};
-use crate::map_tiles::MapTiles;
+use crate::drawn_map::DrawnMap;
 use crate::session::{HighlightsRead, Session};
 use crate::text_input;
 use crate::ui::layout::{self, Room, READABLE_W};
@@ -360,7 +360,7 @@ impl HighlightsView {
     /// `can_check`: the folder can be read again now (its "Try again" works when it can't
     /// be read).
     #[allow(clippy::too_many_arguments)]
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, menus: Option<&Arc<MenuIndex>>, labels: Option<&Arc<LabelIndex>>, tiles: &mut MapTiles, map_at: Option<(i32, i32, u8)>, can_check: bool) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, menus: Option<&Arc<MenuIndex>>, labels: Option<&Arc<LabelIndex>>, tiles: &mut DrawnMap, map_at: Option<(i32, i32, u8)>, can_check: bool) {
         let read = session.highlights();
         let menus_built = menus.is_some();
         let frame = ui.ctx().cumulative_frame_nr();
@@ -805,7 +805,7 @@ impl HighlightsView {
     /// way back: of the marker selected, else of the first place, else the hint to pick
     /// one. Returns the edit asked for.
     #[allow(clippy::too_many_arguments)]
-    fn map_pane(&mut self, ui: &mut Ui, room: &Room, tiles: &mut MapTiles, h: &Highlights, places: &[Place], labels: Option<&Arc<LabelIndex>>, editable: bool, page: bool) -> Option<Act> {
+    fn map_pane(&mut self, ui: &mut Ui, room: &Room, tiles: &mut DrawnMap, h: &Highlights, places: &[Place], labels: Option<&Arc<LabelIndex>>, editable: bool, page: bool) -> Option<Act> {
         let selected = self.selected_index(h);
         let moving = match &self.mode {
             MapMode::Move { key } => h.markers.iter().position(|m| &m.key == key),

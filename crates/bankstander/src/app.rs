@@ -15,7 +15,7 @@ use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels;
 use crate::highlights_state::LabelIndex;
 use crate::icons::Icons;
-use crate::map_tiles::{self, MapTiles};
+use crate::drawn_map::{self, DrawnMap};
 use crate::menus::{self, MenusJob, Refreshed};
 use crate::text_input;
 use crate::ui::bank::BankView;
@@ -337,8 +337,9 @@ pub struct App {
     /// The item list and its loading.
     items: ItemsState,
     icons: Icons,
-    /// The Highlights map's pictures: nothing runs or is fetched until the map asks for one.
-    map_tiles: MapTiles,
+    /// The Highlights map, drawn from the game's cache: nothing runs or is fetched until
+    /// the map asks for a region.
+    drawn_map: DrawnMap,
     /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
     safe_area: [f32; 4],
     /// The room the screens were laid out in (from the safe area), this frame or last.
@@ -385,7 +386,10 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         // Only the real app goes online; every test has `styled`'s Offline.
         app.update = Updates::new(update::dir_for(&app.cache_dir), Arc::new(update::net::HttpWeb::new()));
-        app.map_tiles = MapTiles::new(&app.cache_dir, map_tiles::fetch_github);
+        // The newest cache as the menus' weekly check finds it (one record for both).
+        let menus_dir = menus::menus_dir(&app.cache_dir);
+        let newest: drawn_map::Newest = Arc::new(move || menus::newest_cache(&menus_dir, std::time::SystemTime::now(), menus::Source::OPENRS2.caches_json).ok());
+        app.drawn_map = DrawnMap::new(&app.cache_dir, Arc::new(osrs_map::OpenRs2Fetch::new()), newest);
         app.open_page = update::open::open_release_page;
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
@@ -419,7 +423,7 @@ impl App {
         install_rs(ctx, &fonts, display.font, &fonts_dir);
         App {
             icons: Icons::new(&cache_dir, fetch),
-            map_tiles: MapTiles::new(&cache_dir, map_tiles::no_network),
+            drawn_map: DrawnMap::new(&cache_dir, drawn_map::no_network(), Arc::new(|| None)),
             ctl,
             accounts: AccountsScreen,
             settings: SettingsScreen::new(crate::file_log::dir_for(&cache_dir)),
@@ -648,10 +652,14 @@ impl App {
         }
         match job.result {
             Ok(Refreshed::Built(ix)) => {
+                self.drawn_map.newest_known(ix.cache_id);
                 self.menus.index = Some(Arc::new(ix));
                 self.menus.available = None;
             }
-            Ok(Refreshed::Available(id)) => self.menus.available = Some(id),
+            Ok(Refreshed::Available(id)) => {
+                self.drawn_map.newest_known(id);
+                self.menus.available = Some(id);
+            }
             Ok(Refreshed::UpToDate) => self.menus.available = None,
             Err(_) => {}
         }
@@ -1544,7 +1552,7 @@ impl App {
                         let map_at = crate::settings::map_at(self.ctl.settings());
                         let labels = self.menus.labels().cloned();
                         let can_check = self.ctl.can_check_again();
-                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.map_tiles, map_at, can_check);
+                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.drawn_map, map_at, can_check);
                     }
                 });
                 // "Try again" under a folder that can't be read: it is read again.
