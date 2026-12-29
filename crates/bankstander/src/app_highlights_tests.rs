@@ -6,7 +6,7 @@ use super::bank_tests::{retype, wait_sync_idle};
 use super::*;
 use crate::drawn_map::{no_network, DrawnMap, Newest};
 use crate::session::HighlightsRead;
-use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LOADING_STRIP, MAX_PPT, NO_PICTURE_STRIP, OFFLINE_STRIP, OLDER_STRIP, OPEN_PPT};
+use crate::ui::map::{centre_bounds, regions_in_view, tile_at, to_screen, to_world, MapView, LEAST_PPT, LOADING_STRIP, MAX_PPT, NO_PICTURE_STRIP, OFFLINE_STRIP, OLDER_STRIP, OPEN_PPT};
 use crate::ui::highlights::{mark_label, marked_already, move_hint, move_label, pick_hint, MapMode, BACK_TO_LIST, BUILD_MENUS, CANCEL, GROUND_LINE, KEPT_HEAD, MAP_HINT, MARKERS_UNREADABLE, MARK_A_TILE, MARK_NONE, MARK_TITLE, MOVE, NO_LABELS, NO_MARKERS, NO_MARKERS_HOW, NO_TAGS, NO_TAGS_HOW, READ_ONLY, REMOVE, TAGS_BUILD_MENUS, TAGS_REFRESH_MENUS, TAGS_UNREADABLE, TAG_ALL, TAG_TITLE, TRY_AGAIN, UNREADABLE};
 use crate::ui::map::Tile;
 use eframe::egui::accesskit::Role;
@@ -1166,6 +1166,44 @@ fn only_visible_regions_fetched() {
     step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     assert_eq!(fetch.regions(), asked, "floor 1 fetches nothing more");
+}
+
+/// Zoomed fully out on a phone (a tile a point): every region in view with map data is
+/// fetched once, and none is decoded twice while the map shows them (the decoded regions
+/// kept hold every region in view and its neighbours).
+#[test]
+fn far_zoom_fetches_each_region_once() {
+    let fetch = Watched::new(pictures(), None);
+    let mut h = on_map_with("hl-map-far-out", PHONE, sample(), fetch.clone(), newest(Some(PICTURES)));
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(2);
+    while view(&h).ppt > LEAST_PPT {
+        press_button(&mut h, "Zoom out");
+        h.run_steps(1);
+    }
+    assert_eq!(view(&h).ppt, LEAST_PPT, "a phone goes out to a tile a point");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
+    // A while longer at the same place: nothing let go and asked for again.
+    for _ in 0..20 {
+        h.run_steps(1);
+    }
+    settle_map(&mut h);
+    let in_view: Vec<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[]));
+    let present: Vec<(u8, u8)> = in_view.iter().copied().filter(|(x, y)| PICTURE_RX.contains(x) && PICTURE_RY.contains(y)).collect();
+    assert!(present.len() > 40, "far more than the 20 regions of before: {}", present.len());
+    let asked = fetch.regions();
+    for r in &present {
+        assert_eq!(asked.iter().filter(|&a| a == r).count(), 1, "{r:?} fetched once: {asked:?}");
+    }
+    let once: std::collections::BTreeSet<(u8, u8)> = asked.iter().copied().collect();
+    assert_eq!(once.len(), asked.len(), "no region fetched twice: {asked:?}");
+    let decoded = app(&h).drawn_map.decoded_for_test();
+    for r in &present {
+        assert_eq!(decoded.get(r), Some(&1), "{r:?} decoded once");
+    }
+    assert!(decoded.values().all(|&n| n == 1), "no region decoded twice: {decoded:?}");
+    assert!(lines_and_pictures(&h, theme::BORDER, map_rect(&h)).1 >= present.len(), "every region in view drawn");
 }
 
 /// The map asks for the list of caches only with no weekly check recorded (a fresh

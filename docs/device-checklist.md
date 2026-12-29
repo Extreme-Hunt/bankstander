@@ -327,11 +327,14 @@ it doesn't, write what you saw under the item.
       wait. Write down roughly how long a fresh screen takes. If it is slow, record it and
       return to the user before Task 10 (the fix then: index 20 ground, to cut the
       neighbour fetches).
+    - (f) *Zoom out fully.* Zoom out fully: about 6 × 12 regions on a phone; pan across and
+      zoom in elsewhere; a fresh area fills in within a few seconds.
     - [ ] (a) Thick walls, sharp symbols at 48 pt: ________
     - [ ] (b) Pinch and pan smooth, no flash: ________
     - [ ] (c) Floor 1 over a darkened ground floor: ________
     - [ ] (d) Drawn offline from the cache: ________
     - [ ] (e) Mobile data, time for a fresh screen: ________
+    - [ ] (f) Zoomed fully out, panned and zoomed in elsewhere: ________
 
 ## Desktop (Windows)
 

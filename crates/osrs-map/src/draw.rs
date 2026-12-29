@@ -7,8 +7,10 @@
 //!
 //! Walls and doors are clean shapes a quarter of a tile wide at every scale (the game's
 //! world-map proportions, not RuneLite's 1 px lines), in RuneLite's colours without its
-//! random variation. Map scenes are drawn at RuneLite's pixel positions, scaled by an
-//! integer with nearest neighbour, so they stay pixel-sharp.
+//! random variation: at least a pixel from [`WALLS_FROM`] px a tile, left out below it
+//! (a quarter of a tile rounds to nothing). Map scenes are drawn at RuneLite's pixel
+//! positions, scaled by an integer with nearest neighbour, so they stay pixel-sharp; below
+//! [`SPRITES_FROM`] px a tile they would be specks and are left out.
 //!
 //! A region is drawn in square chunks of at most [`CHUNK_PX`] pixels: at bucket `b` px
 //! per tile a chunk is [`chunk_tiles`]`(b)` tiles square. Nothing drawn is transparent.
@@ -17,14 +19,14 @@ use crate::colour::{blend_mean, blend_terms};
 use crate::{overlay_polygon, Defs, Loc, Region, Sprite, Tile, PLANES, SIDE};
 
 /// The scales chunks are drawn at, in pixels per tile.
-pub const BUCKETS: [u16; 6] = [4, 8, 16, 32, 64, 128];
+pub const BUCKETS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 /// The most pixels along a chunk's side.
 pub const CHUNK_PX: u32 = 512;
 
 /// The bucket to draw at for `px_per_tile` on screen: the smallest at least as large,
 /// else the largest.
 pub fn bucket_for(px_per_tile: f32) -> u16 {
-    BUCKETS.into_iter().find(|&b| px_per_tile <= f32::from(b)).unwrap_or(BUCKETS[5])
+    BUCKETS.into_iter().find(|&b| px_per_tile <= f32::from(b)).unwrap_or(BUCKETS[BUCKETS.len() - 1])
 }
 
 /// Tiles along a chunk's side at `bucket`: `CHUNK_PX / bucket`, at most a region's 64.
@@ -233,6 +235,12 @@ impl Ground<'_> {
 /// RuneLite's `wallColor` and `doorColor`, without the random variation it adds per run.
 const WALL: u32 = 0xEEEEEE;
 const DOOR: u32 = 0xEE0000;
+/// The fewest pixels a tile at which walls and doors are drawn (at 1 a quarter of a tile
+/// is no pixel).
+const WALLS_FROM: i64 = 2;
+/// The fewest pixels a tile at which map scene sprites are drawn (a sprite pixel is
+/// `b / 4` pixels: below 4, none).
+const SPRITES_FROM: i64 = 4;
 /// How many tiles outside a chunk the locs drawn into it may stand (a map scene reaches
 /// past its tile).
 const LOC_REACH: i64 = 3;
@@ -308,9 +316,14 @@ impl Ground<'_> {
     /// [`wall_shapes`]. Types 10, 11 and 22 with a map scene draw its sprite with
     /// `max(2, offset_y)` in place of `size_y`. A sprite's top-left is RuneLite's pixel
     /// with `MAP_SCALE` = `b`: `x·b`, `(64 − size_y − y)·b + b` (region frame, y down),
-    /// and each of its pixels is a block of `b / 4` square.
+    /// and each of its pixels is a block of `b / 4` square. Below [`WALLS_FROM`] px a tile
+    /// no wall is drawn, below [`SPRITES_FROM`] no sprite (a wall type with a map scene
+    /// then draws nothing).
     fn locs(&self, px: &mut [u32], z: usize) {
         let (n, b) = (self.n as i64, self.b as i64);
+        if b < WALLS_FROM {
+            return;
+        }
         let (x0, y0, side) = (self.x0 as i64, self.y0 as i64, SIDE as i64);
         let clip = Clip { side: n * b, right: (side - x0).clamp(0, n) * b, top: (n - (side - y0).clamp(0, n)) * b };
         let mut sprites: Vec<(&Sprite, i64, i64, i64)> = Vec::new();
@@ -327,6 +340,7 @@ impl Ground<'_> {
                     let scene = |id| self.defs.scene(id);
                     let size_y = i64::from(info.size_y);
                     match (l.kind, info.map_scene) {
+                        (0..=3 | 9 | 10 | 11 | 22, Some(_)) if b < SPRITES_FROM => {}
                         (0..=3 | 9, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, size_y))),
                         (10 | 11 | 22, Some(id)) => sprites.extend(scene(id).map(|s| (s, x, y, i64::from(info.offset_y).max(2)))),
                         (0 | 2 | 3 | 9, None) => {
@@ -470,7 +484,9 @@ mod tests {
     #[test]
     fn buckets_and_chunk_sizes() {
         assert_eq!((bucket_for(3.0), bucket_for(4.0), bucket_for(4.1), bucket_for(126.0), bucket_for(200.0)), (4, 4, 8, 128, 128));
-        assert_eq!(BUCKETS.map(chunk_tiles), [64, 64, 32, 16, 8, 4]);
+        assert_eq!((bucket_for(0.3), bucket_for(1.0), bucket_for(1.05), bucket_for(2.0), bucket_for(2.1)), (1, 1, 2, 2, 4));
+        assert_eq!(BUCKETS, [1, 2, 4, 8, 16, 32, 64, 128]);
+        assert_eq!(BUCKETS.map(chunk_tiles), [64, 64, 64, 64, 32, 16, 8, 4]);
     }
 
     #[test]
@@ -824,6 +840,34 @@ mod tests {
         assert_ring(&draw_locs(4, &[loc(3, 10, 0, 10, 20)]), 40, (64 - 2 - 20) * 4 + 4, 1);
         // Types 4 to 8 draw no sprite.
         assert!(draw_locs(16, &[loc(3, 4, 0, 10, 20)]).rgba.iter().all(|&b| b == 0));
+    }
+
+    /// Zoomed far out (1 and 2 px a tile) a chunk is the whole region: its ground drawn,
+    /// no map scene sprite (a speck); walls a pixel wide at 2 px, left out at 1 px (a
+    /// quarter of a tile rounds to nothing there).
+    #[test]
+    fn far_buckets_draw_ground_and_no_sprites() {
+        let ground: Vec<_> = (0..SIDE * SIDE).map(|i| (0, i / SIDE, i % SIDE, under(0))).collect();
+        let placed = [loc(3, 10, 0, 10, 20), loc(3, 0, 0, 30, 30), loc(1, 0, 0, 1, 1), loc(1, 9, 0, 5, 5), loc(2, 0, 0, 40, 40)];
+        let r = with_locs(50, 50, &ground, &placed);
+        for b in [1u32, 2] {
+            let img = draw_chunk(&defs(), &Area::alone(&r), key(0, b as u16, 0, 0));
+            assert_eq!((img.width, img.height), (64 * b, 64 * b), "bucket {b}: the whole region");
+            assert_eq!(count(&img, RING), 0, "bucket {b}: no sprite");
+            assert!(img.rgba.chunks(4).all(|p| p[3] == 255), "bucket {b}: every pixel drawn");
+            // The wall-type loc with a map scene (30, 30) draws neither sprite nor line.
+            assert_eq!(tile_px(&img, b, 30, 30, 0, 0), opaque(GREEN), "bucket {b}");
+            let walls = count(&img, WALL) + count(&img, DOOR);
+            assert_eq!(count(&img, GREEN) + walls, (64 * b * 64 * b) as usize, "bucket {b}: the rest is ground");
+            if b == 1 {
+                assert_eq!(walls, 0, "1 px: no walls or doors");
+            } else {
+                // A west wall a pixel wide (2 rows), a diagonal 2 px, a door a pixel wide.
+                assert_eq!((count(&img, WALL), count(&img, DOOR)), (4, 2));
+                assert_eq!((tile_px(&img, 2, 1, 1, 0, 0), tile_px(&img, 2, 1, 1, 1, 0)), (opaque(WALL), opaque(GREEN)));
+                assert_eq!(tile_px(&img, 2, 40, 40, 0, 1), opaque(DOOR));
+            }
+        }
     }
 
     /// A wall type with a map scene draws its sprite at the walls' anchor, `y = (64 −

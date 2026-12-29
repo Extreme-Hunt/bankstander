@@ -33,15 +33,16 @@ const RX: std::ops::RangeInclusive<u8> = 15..=70;
 const RY: std::ops::RangeInclusive<u8> = 19..=196;
 /// The closest zoom, in points per tile.
 pub(crate) const MAX_PPT: f32 = 48.0;
-/// The farthest zoom, unless the map is so large that more than [`MAX_REGIONS`] regions
-/// would be in view (see [`least_ppt`]).
-pub(crate) const LEAST_PPT: f32 = 4.0;
+/// The farthest zoom (a tile a point: about 6 × 12 regions on a phone), unless the map is
+/// so large that more than [`MAX_REGIONS`] regions would be in view (see [`least_ppt`]).
+pub(crate) const LEAST_PPT: f32 = 1.0;
 /// The zoom a map opens at: a tile is about a fingertip's third.
 pub(crate) const OPEN_PPT: f32 = 18.0;
 /// From this zoom, a line between every two tiles.
 pub(crate) const GRID_FROM: f32 = 16.0;
-/// The most regions in view at once (each a picture to fetch, decode and keep).
-pub(crate) const MAX_REGIONS: usize = 20;
+/// The most regions in view at once (each a picture to fetch, decode and keep): as many
+/// as a 360 × 800 pt phone may show at [`LEAST_PPT`], 7 × 14 (see [`regions_across`]).
+pub(crate) const MAX_REGIONS: usize = 98;
 /// The floors there are (0 to 3).
 pub(crate) const FLOORS: usize = 4;
 /// What a zoom button or key does to the zoom.
@@ -359,15 +360,10 @@ fn input(ui: &mut Ui, view: &mut MapView, rect: Rect, resp: &egui::Response, out
 }
 
 /// The grid over the region drawn at `at`: a line between tiles from [`GRID_FROM`]; on
-/// a region without a picture, every 8 tiles below that (it is the map there).
+/// a region without a picture, below that, every 8 tiles, or only the regions' edges
+/// once those lines would be closer than [`GRID_GAP`] (see [`grid_every`]).
 fn grid(painter: &egui::Painter, view: &MapView, rect: Rect, at: Rect, picture: bool) {
-    let every = if view.ppt >= GRID_FROM {
-        1.0
-    } else if !picture {
-        8.0
-    } else {
-        return;
-    };
+    let Some(every) = grid_every(view.ppt, picture) else { return };
     let ink = if picture { Color32::from_black_alpha(46) } else { theme::BORDER };
     let stroke = Stroke::new(1.0, ink);
     let shown = at.intersect(rect);
@@ -387,6 +383,25 @@ fn grid(painter: &egui::Painter, view: &MapView, rect: Rect, at: Rect, picture: 
     while y < at.bottom() - 0.5 && y <= shown.bottom() {
         painter.hline(shown.x_range(), y, stroke);
         y += step;
+    }
+}
+
+/// The least gap between the lines of a grid without a picture below [`GRID_FROM`], in
+/// points.
+const GRID_GAP: f32 = 32.0;
+
+/// Tiles between the grid's lines at `ppt`, on a region with a `picture` or without;
+/// `None`: no grid. Without a picture: every 8 tiles while they are [`GRID_GAP`] apart,
+/// else a region's edges (zoomed far out, no clutter of lines).
+fn grid_every(ppt: f32, picture: bool) -> Option<f32> {
+    if ppt >= GRID_FROM {
+        Some(1.0)
+    } else if picture {
+        None
+    } else if 8.0 * ppt >= GRID_GAP {
+        Some(8.0)
+    } else {
+        Some(REGION)
     }
 }
 
@@ -674,8 +689,8 @@ mod tests {
         zoom(&mut view, r, r.center(), 100.0, box_only());
         assert_eq!(view.ppt, MAX_PPT, "never closer than 48 pt a tile");
         zoom(&mut view, r, r.center(), 0.001, box_only());
-        assert_eq!(view.ppt, LEAST_PPT, "a phone's map may go out to 4 pt a tile");
-        // A large map: no more than 20 regions in view anywhere, however far out.
+        assert_eq!(view.ppt, LEAST_PPT, "a phone's map may go out to 1 pt a tile");
+        // A large map: no more than MAX_REGIONS regions in view anywhere, however far out.
         for size in [vec2(860.0, 700.0), vec2(1500.0, 1000.0), vec2(2560.0, 1400.0), vec2(5000.0, 3000.0)] {
             let big = Rect::from_min_size(pos2(0.0, 0.0), size);
             let least = least_ppt(size);
@@ -705,6 +720,35 @@ mod tests {
         pan(&mut edge, vec2(-50_000.0, -50_000.0), box_only());
         assert_eq!(edge.centre, pos2(71.0 * 64.0 + 32.0, 19.0 * 64.0 - 32.0), "east and south");
         assert!(regions_in_view(&edge, r, box_only()).iter().all(|&(x, y)| x <= 71 && y >= 18));
+    }
+
+    /// The test phone (360 × 800 pt) goes out to a tile a point: up to 7 × 14 regions in
+    /// view, and the decoded regions kept hold them and the ring around them.
+    #[test]
+    fn least_zoom_reaches_one_point_a_tile_on_a_phone() {
+        let phone = vec2(360.0, 800.0);
+        assert_eq!(LEAST_PPT, 1.0);
+        assert_eq!(least_ppt(phone), 1.0);
+        let (across, down) = (regions_across(phone.x, LEAST_PPT), regions_across(phone.y, LEAST_PPT));
+        assert_eq!((across, down, MAX_REGIONS), (7, 14, 98));
+        assert!((across + 2) * (down + 2) <= crate::drawn_map::MAX_REGIONS_KEPT, "the regions in view and their neighbours kept");
+        // A larger window is held closer, never farther than LEAST_PPT nor closer than MAX_PPT.
+        for size in [vec2(860.0, 700.0), vec2(1500.0, 1000.0)] {
+            let least = least_ppt(size);
+            assert!(least > LEAST_PPT && least <= MAX_PPT, "{size:?}: {least}");
+        }
+    }
+
+    /// Without a picture, the grid's lines stay at least 32 pt apart: every 8 tiles from
+    /// 4 pt a tile, the regions' edges below that.
+    #[test]
+    fn plain_grid_thins_when_far() {
+        assert_eq!(grid_every(18.0, false), Some(1.0));
+        assert_eq!(grid_every(4.0, false), Some(8.0));
+        assert_eq!(grid_every(3.9, false), Some(REGION));
+        assert_eq!(grid_every(1.0, false), Some(REGION));
+        assert_eq!(grid_every(18.0, true), Some(1.0));
+        assert_eq!(grid_every(4.0, true), None);
     }
 
     /// A marker outside the map squares' box (an instance, say) is centred exactly, and

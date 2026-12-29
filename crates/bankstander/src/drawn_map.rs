@@ -47,8 +47,10 @@ const DRAW_WORKERS: usize = 2;
 pub(crate) const MAX_UPLOADS: usize = 4;
 /// The chunk textures kept, in bytes, more only while more are drawn.
 pub(crate) const MAX_TEXTURE_BYTES: usize = 64 << 20;
-/// Decoded regions kept.
-pub(crate) const MAX_REGIONS_KEPT: usize = 64;
+/// Decoded regions kept (about 200 KB each, so up to about 29 MB): the most in view at the
+/// farthest zoom on a phone, 7 × 14 (`ui::map::MAX_REGIONS`), and the ring of neighbours
+/// they are drawn with, 9 × 16, so a map zoomed fully out never lets go of one it shows.
+pub(crate) const MAX_REGIONS_KEPT: usize = 144;
 /// How far past a chunk's edge its drawing reads, in tiles: the underlay blend's 5 (map
 /// scenes reach 3).
 const REACH: i32 = 5;
@@ -248,6 +250,9 @@ pub struct DrawnMap {
     broken: HashSet<ChunkKey>,
     /// The last frame a region from the previous version was shown in.
     older_in: Option<u64>,
+    /// Tests: how many times each region was decoded.
+    #[cfg(test)]
+    decoded: HashMap<Rx, usize>,
 }
 
 impl DrawnMap {
@@ -285,6 +290,8 @@ impl DrawnMap {
             uploaded: (0, 0),
             broken: HashSet::new(),
             older_in: None,
+            #[cfg(test)]
+            decoded: HashMap::new(),
         }
     }
 
@@ -494,6 +501,10 @@ impl DrawnMap {
                     Done::Ran(Fetched::Region { generation: g, .. }) if g != generation => {}
                     Done::Ran(Fetched::Region { found: Ok(Found::Here { version, region, older }), .. }) => {
                         self.offline.remove(&r);
+                        #[cfg(test)]
+                        {
+                            *self.decoded.entry(r).or_default() += 1;
+                        }
                         let id = version.cache_id;
                         lock(&self.shared.regions).insert(r, Arc::new(Kept { version, region, older }));
                         self.region_used.insert(r, self.frame);
@@ -695,6 +706,12 @@ impl DrawnMap {
     /// The bytes of the chunk textures kept.
     fn texture_bytes(&self) -> usize {
         self.chunks.values().map(|c| c.tex.byte_size()).sum()
+    }
+
+    /// How many times each region was decoded (and kept).
+    #[cfg(test)]
+    pub(crate) fn decoded_for_test(&self) -> HashMap<Rx, usize> {
+        self.decoded.clone()
     }
 
     #[cfg(test)]
@@ -926,6 +943,25 @@ mod tests {
             assert_eq!((p.world.width(), p.world.height()), (4.0, 4.0));
             assert_eq!(p.tex.resolution(), [512, 512]);
             assert_eq!(p.uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoomed far out on a phone (2.625 px a point): 0.38 pt a tile (just under 1 px) is
+    /// drawn at 1 px a tile, 0.4 and 0.7 pt (1.05 and 1.84 px) at 2; a chunk is the whole
+    /// region, 64 and 128 px.
+    #[test]
+    fn far_zoom_uses_the_small_buckets() {
+        let ppp = 2.625;
+        assert_eq!((bucket_for(0.38 * ppp), bucket_for(0.4 * ppp), bucket_for(0.7 * ppp)), (1, 2, 2));
+        let dir = tmp_dir("far");
+        let mut m = DrawnMap::new(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)));
+        let ctx = egui::Context::default();
+        for (ppt, side) in [(0.38, 64), (0.7, 128)] {
+            let state = show(&mut m, &ctx, key(50, 50), ppt * ppp, whole(50, 50));
+            let p = pieces(&state).unwrap_or_else(|| panic!("{}", name(&state)));
+            assert_eq!(p.len(), 1, "{ppt}: one chunk, the region");
+            assert_eq!((p[0].tex.resolution(), p[0].world), ([side, side], whole(50, 50)), "{ppt}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

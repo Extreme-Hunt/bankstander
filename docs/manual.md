@@ -154,7 +154,10 @@ How the app works, in detail. What it is and how to install it is in the
   Markers on the floor shown are filled cyan, those on other floors dashed, the one tapped
   outlined in gold. The wheel or a pinch zooms about the pointer, a drag pans, **+** and
   **−** zoom (as do + and - and the arrow keys once the map has the keyboard); with a mouse
-  the position of the tile under the pointer shows at the bottom left. Lines between the
+  the position of the tile under the pointer shows at the bottom left. Zoomed fully out a
+  tile is a point (about 6 × 12 regions on a phone; a larger window stops a little closer),
+  to get across the world and zoom in elsewhere; there the map's symbols are left out
+  (they would be specks), and below 2 pixels a tile so are walls. Lines between the
   tiles show from close zoom. The app draws the map itself from the game's own map data
   (as RuneLite reads it): the ground's colours blended as the game does, floor shapes,
   walls and doors as lines a quarter of a tile wide (doors red), and the map's symbols;
