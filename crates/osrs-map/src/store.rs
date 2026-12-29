@@ -9,11 +9,11 @@
 //! fetched once again. Every write is atomic ([`osrs_sync::write_atomic`]); a file read
 //! is dated afresh once a day old, and [`prune`] keeps the newest [`CACHE_CAP`] bytes.
 //!
-//! A new game cache is adopted once its reference tables and shared definitions decode
-//! and every region already on disk decodes in it too (with none, region 50_50, as a
-//! probe), unless that region is refused by the good version as well; until then the
-//! last good version is drawn. A region refused in the good version is drawn from the
-//! previous one, if it decodes there.
+//! A newer game cache is adopted once its reference tables and shared definitions
+//! decode and no region on disk that is drawn now (with none, region 50_50, as a probe)
+//! would stop being drawn: each decodes in it, or in the good version, which becomes the
+//! previous one. Until then the last good version is drawn. A region refused in the good
+//! version is drawn from the previous one, if it decodes there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -96,6 +96,9 @@ pub struct Versions {
     pub good: Option<Arc<Version>>,
     /// The good version before it: regions the good one refuses are drawn from it.
     pub previous: Option<Arc<Version>>,
+    /// The previous version's cache id: when it could not be loaded (offline),
+    /// [`Store::find_region`] tries it again.
+    pub previous_id: Option<u32>,
     /// The newest cache is refused (its definitions, or a region on disk, don't decode):
     /// the map is from an older game version. Tried again next run.
     pub newest_refused: bool,
@@ -128,16 +131,24 @@ impl Store {
     }
 
     /// The versions to draw from: the good and previous ones of `version.txt`, and
-    /// `newest` (the newest cache id known) built and adopted if it is not the good one
-    /// and all it needs decodes. A refused newest keeps the old ones, with
-    /// `newest_refused`; a newest that can't be fetched keeps them without. With no good
-    /// version left, the error why.
+    /// `newest` (the newest cache id known) built and adopted if it is newer than the good
+    /// one and all it needs decodes (see [`Store::adopt`]). A refused newest keeps the old
+    /// ones, with `newest_refused`; a newest that can't be fetched keeps them without.
+    /// With no good version left, the error why. Adopting may fetch every region on disk
+    /// whose CRC changed: call it off the UI thread, under the fetch backoff.
     pub fn versions(&self, newest: Option<u32>) -> Result<Versions, MapError> {
         let (good_id, previous_id) = self.read_version_file();
+        let previous_id = previous_id.filter(|&p| Some(p) != good_id);
         let good = good_id.map(|id| self.version(id));
-        let previous = previous_id.filter(|&p| Some(p) != good_id).and_then(|id| self.version(id).ok());
-        let mut vs = Versions { good: good.clone().and_then(Result::ok), previous, newest_refused: false };
-        let Some(n) = newest.filter(|&n| Some(n) != good_id) else {
+        // A refused previous version is none; one that can't be fetched is an error for
+        // whoever needs it.
+        let previous = match previous_id.map(|id| self.version(id)) {
+            None | Some(Err(MapError::Refused(_))) => Ok(None),
+            Some(Ok(v)) => Ok(Some(v)),
+            Some(Err(e)) => Err(e),
+        };
+        let mut vs = Versions { good: good.clone().and_then(Result::ok), previous: previous.clone().ok().flatten(), previous_id, newest_refused: false };
+        let Some(n) = newest.filter(|&n| good_id.is_none_or(|g| n > g)) else {
             self.keep(&vs);
             return match (vs.good.is_some(), good) {
                 (true, _) => Ok(vs),
@@ -145,10 +156,10 @@ impl Store {
                 (false, _) => Err(MapError::Offline("no map version yet: the newest game cache is not known".into())),
             };
         };
-        let outcome = if self.refused.lock().unwrap().contains(&n) {
+        let outcome = if lock(&self.refused).contains(&n) {
             Err(refused(format!("game cache {n} was refused this run")))
         } else {
-            self.adopt(n, vs.good.as_deref())
+            self.adopt(n, vs.good.as_deref(), previous)
         };
         match outcome {
             Ok(new) => {
@@ -159,14 +170,14 @@ impl Store {
                 if let Err(e) = osrs_sync::write_atomic(&self.dir.join("version.txt"), text.as_bytes()) {
                     log::warn!("map: writing version.txt: {e}");
                 }
-                vs = Versions { previous: vs.good.take(), good: Some(new), newest_refused: false };
+                vs = Versions { previous: vs.good.take(), previous_id: good_id, good: Some(new), newest_refused: false };
                 self.keep(&vs);
                 Ok(vs)
             }
             Err(e) => {
                 if matches!(e, MapError::Refused(_)) {
                     log::warn!("map: game cache {n} refused: {e}");
-                    self.refused.lock().unwrap().insert(n);
+                    lock(&self.refused).insert(n);
                     vs.newest_refused = true;
                 }
                 self.keep(&vs);
@@ -180,7 +191,8 @@ impl Store {
     }
 
     /// Region (`rx`, `ry`) from the good version, or, refused there, from the previous one
-    /// (`older`).
+    /// (`older`). A refused region is not kept on disk: asked again, it is fetched again,
+    /// so the caller remembers refusals for the run.
     pub fn find_region(&self, vs: &Versions, rx: u8, ry: u8) -> Result<Found, MapError> {
         let good = vs.good.as_ref().ok_or_else(|| MapError::Offline("no map version yet".into()))?;
         let refusal = match self.region_in(good, rx, ry) {
@@ -189,9 +201,19 @@ impl Store {
             Err(e @ MapError::Offline(_)) => return Err(e),
             Err(e) => e,
         };
-        if let Some(previous) = &vs.previous {
-            match self.region_in(previous, rx, ry) {
-                Ok(Some(region)) => return Ok(Found::Here { version: previous.clone(), region, older: true }),
+        // The previous version, loaded again if it could not be before.
+        let previous = match (&vs.previous, vs.previous_id) {
+            (Some(p), _) => Some(p.clone()),
+            (None, Some(id)) => match self.version(id) {
+                Ok(p) => Some(p),
+                Err(e @ MapError::Offline(_)) => return Err(e),
+                Err(MapError::Refused(_)) => None,
+            },
+            (None, None) => None,
+        };
+        if let Some(previous) = previous {
+            match self.region_in(&previous, rx, ry) {
+                Ok(Some(region)) => return Ok(Found::Here { version: previous, region, older: true }),
                 Err(e @ MapError::Offline(_)) => return Err(e),
                 Ok(None) | Err(MapError::Refused(_)) => {}
             }
@@ -211,7 +233,7 @@ impl Store {
     /// Keeps the versions `vs` holds built; lets others go.
     fn keep(&self, vs: &Versions) {
         let ids: Vec<u32> = vs.good.iter().chain(&vs.previous).map(|v| v.cache_id).collect();
-        self.built.lock().unwrap().retain(|id, _| ids.contains(id));
+        lock(&self.built).retain(|id, _| ids.contains(id));
     }
 
     /// `version.txt`'s good and previous cache ids; none when it is missing or unreadable.
@@ -223,13 +245,24 @@ impl Store {
         (field("good"), field("previous"))
     }
 
-    /// Version `id`, built this run or now.
+    /// Version `id`, built this run or now; one refused this run is not built again.
     fn version(&self, id: u32) -> Result<Arc<Version>, MapError> {
-        if let Some(v) = self.built.lock().unwrap().get(&id) {
+        if let Some(v) = lock(&self.built).get(&id) {
             return Ok(v.clone());
         }
-        let v = Arc::new(self.build(id)?);
-        self.built.lock().unwrap().insert(id, v.clone());
+        if lock(&self.refused).contains(&id) {
+            return Err(refused(format!("game cache {id} was refused this run")));
+        }
+        let v = match self.build(id) {
+            Ok(v) => Arc::new(v),
+            Err(e) => {
+                if matches!(e, MapError::Refused(_)) {
+                    lock(&self.refused).insert(id);
+                }
+                return Err(e);
+            }
+        };
+        lock(&self.built).insert(id, v.clone());
         Ok(v)
     }
 
@@ -251,29 +284,39 @@ impl Store {
         Ok(Version { cache_id: id, defs: Arc::new(decode_defs(&g)?), regions })
     }
 
-    /// Version `n` if it is fit to replace `good`: built, and every region on disk (with
-    /// none, the probe) decodes in it, unless `good` refuses it too.
-    fn adopt(&self, n: u32, good: Option<&Version>) -> Result<Arc<Version>, MapError> {
+    /// Version `n` if it is fit to replace `good` (which becomes the previous version):
+    /// built, and no region on disk drawn now (from `good` or `previous`) stops being
+    /// drawn, so each decodes in `n` or in `good`. With no good version, every region on
+    /// disk (with none, the probe) must decode in `n` itself.
+    fn adopt(&self, n: u32, good: Option<&Version>, previous: Result<Option<Arc<Version>>, MapError>) -> Result<Arc<Version>, MapError> {
         let v = self.version(n)?;
         let mut regions = self.regions_on_disk();
         if regions.is_empty() {
             regions.insert(PROBE);
         }
+        let drawable = |v: &Version, rx, ry| match self.region_in(v, rx, ry) {
+            Ok(r) => Ok(r.is_some()),
+            Err(MapError::Refused(_)) => Ok(false),
+            Err(e) => Err(e),
+        };
         for (rx, ry) in regions {
-            match self.region_in(&v, rx, ry) {
-                Ok(_) => {}
-                Err(MapError::Refused(why)) => {
-                    let drawn_now = match good.map(|g| self.region_in(g, rx, ry)) {
-                        None => true,
-                        Some(Ok(r)) => r.is_some(),
-                        Some(Err(MapError::Refused(_))) => false,
-                        Some(Err(e)) => return Err(e),
-                    };
-                    if drawn_now {
-                        return Err(refused(format!("game cache {n}: {why}")));
-                    }
-                }
+            let why = match self.region_in(&v, rx, ry) {
+                Ok(_) => continue,
+                Err(MapError::Refused(why)) => why,
                 Err(e) => return Err(e),
+            };
+            let lost = match good {
+                None => true,
+                // Still drawn after, from the old good version as the previous one.
+                Some(g) if drawable(g, rx, ry)? => false,
+                // Drawn now only if from the previous version, which adopting lets go.
+                Some(_) => match previous.clone()? {
+                    Some(p) => drawable(&p, rx, ry)?,
+                    None => false,
+                },
+            };
+            if lost {
+                return Err(refused(format!("game cache {n}: {why}")));
             }
         }
         Ok(v)
@@ -345,6 +388,11 @@ impl Store {
         }
         Ok(t)
     }
+}
+
+/// `m`'s guard, also after a thread panicked holding it: what it guards stays whole.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Dates `path` `now` if it is older than [`TOUCH_AFTER`]; a failure only costs the prune
@@ -494,6 +542,11 @@ mod tests {
         }
         assert_eq!(fetch.requests_to(5) - groups_before, 1, "only 51_50, whose CRC changed");
         assert_eq!(fetch.requests() - before, 4 + 1, "cache 8's tables, then 51_50");
+        // An older "newest" is not adopted, nor asked for.
+        let before = fetch.requests();
+        let vs = s.versions(Some(7)).unwrap();
+        assert_eq!((good_id(&vs), vs.newest_refused, fetch.requests()), (Some(8), false, before));
+        assert_eq!(version_file(&dir), "good 8\nprevious 7\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -527,8 +580,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty);
     }
 
-    /// Controller ruling P2: a new version must decode every region already on disk (or,
-    /// with none, the probe), unless the good version refuses that region as well.
+    /// Controller ruling P2: with no good version, a new one must decode the regions on
+    /// disk itself (with none, the probe 50_50).
     #[test]
     fn new_version_must_decode_regions_on_disk() {
         let dir = tmp_dir("p2");
@@ -541,8 +594,9 @@ mod tests {
         let s = store(&dir, &fetch);
         let vs = s.versions(Some(7)).unwrap();
         s.find_region(&vs, 51, 50).unwrap();
-        let vs = s.versions(Some(8)).unwrap();
-        assert_eq!((good_id(&vs), vs.newest_refused), (Some(7), true), "51_50 is drawn now and refused in 8");
+        // version.txt lost: no version to draw 51_50 from but 8, which refuses it.
+        std::fs::remove_file(dir.join("map/version.txt")).unwrap();
+        assert!(matches!(store(&dir, &fetch).versions(Some(8)), Err(MapError::Refused(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -550,23 +604,116 @@ mod tests {
     fn region_refused_in_good_comes_from_previous() {
         let dir = tmp_dir("previous");
         let fetch = Arc::new(FakeFetch::new());
-        // 50_50 (the probe) decodes in both; 51_50 only in 7; 52_50 in neither.
-        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0), trailing(52, 50)]);
-        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), trailing(51, 50), trailing(52, 50)]);
+        // 50_50 (the probe) decodes in 7 only; 52_50 in neither.
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), trailing(52, 50)]);
+        fetch.add_cache(8, &def_groups(), &[trailing(50, 50), trailing(52, 50)]);
+        let s = store(&dir, &fetch);
+        s.versions(Some(7)).unwrap();
+        // 8 refuses 50_50, but 7 still draws it as the previous version.
+        let vs = s.versions(Some(8)).unwrap();
+        assert_eq!((good_id(&vs), vs.newest_refused), (Some(8), false));
+        let Found::Here { version, older: true, .. } = s.find_region(&vs, 50, 50).unwrap() else { panic!() };
+        assert_eq!(version.cache_id, 7);
+        assert!(matches!(s.find_region(&vs, 52, 50), Err(MapError::Refused(_))));
+        // 9 draws it again.
+        fetch.add_cache(9, &def_groups(), &[plain(50, 50, 1)]);
+        let vs = s.versions(Some(9)).unwrap();
+        assert_eq!(version_file(&dir), "good 9\nprevious 8\n");
+        let Found::Here { version, older: false, .. } = s.find_region(&vs, 50, 50).unwrap() else { panic!() };
+        assert_eq!(version.cache_id, 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A region drawn from the previous version keeps a newer version that refuses it out
+    /// (adopting would let the previous version go); one drawn by neither does not.
+    #[test]
+    fn region_drawn_from_previous_blocks_a_version_refusing_it() {
+        let dir = tmp_dir("drawn-previous");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 0), trailing(51, 50)]);
+        fetch.add_cache(9, &def_groups(), &[plain(50, 50, 0), trailing(51, 50)]);
         let s = store(&dir, &fetch);
         s.versions(Some(7)).unwrap();
         let vs = s.versions(Some(8)).unwrap();
-        assert_eq!(good_id(&vs), Some(8));
         let Found::Here { version, older: true, .. } = s.find_region(&vs, 51, 50).unwrap() else { panic!() };
         assert_eq!(version.cache_id, 7);
-        assert!(matches!(s.find_region(&vs, 52, 50), Err(MapError::Refused(_))));
 
-        // 51_50 is on disk now (from 7), and cache 9 refuses it as 8 does: that is no
-        // reason to keep 8.
-        fetch.add_cache(9, &def_groups(), &[plain(50, 50, 0), trailing(51, 50)]);
         let vs = s.versions(Some(9)).unwrap();
+        assert_eq!((good_id(&vs), vs.previous.as_ref().map(|v| v.cache_id), vs.newest_refused), (Some(8), Some(7), true));
+        assert_eq!(version_file(&dir), "good 8\nprevious 7\n");
+        let Found::Here { version, older: true, .. } = s.find_region(&vs, 51, 50).unwrap() else { panic!() };
+        assert_eq!(version.cache_id, 7);
+
+        // Without the previous version, 51_50 is drawn by neither: no reason to keep 8.
+        osrs_sync::write_atomic(&dir.join("map/version.txt"), b"good 8\n").unwrap();
+        let vs = store(&dir, &fetch).versions(Some(9)).unwrap();
         assert_eq!((good_id(&vs), vs.newest_refused), (Some(9), false));
-        assert_eq!(version_file(&dir), "good 9\nprevious 8\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Going offline while a new version's regions are checked keeps the old one, latching
+    /// nothing; a region that can't be fetched is offline.
+    #[test]
+    fn offline_while_adopting_or_finding_is_offline() {
+        let dir = tmp_dir("offline-mid");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0)]);
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50, 1), plain(51, 50, 0)]);
+        let s = store(&dir, &fetch);
+        s.versions(Some(7)).unwrap();
+        fetch.set_offline_to(5, true);
+        let vs = s.versions(Some(8)).unwrap();
+        assert_eq!((good_id(&vs), vs.newest_refused), (Some(7), false));
+        assert_eq!(fetch.requests_to(5), 2, "the probe, then 50_50 in 8");
+        let vs = s.versions(Some(8)).unwrap();
+        assert_eq!(good_id(&vs), Some(7), "still offline");
+        fetch.set_offline_to(5, false);
+        let vs = s.versions(Some(8)).unwrap();
+        assert_eq!(good_id(&vs), Some(8), "not latched");
+        fetch.set_offline_to(5, true);
+        assert!(matches!(s.find_region(&vs, 51, 50), Err(MapError::Offline(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A region using a definition its version doesn't have is refused (and kept on disk:
+    /// its bytes are right); from the previous version, offline is offline, also when the
+    /// previous version itself could not be loaded.
+    #[test]
+    fn check_refuses_and_previous_offline_is_offline() {
+        let dir = tmp_dir("check");
+        let fetch = Arc::new(FakeFetch::new());
+        let mut one_underlay = def_groups();
+        one_underlay.config.groups[0].files = vec![0];
+        one_underlay.underlays = crate::testutil::underlay_file(0x50A030); // one file: no trailer
+        let uses_1 = fake_region(51, 50, &[(0, 2, 2, Tile { underlay: Some(1), ..Tile::default() })], &[]);
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 1)]);
+        fetch.add_cache(8, &one_underlay, &[plain(50, 50, 0), uses_1]);
+        let s = store(&dir, &fetch);
+        s.versions(Some(7)).unwrap();
+        let vs = s.versions(Some(8)).unwrap();
+        let good = vs.good.clone().unwrap();
+        assert_eq!(good.cache_id, 8);
+        let e = s.region_in(&good, 51, 50).unwrap_err();
+        assert!(matches!(&e, MapError::Refused(m) if m.contains("unknown underlay 1")), "{e:?}");
+        assert!(s.regions_on_disk().contains(&(51, 50)));
+
+        fetch.set_offline_to(5, true);
+        assert!(matches!(s.find_region(&vs, 51, 50), Err(MapError::Offline(_))), "7's 51_50 is not on disk");
+        fetch.set_offline_to(5, false);
+        assert!(matches!(s.find_region(&vs, 51, 50).unwrap(), Found::Here { older: true, .. }));
+
+        // The previous version not loaded (offline): a region the good one refuses is
+        // offline, and found once online with the same Versions.
+        std::fs::remove_file(dir.join("map/ref/7-2.dat")).unwrap();
+        fetch.set_offline(true);
+        let s = store(&dir, &fetch);
+        let vs = s.versions(None).unwrap();
+        assert_eq!((good_id(&vs), vs.previous.is_none(), vs.previous_id), (Some(8), true, Some(7)));
+        assert!(matches!(s.find_region(&vs, 51, 50), Err(MapError::Offline(_))));
+        fetch.set_offline(false);
+        let Found::Here { version, older: true, .. } = s.find_region(&vs, 51, 50).unwrap() else { panic!() };
+        assert_eq!(version.cache_id, 7);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

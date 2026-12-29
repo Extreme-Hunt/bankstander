@@ -243,6 +243,8 @@ pub struct FakeFetch {
     inner: std::sync::Mutex<FakeInner>,
     requests: std::sync::Mutex<std::collections::HashMap<u32, usize>>,
     offline: std::sync::atomic::AtomicBool,
+    /// Indexes (255: reference tables) whose requests fail as if offline.
+    offline_to: std::sync::Mutex<std::collections::HashSet<u32>>,
 }
 
 impl FakeFetch {
@@ -303,9 +305,19 @@ impl FakeFetch {
         self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Requests to index `index` alone (255: reference tables) fail as offline ones do.
+    pub fn set_offline_to(&self, index: u32, offline: bool) {
+        let mut to = self.offline_to.lock().unwrap();
+        if offline {
+            to.insert(index);
+        } else {
+            to.remove(&index);
+        }
+    }
+
     fn ask(&self, index: u32) -> Result<(), osrs_js5::Js5Error> {
         *self.requests.lock().unwrap().entry(index).or_default() += 1;
-        if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.offline.load(std::sync::atomic::Ordering::SeqCst) || self.offline_to.lock().unwrap().contains(&index) {
             return Err(osrs_js5::Js5Error::Http("offline".into()));
         }
         Ok(())
