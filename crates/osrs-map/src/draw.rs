@@ -73,15 +73,16 @@ pub struct Image {
 const BLEND: i32 = 5;
 
 /// Draws the ground of chunk `key` of `area`'s centre (which passed [`Defs::check`]).
-/// The floor is at most 3; tiles past the region's edge, and an area without a centre,
-/// draw nothing.
+/// The floor is at most 3 and the bucket 1 to [`CHUNK_PX`] (so a side is at most
+/// `CHUNK_PX`); tiles past the region's edge, and an area without a centre, draw nothing.
 pub fn draw_chunk(defs: &Defs, area: &Area, key: ChunkKey) -> Image {
-    let n = usize::from(chunk_tiles(key.bucket));
-    let side = n * usize::from(key.bucket);
+    let b = key.bucket.clamp(1, CHUNK_PX as u16);
+    let n = usize::from(chunk_tiles(b));
+    let side = n * usize::from(b);
     let mut out = vec![0u32; side * side];
     if let Some(centre) = area.regions[1][1] {
         let floor = usize::from(key.floor).min(PLANES - 1);
-        let mut ground = Ground { defs, area, centre, x0: usize::from(key.cx) * n, y0: usize::from(key.cy) * n, n, b: usize::from(key.bucket), blends: Default::default() };
+        let mut ground = Ground { defs, area, centre, x0: usize::from(key.cx) * n, y0: usize::from(key.cy) * n, n, b: usize::from(b), blends: Default::default() };
         // Per pixel the topmost layer drawn there, from the floor down; layers below the
         // floor with each channel halved once.
         for z in 0..=floor {
@@ -110,7 +111,8 @@ struct Ground<'a> {
     n: usize,
     b: usize,
     /// Per plane, once needed: the blended underlay colour of each chunk tile (x major),
-    /// 0 for none.
+    /// 0 for none. A blend is never 0 (`hsl_to_rgb_full` gives black as 1), so 0 is
+    /// free, as in RuneLite's `underlayRgb != 0` test.
     blends: [Option<Vec<u32>>; PLANES],
 }
 
@@ -185,7 +187,9 @@ impl Ground<'_> {
     /// RuneLite's running sums add the column `BLEND` east and take away the one `BLEND`
     /// west, and likewise north and south, so the window is 4 tiles west and south and
     /// 5 east and north (10 × 10), not the 11 × 11 its `BLEND` suggests. Followed as
-    /// written (ruling P1).
+    /// written (ruling P1). Each sample adds `hue × 256 / mult` (truncated per sample),
+    /// as RuneLite's `hues[…] += underlay.getHue() * 256 / underlay.getHueMultiplier()`;
+    /// its multiplier sum is kept but never used.
     fn blend(&mut self, p: usize, tx: usize, ty: usize) -> Option<u32> {
         let n = self.n;
         let blends = self.blends[p].get_or_insert_with(|| {
@@ -357,6 +361,23 @@ mod tests {
         assert_eq!(tile_px(&corner, 8, 63, 58, 3, 3), opaque(GREEN));
     }
 
+    /// Two underlays blending, worked by hand from RuneLite's Java (`calculateHsl`, then
+    /// `MapImageDumper`'s sums). 0x50A030: hue 32, mult 112, sat 137, light 104 →
+    /// 32 × 256 / 112 = 73. 0x806040: s = 1/3, l = 0.375, mult (int) (s × l × 512) = 64,
+    /// h = 0.5 / 6, hue (int) (64 × h) = 5, sat 85, light 96 → 5 × 256 / 64 = 20.
+    /// Each tile's window holds both: hue (73 + 20) / 2 = 46, sat (137 + 85) / 2 = 111,
+    /// light (104 + 96) / 2 = 100. HSL (46, 111, 100): chroma 0.78125 × 111/256, sector
+    /// 1, r = 136.6, g = 143.4, b = 56.6 → 0x888F38. (Summing hues and multipliers
+    /// instead would give hue (32 + 5) × 256 / 176 = 53, another colour.)
+    #[test]
+    fn two_underlays_blend_as_runelite() {
+        let r = region(50, 50, &[(0, 10, 10, under(0)), (0, 11, 10, under(1))]);
+        let img = draw_chunk(&defs(), &Area::alone(&r), key(0, 8, 0, 0));
+        assert_eq!(tile_px(&img, 8, 10, 10, 0, 0), opaque(0x888F38));
+        assert_eq!(tile_px(&img, 8, 11, 10, 7, 7), opaque(0x888F38));
+        assert_ne!(crate::hsl_to_rgb_full(53, 111, 100), 0x888F38);
+    }
+
     #[test]
     fn overlay_shapes_cover_their_polygons() {
         let d = defs();
@@ -461,7 +482,14 @@ mod tests {
         let d = defs();
         let r = ground(50, 50, 0);
         let a = Area::alone(&r);
-        assert_eq!(draw_chunk(&d, &a, key(0, 0, 0, 0)).rgba.len(), 0);
+        // Buckets are held to 1 ..= CHUNK_PX: a side is never past CHUNK_PX.
+        let zero = draw_chunk(&d, &a, key(0, 0, 0, 0));
+        assert_eq!((zero.width, px(&zero, 0, 0)), (64, opaque(GREEN)));
+        for bucket in [513, 4096, u16::MAX] {
+            let big = draw_chunk(&d, &a, key(0, bucket, 0, 0));
+            assert_eq!((big.width, big.height, big.rgba.len()), (512, 512, 512 * 512 * 4), "bucket {bucket}");
+            assert_eq!(px(&big, 0, 0), opaque(GREEN));
+        }
         let far = draw_chunk(&d, &a, key(9, 128, 255, 255));
         assert_eq!((far.width, far.rgba.iter().filter(|&&b| b != 0).count()), (512, 0));
         let odd = draw_chunk(&d, &a, key(0, 5, 0, 0));

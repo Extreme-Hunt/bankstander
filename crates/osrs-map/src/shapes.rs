@@ -67,7 +67,7 @@ pub fn overlay_polygon(shape: u8, rotation: u8) -> Option<&'static [(f32, f32)]>
     })
 }
 
-/// Twice a polygon's area (shoelace), for tests.
+/// A polygon's area (shoelace), for tests.
 #[cfg(test)]
 pub(crate) fn area(p: &[(f32, f32)]) -> f32 {
     let mut a = 0.0;
