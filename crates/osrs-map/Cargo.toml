@@ -8,7 +8,7 @@ publish = false
 description = "The Highlights map drawn from the game cache: index-5 region groups (terrain and locs), read exactly."
 
 [features]
-# Encoders for synthetic test inputs (terrain, locs, region groups), for other crates' tests.
+# Encoders for synthetic test inputs (terrain, locs, region groups, definitions), for other crates' tests.
 testutil = ["osrs-js5/testutil"]
 
 [dependencies]

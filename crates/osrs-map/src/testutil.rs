@@ -84,3 +84,85 @@ pub fn region_group(terrain: &[u8], locs: &[u8]) -> (GroupInfo, Vec<u8>) {
     let info = GroupInfo { id: 0, name_hash: None, crc: 0, version: 0, files: vec![0, 1, 2, 3, 4] };
     (info, osrs_js5::testutil::group(&[terrain, locs, &[0, 0], &[0], &[0]], 1))
 }
+
+/// An underlay definition file: op 1, the colour.
+pub fn underlay_file(rgb: u32) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend(&rgb.to_be_bytes()[1..]);
+    out.push(0);
+    out
+}
+
+/// An overlay definition file: op 1 the colour, op 2 the texture, op 7 the secondary
+/// colour.
+pub fn overlay_file(rgb: u32, texture: Option<u8>, secondary: Option<u32>) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend(&rgb.to_be_bytes()[1..]);
+    if let Some(t) = texture {
+        out.extend([2, t]);
+    }
+    if let Some(c) = secondary {
+        out.push(7);
+        out.extend(&c.to_be_bytes()[1..]);
+    }
+    out.push(0);
+    out
+}
+
+/// A texture definition file (build 233 on): file 0, the missing colour, then 0, 0, 0.
+pub fn texture_file(missing: u16) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    out.extend(missing.to_be_bytes());
+    out.extend([0, 0, 0]);
+    out
+}
+
+/// Loc definitions, hand-encoded (`ObjectLoader` opcodes): 1 a wall (one model of type
+/// 0), 2 a door (an "Open" action), 3 with map scene 0.
+pub const LOC_WALL: &[u8] = &[1, 1, 0, 5, 0, 0];
+pub const LOC_DOOR: &[u8] = b"\x1eOpen\0\0";
+pub const LOC_SCENE: &[u8] = &[68, 0, 0, 0];
+
+/// The groups of [`DefGroups`](crate::DefGroups), owned.
+pub struct OwnedDefGroups {
+    pub config: osrs_js5::RefTable,
+    pub underlays: Vec<u8>,
+    pub overlays: Vec<u8>,
+    pub locs: Vec<u8>,
+    pub textures: (GroupInfo, Vec<u8>),
+    pub scenes: Vec<u8>,
+}
+
+impl OwnedDefGroups {
+    pub fn groups(&self) -> crate::DefGroups<'_> {
+        crate::DefGroups {
+            config: &self.config,
+            underlays: &self.underlays,
+            overlays: &self.overlays,
+            locs: &self.locs,
+            textures: (&self.textures.0, &self.textures.1),
+            scenes: &self.scenes,
+        }
+    }
+}
+
+fn info(id: u32, files: Vec<u32>) -> GroupInfo {
+    GroupInfo { id, name_hash: None, crc: 0, version: 0, files }
+}
+
+/// A small consistent set: underlay 0 = 0x50A030, underlay 1 = 0x806040; overlay 0 =
+/// 0x2050C0, overlay 1 textured (texture 0, missing colour 0x1234); locs 1 (a wall),
+/// 2 (a door) and 3 (map scene 0); one 4×4 map scene sprite, a green ring on clear.
+pub fn def_groups() -> OwnedDefGroups {
+    let g = |files: &[&[u8]]| osrs_js5::testutil::group(files, 1);
+    let ring: Vec<u8> = (0..16).map(|i| u8::from(!matches!(i, 5 | 6 | 9 | 10))).collect();
+    let frame = osrs_js5::SpriteFrame { offset_x: 0, offset_y: 0, width: 4, height: 4, indices: ring, alpha: None };
+    OwnedDefGroups {
+        config: osrs_js5::RefTable { groups: vec![info(1, vec![0, 1]), info(4, vec![0, 1]), info(6, vec![1, 2, 3])] },
+        underlays: g(&[&underlay_file(0x50A030), &underlay_file(0x806040)]),
+        overlays: g(&[&overlay_file(0x2050C0, None, None), &overlay_file(0x123456, Some(0), None)]),
+        locs: g(&[LOC_WALL, LOC_DOOR, LOC_SCENE]),
+        textures: (info(0, vec![0]), texture_file(0x1234)),
+        scenes: osrs_js5::testutil::sprite_group(4, 4, &[0x30A030], &[frame]),
+    }
+}

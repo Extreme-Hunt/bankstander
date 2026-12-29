@@ -150,6 +150,21 @@ pub fn decode_locs(b: &[u8]) -> Result<Vec<Loc>, MapError> {
     Ok(out)
 }
 
+/// A group split into its files, as `osrs_menus::split_group`, which allows bytes no
+/// file claims (before the size trailer); here the files and the trailer (a size per
+/// file per chunk, then the chunk count) must be all of it.
+pub(crate) fn split_exact(data: &[u8], file_count: usize, what: &str) -> Result<Vec<Vec<u8>>, MapError> {
+    let files = osrs_menus::split_group(data, file_count)?;
+    if files.len() > 1 {
+        let chunks = usize::from(data[data.len() - 1]);
+        let claimed = files.iter().map(Vec::len).sum::<usize>() + 4 * chunks * files.len() + 1;
+        if claimed != data.len() {
+            return Err(refused(format!("{what} has {} bytes, its files and trailer {claimed}", data.len())));
+        }
+    }
+    Ok(files)
+}
+
 /// A region group (`data` decompressed), split into files by `info`; it needs files 0
 /// and 1, and both must decode exactly.
 pub fn decode_region(rx: u8, ry: u8, info: &GroupInfo, data: &[u8]) -> Result<Region, MapError> {
@@ -157,16 +172,7 @@ pub fn decode_region(rx: u8, ry: u8, info: &GroupInfo, data: &[u8]) -> Result<Re
         info.files.iter().position(|&f| f == file).ok_or_else(|| refused(format!("region group {} has no file {file}", info.id)))
     };
     let (terrain, locs) = (at(0)?, at(1)?);
-    let files = osrs_menus::split_group(data, info.files.len())?;
-    // The splitter allows bytes no file claims (before the size trailer); here the files
-    // and the trailer (a size per file per chunk, then the chunk count) must be all of it.
-    if files.len() > 1 {
-        let chunks = usize::from(data[data.len() - 1]);
-        let claimed = files.iter().map(Vec::len).sum::<usize>() + 4 * chunks * files.len() + 1;
-        if claimed != data.len() {
-            return Err(refused(format!("region group {} has {} bytes, its files and trailer {claimed}", info.id, data.len())));
-        }
-    }
+    let files = split_exact(data, info.files.len(), &format!("region group {}", info.id))?;
     Ok(Region { rx, ry, tiles: decode_terrain(&files[terrain])?, locs: decode_locs(&files[locs])? })
 }
 

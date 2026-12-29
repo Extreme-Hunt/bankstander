@@ -33,6 +33,10 @@ The cache formats follow RuneLite's `cache` module:
 - crates/osrs-fonts/src/sprite.rs (definitions/loaders/FontLoader.java)
 - crates/osrs-map/src/region.rs (region/RegionLoader.java, MapLoader.java,
   LocationsLoader.java)
+- crates/osrs-map/src/defs.rs (definitions/loaders/UnderlayLoader.java,
+  OverlayLoader.java, TextureLoader.java, ObjectLoader.java, SpriteLoader.java)
+- crates/osrs-map/src/colour.rs (definitions/UnderlayDefinition.java,
+  OverlayDefinition.java, models/JagexColor.java, MapImageDumper.java)
 
 Copyright (c) 2016-2017, Adam <Adam@sigterm.info>
 All rights reserved.

@@ -422,7 +422,9 @@ impl Slots {
 
 /// Splits group `group` into its files (ids from the reference table) and decodes each.
 /// A definition that fails is left out and counted; more than 1% failing fails all.
-fn decode_all<T>(
+/// Returns the definitions decoded and the count that failed. (The map decodes its loc
+/// definitions with it.)
+pub fn decode_all<T>(
     table: &RefTable,
     group: u32,
     data: &[u8],
