@@ -13,7 +13,7 @@
 //! view, and is drawn again when one arrives, its old picture shown until then.
 //!
 //! Map scene sprites are drawn only with the symbols choice on (Settings › "Show map
-//! symbols", off by default, see [`DrawnMap::set_symbols`]); switched, every chunk is drawn
+//! symbols", on by default, see [`DrawnMap::set_symbols`]); switched, every chunk is drawn
 //! again with the new choice, its old picture shown until then.
 //!
 //! The versions are opened once (successfully) on a fetch worker, and again when the
@@ -284,7 +284,7 @@ impl DrawnMap {
             fetch_workers,
             draw,
             running: None,
-            shared: Arc::default(),
+            shared: Arc::new(Shared { symbols: AtomicBool::new(true), ..Shared::default() }),
             backoff: Arc::default(),
             recoveries: 0,
             frame: 0,
@@ -389,7 +389,7 @@ impl DrawnMap {
     }
 
     /// Draws the map scene sprites (trees, rocks, ladders…) or not, from now on (Settings ›
-    /// "Show map symbols"; off until set). A change draws every chunk drawn with the other
+    /// "Show map symbols"; on until set). A change draws every chunk drawn with the other
     /// choice again, each shown until its new picture is in, as a version change does.
     pub fn set_symbols(&mut self, on: bool) {
         if self.shared.symbols.swap(on, Ordering::SeqCst) != on {
@@ -1436,14 +1436,14 @@ mod tests {
         m.chunks.iter().filter(|(k, _)| k.bucket == bucket).map(|(_, c)| (c.symbols, c.stale)).collect()
     }
 
-    /// Without symbols by default. Switching them on (and off again) draws the chunks
-    /// shown again with the new choice, the old pictures shown until the new are in
-    /// (never "loading").
+    /// With symbols by default. Switching them off (and on again) draws the chunks shown
+    /// again with the new choice, the old pictures shown until the new are in (never
+    /// "loading").
     #[test]
     fn symbols_switch_redraws_shown_chunks_keeping_the_old_picture() {
         static GATE: Gate = Gate::new();
         fn gated(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
-            if symbols {
+            if !symbols {
                 GATE.pass();
             }
             draw_chunk(defs, area, k, symbols)
@@ -1453,39 +1453,39 @@ mod tests {
         let ctx = egui::Context::default();
         let shown = tiles(50, 50, 0.0, 0.0, 64.0, 32.0);
         assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 16.0, shown)).map(<[Piece]>::len), Some(2));
-        assert_eq!(chunk_symbols(&m, 16), [(false, false); 2], "no symbols by default");
-        m.set_symbols(true);
+        assert_eq!(chunk_symbols(&m, 16), [(true, false); 2], "symbols by default");
+        m.set_symbols(false);
         for _ in 0..10 {
             next_frame(&ctx);
             let s = m.get(&ctx, key(50, 50), 16.0, shown);
             assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{} while drawn again", name(&s));
         }
-        assert_eq!(chunk_symbols(&m, 16), [(false, true); 2], "the old pictures kept, to be drawn again");
+        assert_eq!(chunk_symbols(&m, 16), [(true, true); 2], "the old pictures kept, to be drawn again");
         GATE.open();
-        wait_until("drawn again with symbols", || {
-            next_frame(&ctx);
-            let s = m.get(&ctx, key(50, 50), 16.0, shown);
-            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{}", name(&s));
-            !m.busy() && chunk_symbols(&m, 16) == [(true, false); 2]
-        });
-        m.set_symbols(false);
-        wait_until("drawn again without", || {
+        wait_until("drawn again without symbols", || {
             next_frame(&ctx);
             let s = m.get(&ctx, key(50, 50), 16.0, shown);
             assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{}", name(&s));
             !m.busy() && chunk_symbols(&m, 16) == [(false, false); 2]
         });
+        m.set_symbols(true);
+        wait_until("drawn again with", || {
+            next_frame(&ctx);
+            let s = m.get(&ctx, key(50, 50), 16.0, shown);
+            assert_eq!(pieces(&s).map(<[Piece]>::len), Some(2), "{}", name(&s));
+            !m.busy() && chunk_symbols(&m, 16) == [(true, false); 2]
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A chunk being drawn without symbols when they are switched on is not kept as
-    /// final: it is drawn again with them.
+    /// A chunk being drawn with symbols when they are switched off is not kept as final:
+    /// it is drawn again without them.
     #[test]
     fn chunk_drawn_across_a_symbols_switch_is_drawn_again() {
         static GATE: Gate = Gate::new();
         static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         fn held(defs: &Defs, area: &Area, k: ChunkKey, symbols: bool) -> Image {
-            if !symbols {
+            if symbols {
                 STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 GATE.pass();
             }
@@ -1494,19 +1494,19 @@ mod tests {
         let dir = tmp_dir("symbols-race");
         let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, held);
         let ctx = egui::Context::default();
-        wait_until("the chunk being drawn without symbols", || {
+        wait_until("the chunk being drawn with symbols", || {
             next_frame(&ctx);
             m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
             STARTED.load(std::sync::atomic::Ordering::SeqCst) == 1
         });
-        m.set_symbols(true);
+        m.set_symbols(false);
         GATE.open();
-        wait_until("drawn again with symbols", || {
+        wait_until("drawn again without symbols", || {
             next_frame(&ctx);
             m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
-            !m.busy() && chunk_symbols(&m, 4) == [(true, false)]
+            !m.busy() && chunk_symbols(&m, 4) == [(false, false)]
         });
-        assert_eq!(STARTED.load(std::sync::atomic::Ordering::SeqCst), 1, "drawn once without");
+        assert_eq!(STARTED.load(std::sync::atomic::Ordering::SeqCst), 1, "drawn once with");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

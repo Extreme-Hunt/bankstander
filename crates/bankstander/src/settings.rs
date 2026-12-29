@@ -141,13 +141,13 @@ pub(crate) struct DisplaySettings {
     /// (on by default). Off, nothing is sent but when asked.
     pub update_notify: bool,
     /// "Show map symbols": the Highlights map draws its map scene sprites (trees, rocks,
-    /// ladders…); off by default.
+    /// ladders…); on by default.
     pub map_symbols: bool,
 }
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false, update_notify: true, map_symbols: false }
+        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false, update_notify: true, map_symbols: true }
     }
 }
 
@@ -976,25 +976,25 @@ mod tests {
         assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), off);
     }
 
-    /// "Show map symbols" is off until this device's key says true (no key, from a build
-    /// before it, is off); a bad value is the default; it is saved and read back as any
+    /// "Show map symbols" is on until this device's key says false (no key, from a build
+    /// before it, is on); a bad value is the default; it is saved and read back as any
     /// Display setting.
     #[test]
-    fn map_symbols_defaults_off_and_reads_on() {
-        assert!(!DisplaySettings::default().map_symbols);
-        assert!(!DisplaySettings::from_doc(&Doc::default()).map_symbols);
-        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=true\n"))).map_symbols);
-        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=maybe\n"))).map_symbols);
+    fn map_symbols_defaults_on_and_reads_off() {
+        assert!(DisplaySettings::default().map_symbols);
+        assert!(DisplaySettings::from_doc(&Doc::default()).map_symbols);
+        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=false\n"))).map_symbols);
+        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}map_symbols=maybe\n"))).map_symbols);
         let other = if DEVICE == "pc." { "phone." } else { "pc." };
-        assert!(!DisplaySettings::from_doc(&Doc::parse(&format!("{other}map_symbols=true\n"))).map_symbols, "the other device's");
-        let off = DisplaySettings::default();
-        let on = DisplaySettings { map_symbols: true, ..off };
-        assert_eq!(on.changes_from(&off), vec![(format!("{DEVICE}map_symbols"), vec!["true".to_string()])]);
+        assert!(DisplaySettings::from_doc(&Doc::parse(&format!("{other}map_symbols=false\n"))).map_symbols, "the other device's");
+        let on = DisplaySettings::default();
+        let off = DisplaySettings { map_symbols: false, ..on };
+        assert_eq!(off.changes_from(&on), vec![(format!("{DEVICE}map_symbols"), vec!["false".to_string()])]);
         let mut d = Doc::default();
-        for (k, v) in on.edits() {
+        for (k, v) in off.edits() {
             d.set(&k, &v);
         }
-        assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), on);
+        assert_eq!(DisplaySettings::from_doc(&start_copy(&d)), off);
     }
 
     /// Every setting reads back as saved; earlier builds' words and a hold past the range

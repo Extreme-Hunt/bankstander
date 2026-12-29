@@ -157,14 +157,13 @@ How the app works, in detail. What it is and how to install it is in the
   the position of the tile under the pointer shows at the bottom left. Zoomed fully out a
   tile is a point (about 6 × 12 regions on a phone; a larger window stops a little closer),
   to get across the world and zoom in elsewhere. The map's symbols (trees, rocks, ladders
-  and other small drawings) are off by default (Settings › Display › **Show map
-  symbols**); switched on, they are drawn only where the screen shows more than 4 pixels a
+  and other small drawings; Settings › Display › **Show map symbols**, on by default, can
+  switch them off) are drawn only where the screen shows more than 4 pixels a
   tile (they would be specks), walls and doors only
   where it shows more than 1; a marker is never drawn smaller than 4 points a side. Lines
   between the tiles show from close zoom. The app draws the map itself from the game's own map data
   (as RuneLite reads it): the ground's colours blended as the game does, floor shapes,
-  walls and doors as lines a quarter of a tile wide (doors red), and, when switched on, the
-  map's symbols;
+  walls and doors as lines a quarter of a tile wide (doors red), and the map's symbols;
   sharp at every zoom, each part drawn for the scale it is shown at. An upper floor is
   drawn over a darkened copy of the floors below. The data is fetched while the map shows
   and kept (see [What the app sends over the network](#what-the-app-sends-over-the-network)):
@@ -480,13 +479,14 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   is shown at the largest step offered under it and kept for later), **Item labels** (herb
   labels on item slots and their length), **Bank: / Swaps: hold before dragging (ms)**
   (touch screens): how long a touch is held still before it drags instead of scrolling,
-  0 to 1000 ms (default 250; 0 drags at once), and **Show map symbols** (off by default):
-  trees, rocks, ladders and other small drawings on the Highlights map; switching it draws
-  the map again, the old drawing shown until the new one is in. On the desktop, until a size is picked,
-  the default comes from the monitor's width in points at the system's scale (its pixels
-  over Windows' scale, never over the app's own size): 2200 pt or more starts at 125 %,
-  else 100 %. Without a monitor size the window's width is used. The default is decided
-  once at start; resizing never changes it.
+  0 to 1000 ms (default 250; 0 drags at once), and **Show map symbols**. On the desktop,
+  until a size is picked, the default Interface size comes from the monitor's width in
+  points at the system's scale (its pixels over Windows' scale, never over the app's own
+  size): 2200 pt or more starts at 125 %, else 100 %. Without a monitor size the window's
+  width is used. The default is decided once at start; resizing never changes it.
+  **Show map symbols** (on by default): trees, rocks, ladders and other small drawings on
+  the Highlights map; switching it draws the map again, the old drawing shown until the
+  new one is in.
 - **Item list, fonts and menus**: a row each, with its status and its own button:
   **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
   game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache

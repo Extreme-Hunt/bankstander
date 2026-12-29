@@ -313,8 +313,7 @@ it doesn't, write what you saw under the item.
     page opens); start on Wi-Fi with the app's `map/` cache folder empty (Clear cache).
     - (a) *Sharp at the closest zoom.* Tap **+** until it zooms no further (48 pt a tile).
       *Expected:* walls are thick bars (a quarter of a tile), doors red; the map's symbols
-      (with Settings › Show map symbols on, see (g)) and the edges of floor shapes are
-      sharp, not blurred or stepped.
+      and the edges of floor shapes are sharp, not blurred or stepped.
     - (b) *Pinch and pan.* Pinch out and in across the whole zoom range and pan around.
       *Expected:* as smooth as before; crossing a zoom step never flashes to the grid or
       "Loading map…" (the old drawing stays until the new one is in).
@@ -330,16 +329,16 @@ it doesn't, write what you saw under the item.
       neighbour fetches).
     - (f) *Zoom out fully.* Zoom out fully: about 6 × 12 regions on a phone; pan across and
       zoom in elsewhere; a fresh area fills in within a few seconds.
-    - (g) *Map symbols setting.* By default no symbols on the map. Settings › Show map
-      symbols on: symbols appear (zoomed in past 4 px a tile) without the map flashing;
-      off again: they disappear.
+    - (g) *Map symbols setting.* By default symbols show (zoomed in past 4 px a tile).
+      Settings › Show map symbols off: they disappear without the map flashing; on again:
+      they return.
     - [ ] (a) Thick walls, sharp symbols at 48 pt: ________
     - [ ] (b) Pinch and pan smooth, no flash: ________
     - [ ] (c) Floor 1 over a darkened ground floor: ________
     - [ ] (d) Drawn offline from the cache: ________
     - [ ] (e) Mobile data, time for a fresh screen: ________
     - [ ] (f) Zoomed fully out, panned and zoomed in elsewhere: ________
-    - [ ] (g) No symbols by default; Show map symbols on and off, no flash: ________
+    - [ ] (g) Symbols by default; Show map symbols off and on, no flash: ________
 
 ## Desktop (Windows)
 

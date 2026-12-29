@@ -2316,11 +2316,10 @@ fn editing_screenshots() {
     }
 }
 
-
-/// Settings › "Show map symbols": off by default, so the map draws no symbols; ticked,
-/// the map draws them, and a new app on the same folder reads it as on.
+/// Settings › "Show map symbols": on by default, so the map draws symbols; unticked, it
+/// draws none, and a new app on the same folder reads it as off.
 #[test]
-fn show_map_symbols_is_off_by_default_and_kept() {
+fn show_map_symbols_is_on_by_default_and_kept() {
     const SHOW: &str = "Show map symbols";
     const HINT: &str = "Trees, rocks, ladders and other small drawings on the Highlights map.";
     let toggled = |h: &AppHarness| h.get_all_by_label(SHOW).find_map(|n| n.accesskit_node().toggled()).unwrap_or_else(|| panic!("no {SHOW:?} switch"));
@@ -2333,30 +2332,30 @@ fn show_map_symbols_is_off_by_default_and_kept() {
     wait_sync_idle(&mut h);
     h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
     h.run_steps(3);
-    assert!(!app(&h).drawn_map.symbols(), "the map draws no symbols by default");
+    assert!(app(&h).drawn_map.symbols(), "the map draws symbols by default");
     h.state_mut().as_mut().unwrap().screen = Screen::Settings;
     h.run_steps(3);
-    assert_eq!(toggled(&h), egui::accesskit::Toggled::False, "off by default");
+    assert_eq!(toggled(&h), egui::accesskit::Toggled::True, "on by default");
     assert!(h.query_by_label(HINT).is_some(), "its hint");
     press_label(&mut h, SHOW);
     h.run_steps(2);
-    assert_eq!(toggled(&h), egui::accesskit::Toggled::True);
-    assert!(app(&h).display.settings.map_symbols);
+    assert_eq!(toggled(&h), egui::accesskit::Toggled::False);
+    assert!(!app(&h).display.settings.map_symbols);
     crate::test_support::wait_until("the setting is saved", || {
         h.run_steps(1);
-        app(&h).saved_display().map_symbols
+        !app(&h).saved_display().map_symbols
     });
     h.state_mut().as_mut().unwrap().screen = Screen::Highlights;
     h.run_steps(3);
-    assert!(app(&h).drawn_map.symbols(), "the map draws symbols once on");
+    assert!(!app(&h).drawn_map.symbols(), "the map draws no symbols once off");
     drop(h);
     let mut again = reopen(&dir);
     wait_sync_idle(&mut again);
-    assert!(app(&again).display.settings.map_symbols, "read as on by a new app");
+    assert!(!app(&again).display.settings.map_symbols, "read as off by a new app");
     again.state_mut().as_mut().unwrap().screen = Screen::Settings;
     again.run_steps(3);
-    assert_eq!(toggled(&again), egui::accesskit::Toggled::True);
+    assert_eq!(toggled(&again), egui::accesskit::Toggled::False);
     again.state_mut().as_mut().unwrap().screen = Screen::Highlights;
     again.run_steps(3);
-    assert!(app(&again).drawn_map.symbols());
+    assert!(!app(&again).drawn_map.symbols());
 }
