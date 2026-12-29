@@ -100,8 +100,8 @@ fonts, the code derived from RuneLite and the crates keep their own licences:
 `THIRD-PARTY-NOTICES.txt` holds them all, and the app shows it under **Licences** in Settings.
 
 - Cache formats (`osrs-js5`, `osrs-menus`' archive and definition loaders,
-  `osrs-fonts/src/sprite.rs`): follow RuneLite's `cache` module, BSD-2-Clause,
-  Copyright (c) 2016-2017 Adam. The notice is in `crates/osrs-js5/src/lib.rs`.
+  `osrs-fonts/src/sprite.rs`, `osrs-map/src/region.rs`): follow RuneLite's `cache` module,
+  BSD-2-Clause, Copyright (c) 2016-2017 Adam. The notice is in `crates/osrs-js5/src/lib.rs`.
 - Herb labels (`crates/bankstander/src/herb_labels.rs`): the herb and herb-seed label names are from
   RuneLite's Item Identification plugin (`ItemIdentification.java`), BSD-2-Clause,
   Copyright (c) 2019 Hydrox6. The licence notice is kept in that file.

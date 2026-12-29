@@ -1,0 +1,22 @@
+[package]
+name = "osrs-map"
+version.workspace = true
+license.workspace = true
+edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
+description = "The Highlights map drawn from the game cache: index-5 region groups (terrain and locs), read exactly."
+
+[features]
+# Encoders for synthetic test inputs (terrain, locs, region groups), for other crates' tests.
+testutil = ["osrs-js5/testutil"]
+
+[dependencies]
+osrs-js5 = { path = "../osrs-js5" }
+# The group splitter (and, later, the loc definitions).
+osrs-menus = { path = "../osrs-menus" }
+
+[dev-dependencies]
+osrs-js5 = { path = "../osrs-js5", features = ["testutil"] }
+# Seeded mutations for the never-panic tests.
+osrs-mutate = { path = "../osrs-mutate" }

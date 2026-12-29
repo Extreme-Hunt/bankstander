@@ -2254,6 +2254,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "osrs-map"
+version = "0.1.10"
+dependencies = [
+ "osrs-js5",
+ "osrs-menus",
+ "osrs-mutate",
+]
+
+[[package]]
 name = "osrs-menus"
 version = "0.1.10"
 dependencies = [
