@@ -2257,9 +2257,11 @@ dependencies = [
 name = "osrs-map"
 version = "0.1.10"
 dependencies = [
+ "log",
  "osrs-js5",
  "osrs-menus",
  "osrs-mutate",
+ "osrs-sync",
  "png",
 ]
 

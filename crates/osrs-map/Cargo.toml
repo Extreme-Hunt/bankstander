@@ -15,6 +15,9 @@ testutil = ["osrs-js5/testutil"]
 osrs-js5 = { path = "../osrs-js5" }
 # The group splitter (and, later, the loc definitions).
 osrs-menus = { path = "../osrs-menus" }
+# Atomic writes of the map's files on disk.
+osrs-sync = { path = "../osrs-sync" }
+log = "0.4"
 
 [dev-dependencies]
 osrs-js5 = { path = "../osrs-js5", features = ["testutil"] }

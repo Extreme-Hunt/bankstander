@@ -7,7 +7,8 @@
 //! refused region is never drawn from that data. The shared definitions (underlays,
 //! overlays, textures, locs, map scene sprites) and the ground colours: [`defs`],
 //! [`colour`]. The ground of a region, its walls, doors and map scenes, drawn in chunks
-//! at a chosen scale: [`draw`], with the overlay shapes as polygons ([`shapes`]).
+//! at a chosen scale: [`draw`], with the overlay shapes as polygons ([`shapes`]). The data
+//! kept on disk by checksum, and the game cache versions drawn from: [`store`].
 //!
 //! The formats follow RuneLite (BSD-2-Clause); each file cites its source. RuneLite's
 //! notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
@@ -18,6 +19,7 @@ pub mod defs;
 pub mod draw;
 pub mod region;
 pub mod shapes;
+pub mod store;
 
 use std::fmt;
 
@@ -28,6 +30,7 @@ pub use defs::{decode_defs, DefGroups, Defs, LocInfo, Sprite};
 pub use draw::{bucket_for, chunk_tiles, draw_chunk, Area, ChunkKey, Image, BUCKETS, CHUNK_PX};
 pub use region::{decode_locs, decode_region, decode_terrain, region_id, Loc, Region, Tile, PLANES, SIDE};
 pub use shapes::overlay_polygon;
+pub use store::{prune, Fetch, Found, OpenRs2Fetch, Store, Version, Versions, CACHE_CAP};
 
 /// Why map data could not be had.
 #[derive(Debug, Clone, PartialEq, Eq)]
