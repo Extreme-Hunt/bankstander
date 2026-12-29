@@ -411,17 +411,34 @@ const GHOST_EDGE: Color32 = Color32::from_rgba_premultiplied(0, 128, 128, 128);
 /// The tile picked: the selected outline's gold, a quarter filled.
 const PICKED_FILL: Color32 = Color32::from_rgba_premultiplied(57, 52, 41, 64);
 
+/// The least side a mark is drawn at, in points: a marker's at 4 pt a tile (the farthest
+/// zoom before 1 pt a tile), so zoomed far out a marker stays a dot to see.
+const MARK_MIN: f32 = 4.0;
+
+/// Where the mark on tile `x`, `y` is drawn: the tile, or zoomed far out a square of
+/// [`MARK_MIN`] centred on it.
+fn mark_rect(view: &MapView, rect: Rect, x: f32, y: f32) -> Rect {
+    let r = tile_rect(view, rect, x, y, 1.0);
+    if view.ppt >= MARK_MIN {
+        r
+    } else {
+        Rect::from_center_size(r.center(), vec2(MARK_MIN, MARK_MIN))
+    }
+}
+
 /// The markers in view: on other floors dashed, then on the floor shown filled, then the
-/// selected one outlined; the one being moved faded, the tile picked in gold.
+/// selected one outlined; the one being moved faded, the tile picked in gold. Zoomed far
+/// out each is drawn as at [`MARK_MIN`] points a tile (see [`mark_rect`]).
 fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMarks) {
-    let w = world_in_view(view, rect).expand(1.0);
+    // A mark drawn larger than its tile may reach in from further out.
+    let w = world_in_view(view, rect).expand((MARK_MIN / view.ppt).max(1.0));
     let in_view = |m: &TileMarker| w.contains(pos2(m.x as f32, m.y as f32));
-    let ppt = view.ppt;
+    let ppt = view.ppt.max(MARK_MIN);
     let line = (ppt * 0.08).max(1.0);
     let ghost = marks.ghost.and_then(|i| marks.markers.get(i));
     let not_ghost = |m: &&TileMarker| ghost.is_none_or(|g| !std::ptr::eq(*m, g));
     for m in marks.markers.iter().filter(not_ghost).filter(|m| m.plane != view.plane && in_view(m)) {
-        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).shrink(ppt * 0.08);
+        let r = mark_rect(view, rect, m.x as f32, m.y as f32).shrink(ppt * 0.08);
         let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
         let dash = (ppt * 0.25).max(2.0);
         let gap = (ppt * 0.15).max(1.5);
@@ -429,21 +446,21 @@ fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMa
     }
     let fill = Color32::from_rgba_unmultiplied(0x00, 0xff, 0xff, 115);
     for m in marks.markers.iter().filter(not_ghost).filter(|m| m.plane == view.plane && in_view(m)) {
-        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0);
+        let r = mark_rect(view, rect, m.x as f32, m.y as f32);
         painter.rect(r, 0.0, fill, Stroke::new(line, MARKER), StrokeKind::Inside);
     }
     if let Some(m) = ghost.filter(|m| in_view(m)) {
-        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0);
+        let r = mark_rect(view, rect, m.x as f32, m.y as f32);
         painter.rect_filled(r, 0.0, GHOST_FILL);
         let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
         painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(line, GHOST_EDGE), (ppt * 0.2).max(2.0), (ppt * 0.15).max(1.5)));
     }
     if let Some(m) = marks.selected.and_then(|i| marks.markers.get(i)).filter(|m| in_view(m) && marks.ghost.is_none()) {
-        let r = tile_rect(view, rect, m.x as f32, m.y as f32, 1.0).expand(ppt * 0.15);
+        let r = mark_rect(view, rect, m.x as f32, m.y as f32).expand(ppt * 0.15);
         painter.rect_stroke(r, 0.0, Stroke::new((ppt * 0.14).max(2.0), SELECTED), StrokeKind::Middle);
     }
     if let Some(t) = marks.picked {
-        let r = tile_rect(view, rect, t.x as f32, t.y as f32, 1.0);
+        let r = mark_rect(view, rect, t.x as f32, t.y as f32);
         painter.rect(r, 0.0, PICKED_FILL, Stroke::new((ppt * 0.12).max(2.0), SELECTED), StrokeKind::Inside);
     }
 }
@@ -749,6 +766,20 @@ mod tests {
         assert_eq!(grid_every(1.0, false), Some(REGION));
         assert_eq!(grid_every(18.0, true), Some(1.0));
         assert_eq!(grid_every(4.0, true), None);
+    }
+
+    /// Zoomed far out a marker is drawn as at 4 pt a tile (the old farthest zoom), centred
+    /// on its tile; closer, it is its tile.
+    #[test]
+    fn marker_never_smaller_than_at_4_pt() {
+        let r = rect();
+        let far = MapView { centre: pos2(3203.5, 3205.5), plane: 0, ppt: LEAST_PPT };
+        let m = mark_rect(&far, r, 3203.0, 3205.0);
+        assert!((m.width() - MARK_MIN).abs() < 1e-3 && (m.height() - MARK_MIN).abs() < 1e-3, "{m:?}");
+        assert!(close(m.center(), to_screen(&far, r, pos2(3203.5, 3205.5))), "centred on its tile");
+        assert_eq!(MARK_MIN, 4.0);
+        let near = MapView { ppt: 18.0, ..far };
+        assert_eq!(mark_rect(&near, r, 3203.0, 3205.0), tile_rect(&near, r, 3203.0, 3205.0, 1.0));
     }
 
     /// A marker outside the map squares' box (an instance, say) is centred exactly, and

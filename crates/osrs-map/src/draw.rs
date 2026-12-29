@@ -10,7 +10,8 @@
 //! random variation: at least a pixel from [`WALLS_FROM`] px a tile, left out below it
 //! (a quarter of a tile rounds to nothing). Map scenes are drawn at RuneLite's pixel
 //! positions, scaled by an integer with nearest neighbour, so they stay pixel-sharp; below
-//! [`SPRITES_FROM`] px a tile they would be specks and are left out.
+//! [`SPRITES_FROM`] px a tile (a screen showing 4 px a tile or fewer) they would be specks
+//! and are left out.
 //!
 //! A region is drawn in square chunks of at most [`CHUNK_PX`] pixels: at bucket `b` px
 //! per tile a chunk is [`chunk_tiles`]`(b)` tiles square. Nothing drawn is transparent.
@@ -238,9 +239,10 @@ const DOOR: u32 = 0xEE0000;
 /// The fewest pixels a tile at which walls and doors are drawn (at 1 a quarter of a tile
 /// is no pixel).
 const WALLS_FROM: i64 = 2;
-/// The fewest pixels a tile at which map scene sprites are drawn (a sprite pixel is
-/// `b / 4` pixels: below 4, none).
-const SPRITES_FROM: i64 = 4;
+/// The fewest pixels a tile at which map scene sprites are drawn: bucket 8, so only where
+/// the screen shows more than 4 px a tile (at bucket 4 a sprite would be shown shrunk
+/// below its own pixels).
+const SPRITES_FROM: i64 = 8;
 /// How many tiles outside a chunk the locs drawn into it may stand (a map scene reaches
 /// past its tile).
 const LOC_REACH: i64 = 3;
@@ -836,8 +838,15 @@ mod tests {
         for kind in [11, 22] {
             assert_ring(&draw_locs(16, &[loc(3, kind, 0, 10, 20)]), 160, 176, 4);
         }
-        // At 4 px the sprite is its own pixels.
-        assert_ring(&draw_locs(4, &[loc(3, 10, 0, 10, 20)]), 40, (64 - 2 - 20) * 4 + 4, 1);
+        // At 8 px (the fewest it is drawn at) each sprite pixel is 2 px square.
+        assert_ring(&draw_locs(8, &[loc(3, 10, 0, 10, 20)]), 80, (64 - 2 - 20) * 8 + 8, 2);
+        // At 4 px and fewer (a screen showing 4 px a tile or fewer) no sprite, nor for a
+        // wall type with a map scene.
+        for b in [1, 2, 4] {
+            for kind in [0, 10, 22] {
+                assert!(draw_locs(b, &[loc(3, kind, 0, 10, 20)]).rgba.iter().all(|&v| v == 0), "bucket {b}, type {kind}");
+            }
+        }
         // Types 4 to 8 draw no sprite.
         assert!(draw_locs(16, &[loc(3, 4, 0, 10, 20)]).rgba.iter().all(|&b| b == 0));
     }

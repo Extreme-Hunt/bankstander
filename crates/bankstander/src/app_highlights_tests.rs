@@ -1169,8 +1169,10 @@ fn only_visible_regions_fetched() {
 }
 
 /// Zoomed fully out on a phone (a tile a point): every region in view with map data is
-/// fetched once, and none is decoded twice while the map shows them (the decoded regions
-/// kept hold every region in view and its neighbours).
+/// fetched once, and none is decoded twice while the map shows them, nor after a pan two
+/// regions east and back and a switch to floor 1 there (the decoded regions kept hold the
+/// regions in view and their neighbours at both places: with only 64 kept, those panned
+/// away from were let go and decoded again to draw floor 1).
 #[test]
 fn far_zoom_fetches_each_region_once() {
     let fetch = Watched::new(pictures(), None);
@@ -1185,6 +1187,27 @@ fn far_zoom_fetches_each_region_once() {
     step_until_painted(&mut h, LOADING_STRIP, false);
     settle_map(&mut h);
     // A while longer at the same place: nothing let go and asked for again.
+    for _ in 0..20 {
+        h.run_steps(1);
+    }
+    settle_map(&mut h);
+    let start = view(&h).centre;
+    let r = map_rect(&h);
+    let kept_before = app(&h).drawn_map.decoded_for_test().len();
+    assert!(kept_before > 64, "more decoded than the old cap kept: {kept_before}");
+    // Two regions east (the map's content dragged west) and back, the map settling at each.
+    let pan = vec2(2.0 * 64.0 * LEAST_PPT, 0.0);
+    super::bank_tests::drag(&mut h, r.center() + pan / 2.0, r.center() - pan / 2.0);
+    assert!(view(&h).centre.x > start.x + 100.0, "panned east: {:?}", view(&h).centre);
+    settle_map(&mut h);
+    super::bank_tests::drag(&mut h, r.center() - pan / 2.0, r.center() + pan / 2.0);
+    assert!((view(&h).centre - start).length() < 16.0, "back: {:?} from {start:?}", view(&h).centre);
+    settle_map(&mut h);
+    // Back there the chunks drawn before are still shown; floor 1 draws every region in
+    // view again, from the decoded regions kept.
+    press_label(&mut h, "Floor 1, 1 here");
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
     for _ in 0..20 {
         h.run_steps(1);
     }
@@ -1204,6 +1227,42 @@ fn far_zoom_fetches_each_region_once() {
     }
     assert!(decoded.values().all(|&n| n == 1), "no region decoded twice: {decoded:?}");
     assert!(lines_and_pictures(&h, theme::BORDER, map_rect(&h)).1 >= present.len(), "every region in view drawn");
+}
+
+/// Zoomed fully out, a marker is still a dot to see: the one on the floor shown filled
+/// and at least 4 pt a side (as at 4 pt a tile), the one on another floor dashed about as
+/// large.
+#[test]
+fn markers_stay_visible_zoomed_fully_out() {
+    let mut h = on_map("hl-map-far-marks", PHONE, sample(), no_network());
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(2);
+    while view(&h).ppt > LEAST_PPT {
+        press_button(&mut h, "Zoom out");
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    let filled = marker_rects(&h);
+    assert!(!filled.is_empty(), "the marker on the ground floor is drawn");
+    assert!(filled.iter().all(|m| m.width() >= 4.0 - 1e-3 && m.height() >= 4.0 - 1e-3), "{filled:?}");
+    // The floor-1 marker at 3210, 3200: its dashes span about 4 pt.
+    let at = to_screen(&view(&h), map_rect(&h), egui::pos2(3210.5, 3200.5));
+    let mut dashes = egui::Rect::NOTHING;
+    fn walk(s: &egui::Shape, at: egui::Pos2, out: &mut egui::Rect) {
+        match s {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == egui::Color32::from_rgb(0, 255, 255) => {
+                for p in points.iter().filter(|p| (**p - at).length() < 6.0) {
+                    *out = out.union(egui::Rect::from_min_max(*p, *p));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, at, out)),
+            _ => {}
+        }
+    }
+    for cs in &h.output().shapes {
+        walk(&cs.shape, at, &mut dashes);
+    }
+    assert!(dashes.width() >= 3.0 && dashes.height() >= 3.0, "the other floor's marker is dashed about 4 pt a side: {dashes:?}");
 }
 
 /// The map asks for the list of caches only with no weekly check recorded (a fresh
