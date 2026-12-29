@@ -8,9 +8,10 @@
 //! view are asked for, every frame they are drawn, at the screen's own pixels a tile; a
 //! region whose data can't be fetched (offline) or that has none is a plain grid, said by
 //! a strip over the map, and so is one still loading. A strip also says when the map is
-//! from an older game version (the newest can't be drawn yet). The markers are always drawn: those on the floor shown filled,
-//! those on other floors dashed, the selected one outlined in gold. While marking or
-//! moving, the tile picked is drawn in gold and the marker being moved faded where it was.
+//! from an older game version (the newest can't be drawn yet). The markers are always
+//! drawn: those on the floor shown filled, those on other floors dashed, the selected one
+//! outlined in gold. While marking or moving, the tile picked is drawn in gold and the
+//! marker being moved faded where it was.
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo};
 use osrs_formats::{floor_name, TileMarker};

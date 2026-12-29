@@ -571,8 +571,9 @@ version, and nothing else unless said below:
   region shown, and its neighbours (the ground blends across region edges): its map group,
   `GET /caches/runescape/archives/5/groups/<group>/versions/<version>/checksums/<crc>.dat`
   (about 4 KB each; the region's number, version and checksum, nothing else). A game
-  update fetches again only the regions that changed. Which version is the newest comes
-  from the menus' weekly check (no extra request). After a failure (offline) nothing is
+  update fetches again only the regions that changed. The map never asks for
+  `/caches.json` itself: which version is the newest is what the menus' weekly check last
+  found (with no check yet, the last version drawn; with none, the map waits for one). After a failure (offline) nothing is
   asked for half a minute, then one request; a region not in the map data is not asked
   again that run. The data is the game's, fetched by the app and kept only in its cache,
   never shipped with it.

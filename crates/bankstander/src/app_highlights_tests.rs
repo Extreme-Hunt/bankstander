@@ -1152,7 +1152,8 @@ fn only_visible_regions_fetched() {
     assert!(fetch.regions().is_empty(), "nothing before a map shows");
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(2);
+    // The neighbours are asked for once a chunk is drawn without them: all of them in.
+    settle_map(&mut h);
     let in_view: std::collections::BTreeSet<(u8, u8)> = regions_in_view(&view(&h), map_rect(&h), centre_bounds(&[])).into_iter().collect();
     let asked = fetch.regions();
     let once: std::collections::BTreeSet<(u8, u8)> = asked.iter().copied().collect();
@@ -1163,8 +1164,58 @@ fn only_visible_regions_fetched() {
     assert!(in_view.len() <= 20);
     press_label(&mut h, "Floor 1, 1 here");
     step_until_painted(&mut h, LOADING_STRIP, false);
-    h.run_steps(2);
+    settle_map(&mut h);
     assert_eq!(fetch.regions(), asked, "floor 1 fetches nothing more");
+}
+
+/// The map never asks for the list of caches itself (the menus' weekly check does, and
+/// tells it of a newer one): offline with no check recorded, opened again and again, the
+/// list is never asked for; with a check recorded, however old, the map draws its cache.
+#[test]
+fn map_never_asks_for_the_cache_list() {
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counted(_: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into()))
+    }
+    let tag = "hl-map-no-list";
+    let mut h = on_highlights(tag, PHONE, sample());
+    let cache = app(&h).cache_dir.clone();
+    let _ = std::fs::remove_dir_all(crate::menus::menus_dir(&cache));
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        a.menus.source = crate::menus::Source { caches_json: counted, build: |_| unreachable!() };
+        let _ = std::fs::remove_dir_all(tiles_dir(tag));
+        a.drawn_map = DrawnMap::new(&tiles_dir(tag), no_network(), crate::app::map_newest(&cache));
+    }
+    to_markers(&mut h);
+    press_label(&mut h, "3203, 3205");
+    step_until_painted(&mut h, OFFLINE_STRIP, true);
+    for _ in 0..3 {
+        // Opened again at once (as when the menus learn of a newer cache).
+        h.state_mut().as_mut().unwrap().drawn_map.newest_known(0);
+        h.run_steps(1);
+        settle_map(&mut h);
+        assert!(shows(&h, OFFLINE_STRIP));
+    }
+    assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 0, "the list of caches never asked for");
+
+    // A check recorded long ago names cache 7: the map draws it.
+    let menus = crate::menus::menus_dir(&cache);
+    std::fs::create_dir_all(&menus).unwrap();
+    std::fs::write(menus.join("menus-checked.txt"), format!("0 {PICTURES}\n")).unwrap();
+    assert_eq!(crate::menus::newest_recorded(&menus), Some(PICTURES));
+    let tag2 = "hl-map-recorded";
+    let _ = std::fs::remove_dir_all(tiles_dir(tag2));
+    h.state_mut().as_mut().unwrap().drawn_map = DrawnMap::new(&tiles_dir(tag2), pictures(), crate::app::map_newest(&cache));
+    h.run_steps(1);
+    step_until_painted(&mut h, LOADING_STRIP, false);
+    settle_map(&mut h);
+    assert!(lines_and_pictures(&h, theme::BORDER, map_rect(&h)).1 > 0, "drawn from the recorded cache");
+    for strip in [OLDER_STRIP, OFFLINE_STRIP, NO_PICTURE_STRIP] {
+        assert!(!shows(&h, strip), "{strip:?}");
+    }
+    assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 /// The folder read again while the map page shows: the page closes (its marker may be

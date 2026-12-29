@@ -132,8 +132,8 @@ pub fn check(
     Ok(if newest == saved.cache_id { Refreshed::UpToDate } else { Refreshed::Available(newest) })
 }
 
-/// The newest game cache on OpenRS2, as the weekly check finds it (the start-up check's
-/// and the map's, sharing one record): within [`CHECK_EVERY`] of the last check (kept in
+/// The newest game cache on OpenRS2, as the weekly check finds it (the start-up check's;
+/// the map reads its record with [`newest_recorded`]): within [`CHECK_EVERY`] of the last check (kept in
 /// `dir`) that check's finding, with nothing downloaded; otherwise `caches_json` is
 /// asked, with the last list's validators ("not modified" is the last check's finding
 /// again), and the check is noted.
@@ -161,6 +161,13 @@ pub fn newest_cache(dir: &Path, now: SystemTime, caches_json: impl FnOnce(&Valid
         }
     };
     Ok(newest)
+}
+
+/// The newest game cache the last weekly check found, whatever its age; `None` with no
+/// check recorded in `dir`. Reads the record only: never asks the network (the map's
+/// newest cache, so the start-up check stays the one request for the list).
+pub fn newest_recorded(dir: &Path) -> Option<u32> {
+    last_check(dir).map(|c| c.newest)
 }
 
 /// Writes `index` into `dir` (whole, with the app's one atomic write).
@@ -339,6 +346,17 @@ mod tests {
 
     /// The map asks for the newest cache from the same weekly record as the start-up
     /// check: within the week, nothing is fetched.
+    /// The map's newest cache: the record's, however old, and nothing asked.
+    #[test]
+    fn newest_recorded_reads_any_age_and_never_asks() {
+        let dir = scratch("recorded");
+        assert_eq!(newest_recorded(&dir), None, "no check yet");
+        let long_ago = SystemTime::now() - hours(10 * WEEK);
+        assert_eq!(newest_cache(&dir, long_ago, |_: &Validators| changed(2778)), Ok(2778));
+        assert_eq!(newest_recorded(&dir), Some(2778), "a stale record still names it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn newest_cache_shares_the_weekly_record() {
         let dir = scratch("newest");
