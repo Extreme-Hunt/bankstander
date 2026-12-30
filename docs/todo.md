@@ -100,6 +100,12 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   - [x] Version-aware pruning (files no version in use needs go first)
   - [ ] Phone check: download, airplane mode, pan anywhere (device checklist 18e)
     - Known: after a whole download, adopting a game update fetches every changed region inside one versions job (holding the map files' lock), with no Stop or progress, on mobile data too.
+- [ ] Whole-codebase review, round 4 ([report](reviews/2026-12-30-full-review-4.md)): 0 Critical, 4 Important, 33 Minor; rounds repeat until one finds no Critical or Important and every Minor is fixed or ruled on
+  - [ ] A. Release, CI and supply chain (I1, FD-5, ST-4, ST-5, ST-6)
+  - [ ] B. Sync, root and network clients (I2, SC-2..5, AS-2, AS-3, FD-2..4) and D. Editor (EL-1..3)
+  - [ ] C. The map (I3, MP-1, MP-2, PR-2..4, UI-2..4, the 40 MB cap question) and E. Tests (I4, ST-2, ST-3)
+  - [ ] F. UI, docs and housekeeping (UI-1, UI-5..8, ST-7..9, EL-4)
+  - [ ] Round 5
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings
