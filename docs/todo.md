@@ -101,7 +101,12 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   - [ ] Phone check: download, airplane mode, pan anywhere (device checklist 18e)
     - Known: after a whole download, adopting a game update fetches every changed region inside one versions job (holding the map files' lock), with no Stop or progress, on mobile data too.
 - [ ] Whole-codebase review, round 4 ([report](reviews/2026-12-30-full-review-4.md)): 0 Critical, 4 Important, 33 Minor; rounds repeat until one finds no Critical or Important and every Minor is fixed or ruled on
-  - [ ] A. Release, CI and supply chain (I1, FD-5, ST-4, ST-5, ST-6)
+  - [x] A. Release, CI and supply chain (I1, FD-5, ST-4, ST-5, ST-6) (branch review-4, 2026-12-30)
+    - [ ] Run the new release flow once as a dry run before the next release (it runs only
+      on GitHub): `gh workflow run release.yml --ref <branch>`; android-sign must report one
+      signer, its own throwaway key's, and the draft job must sign the update list.
+    - [ ] Protect `release` on GitHub (a setting, by hand): a ruleset like main's (no
+      deletion or force push; the commit must have passed CI's two required checks).
   - [x] B. Sync, root and network clients (I2, SC-2..5, AS-2, AS-3, FD-2..4) and D. Editor (EL-1..3) (branch review-4, 2026-12-30)
     - Known (ruling): a set holding only an empty `Highlights/` (a folder save that took a
       kind from some files to none) is never counted or pruned by Keep backups, though the
