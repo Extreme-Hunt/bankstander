@@ -352,7 +352,10 @@ pub fn read_set_with(fs: &dyn Fs, shape: &Shape, base: &Path, also: &[PathBuf], 
         let gone: Vec<usize> = read.iter().enumerate().filter(|(_, r)| r.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)).map(|(i, _)| i).collect();
         if !gone.is_empty() {
             std::thread::sleep(GONE_PAUSE);
-            let again = fs.read_many(&gone.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>());
+            // A caching `Fs` (the job's) remembers the miss: ask the disk again.
+            let again: Vec<PathBuf> = gone.iter().map(|&i| paths[i].clone()).collect();
+            again.iter().for_each(|p| fs.forget(p));
+            let again = fs.read_many(&again);
             for (i, r) in gone.into_iter().zip(again) {
                 read[i] = r;
             }
@@ -556,6 +559,21 @@ mod tests {
         // Any other failure is still an error.
         fs.fail_reads_under(&format!("{BASE}/Tst/50_50_thl.json"));
         assert!(read_set_with(&fs, &TST, base, &[], true).is_err());
+    }
+
+    /// The read once more after a pause asks the disk again through the job's
+    /// [`crate::cache::CachedFs`], which would otherwise answer from what it remembered.
+    #[test]
+    fn gone_file_read_again_through_the_cache() {
+        let mem = MemFs::new();
+        let base = Path::new(BASE);
+        mem.put(&format!("{BASE}/Tst/50_50_thl.json"), b"{\"6\":[]}");
+        mem.put(&format!("{BASE}/Tst/groups_hl.json"), b"{}");
+        mem.vanish_reads(&format!("{BASE}/Tst/groups_hl.json"), 1);
+        let fs = crate::cache::CachedFs::new(mem);
+        let set = read_set_with(&fs, &TST, base, &[], true).unwrap().0;
+        assert_eq!(set.len(), 2, "made anew: read again, it is there");
+        assert_eq!(set.get(&rel("Tst/groups_hl.json")).map(Vec::as_slice), Some(&b"{}"[..]));
     }
 
     /// Every set's files checked in one batch, each set's result in its place; a set that
