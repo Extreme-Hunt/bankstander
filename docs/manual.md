@@ -95,7 +95,8 @@ How the app works, in detail. What it is and how to install it is in the
   weed already has a deposit swap:" with **edit it**, which opens that line in place of
   the form. A line break or tab (pasted with a name, say) says "A line break, tab or other
   control character can't be used.", as it does in a bank tag's or a ground item's name
-  (Highlights refuses them too).
+  (Highlights refuses them too). A custom option of just "-" (a dash hides an option, so
+  nothing would be left) says `An option can't be just "-".`
 - **Names the game doesn't know.** With the game menus built (Settings), New swap warns
   under a name that is no item, NPC or object ("Not a known item, NPC or object: check
   the spelling."); Add swap stays available. Without the menus nothing is flagged, as

@@ -528,11 +528,21 @@ pub fn unencodable_note(text: &str) -> Option<String> {
     Some(format!("\u{201c}{c}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only)."))
 }
 
-/// Appends an option, ignoring blanks, commas, text the file can't hold and options the
-/// line already has (with or without a `-`).
+/// Why an option of nothing but dashes can't be added: a dash hides an option, and with it
+/// taken off nothing is left (an empty option in the file).
+pub const DASH_NOTE: &str = "An option can't be just \"-\".";
+
+/// Why `text` (trimmed) can't be a swap's option, as [`unencodable_note`], or because it
+/// is nothing but dashes ([`DASH_NOTE`]). `None` if it can (a comma is the caller's).
+pub fn option_note(text: &str) -> Option<String> {
+    unencodable_note(text).or_else(|| (!text.is_empty() && text.trim_start_matches('-').is_empty()).then(|| DASH_NOTE.to_owned()))
+}
+
+/// Appends an option, ignoring blanks, commas, text the file can't hold, dashes alone
+/// ([`option_note`]) and options the line already has (with or without a `-`).
 pub fn add_option(f: &mut SwapFile, line: usize, opt: String) {
     let opt = opt.trim().to_owned();
-    if opt.is_empty() || opt.contains(',') || unencodable_note(&opt).is_some() {
+    if opt.is_empty() || opt.contains(',') || option_note(&opt).is_some() {
         return;
     }
     let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
@@ -561,13 +571,13 @@ pub fn delete_line(f: &mut SwapFile, line: usize) {
 
 /// Adds a line naming only some options (the game puts those first), replacing an
 /// existing line with the same menu in its place. A new line goes in its A-Z place
-/// ([`sort_lines`]), after the name's other lines. Blank or comma-containing input, and
-/// text the file can't hold, is ignored.
+/// ([`sort_lines`]), after the name's other lines. Blank or comma-containing input, text
+/// the file can't hold and an option of dashes alone are ignored.
 pub fn add_short_line(f: &mut SwapFile, name: &str, options: Vec<String>) {
     let name = name.trim();
     let options: Vec<String> = options.into_iter().map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect();
     let bad = |s: &str| s.contains(',') || unencodable_note(s).is_some();
-    if name.is_empty() || bad(name) || options.is_empty() || options.iter().any(|o| bad(o)) {
+    if name.is_empty() || bad(name) || options.is_empty() || options.iter().any(|o| bad(o) || option_note(o).is_some()) {
         return;
     }
     let line = SwapLine { name: name.to_owned(), options };
@@ -914,7 +924,16 @@ mod tests {
         add_option(&mut f, 0, " c ".into());
         add_option(&mut f, 0, "a".into()); // duplicate ignored
         add_option(&mut f, 0, "".into());
+        // Nothing but dashes: no option, which a toggle of its dash would leave empty (EL-1, round 5).
+        add_option(&mut f, 0, "-".into());
+        add_option(&mut f, 0, " -- ".into());
+        add_short_line(&mut f, "Z", vec!["-".into()]);
+        add_short_line(&mut f, "Z", vec!["a".into(), "-".into()]);
         assert_eq!(csv(&f), "1\nX,a,c\nY,b\n");
+        assert_eq!(option_note("-").as_deref(), Some(DASH_NOTE));
+        assert_eq!(option_note("--").as_deref(), Some(DASH_NOTE));
+        assert_eq!(option_note("-Foo"), None);
+        assert_eq!(option_note("a\tb").as_deref(), Some(CONTROL_NOTE));
         remove_option(&mut f, 0, 0);
         assert_eq!(csv(&f), "1\nX,c\nY,b\n");
         delete_line(&mut f, 0);

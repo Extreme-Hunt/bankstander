@@ -1379,7 +1379,7 @@ impl OptionList {
                 // Enter (which ends typing) adds too.
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let text = self.text.trim();
-                note = st::unencodable_note(&self.text);
+                note = st::unencodable_note(&self.text).or_else(|| st::option_note(text));
                 if note.is_none() && !text.is_empty() {
                     note = refuse(text);
                 }
