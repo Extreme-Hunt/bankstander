@@ -904,8 +904,6 @@ mod tests {
     use super::*;
     use crate::fonts::RsFonts;
 
-    /// The fonts line says what the text is in: the RuneScape faces only while they are
-    /// used (chosen and usable), counting the three the text uses.
     /// The download's messages are sentences, each with its full stop (UI-8).
     #[test]
     fn download_messages_end_with_a_full_stop() {
@@ -954,6 +952,8 @@ mod tests {
         assert_eq!(regions_text(1, 1), "1 of 1\u{a0}region");
     }
 
+    /// The fonts line says what the text is in: the RuneScape faces only while they are
+    /// used (chosen and usable), counting the three the text uses.
     #[test]
     fn fonts_status_says_what_the_text_is_in() {
         let f = || Some(osrs_fonts::testutil::sample_ttf());

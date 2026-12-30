@@ -45,7 +45,7 @@ cargo run -p bankstander -- <folder>   # or open a folder of game files
 ```
 
 Windows is the OS the app is used and tested on. CI builds, lints and tests it on Linux
-too for every push and pull request (GitHub's runners, headless); on macOS clippy and the
+too for every push to `main` and every pull request (GitHub's runners, headless); on macOS clippy and the
 tests run for a release and by hand only (see [The gate](#the-gate)). It has not been run
 on a real Linux desktop or Mac yet.
 

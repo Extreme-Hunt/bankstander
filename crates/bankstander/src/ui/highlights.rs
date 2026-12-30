@@ -320,7 +320,6 @@ impl HighlightsView {
         self.error.as_deref()
     }
 
-
     /// Where the map looks (tests).
     #[cfg(test)]
     pub(crate) fn map_for_test(&self) -> MapView {
