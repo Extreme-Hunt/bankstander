@@ -13,19 +13,25 @@
 # The sources' symbols: every character above U+007F in crates/bankstander/src/**/*.rs,
 # written as itself or as a \u{...} escape (glyph_coverage.rs reads them the same way).
 #
-# Needs Python with fontTools: py -m pip install --user fonttools
+# Needs uv (https://docs.astral.sh/uv/), which fetches fontTools itself, or a Python that has
+# fontTools (PYTHON names one).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-py="${PYTHON:-}"
-if [ -z "$py" ]; then
+py=()
+if [ -n "${PYTHON:-}" ]; then
+    py=("$PYTHON")
+else
     for p in py python3 python; do
-        if command -v "$p" >/dev/null 2>&1 && "$p" -c 'import fontTools' 2>/dev/null; then py="$p"; break; fi
+        if command -v "$p" >/dev/null 2>&1 && "$p" -c 'import fontTools' 2>/dev/null; then py=("$p"); break; fi
     done
+    if [ ${#py[@]} -eq 0 ] && command -v uv >/dev/null 2>&1; then
+        py=(uv run --quiet --no-project --with fonttools python)
+    fi
 fi
-[ -n "$py" ] || { echo "No Python with fontTools: py -m pip install --user fonttools" >&2; exit 1; }
+[ ${#py[@]} -gt 0 ] || { echo "No uv, and no Python with fontTools; install uv: https://docs.astral.sh/uv/" >&2; exit 1; }
 
-"$py" - crates/bankstander/src crates/bankstander/assets/fonts <<'PY'
+"${py[@]}" - crates/bankstander/src crates/bankstander/assets/fonts <<'PY'
 import os, re, sys
 from fontTools import subset
 from fontTools.ttLib import TTFont

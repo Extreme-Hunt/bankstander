@@ -360,8 +360,8 @@ Extended, the game's Windows-1252, punctuation and arrows. Any other character (
 or Cyrillic folder name, say) shows as "◻". When the sources start using a new symbol,
 `crates/bankstander/tests/glyph_coverage.rs` fails until the subsets are written again
 from the full files in `crates/bankstander/assets/fonts/full/` with
-`scripts/subset-fonts.sh`, which needs Python with fontTools (once:
-`py -m pip install --user fonttools`).
+`scripts/subset-fonts.sh`, which needs [uv](https://docs.astral.sh/uv/) (it fetches fontTools
+itself) or a Python that has fontTools.
 
 ## Packages and releases
 

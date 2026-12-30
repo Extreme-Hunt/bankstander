@@ -24,8 +24,8 @@ Patterns learned on this project, to avoid repeating its mistakes.
   `objdump -p target/release/bankstander.exe | grep "DLL Name"` must list only Windows
   system DLLs (MinGW's runtime and libgcc are linked statically; no `libgcc_s_seh-1.dll`,
   `libwinpthread-1.dll` or `libunwind.dll`).
-- **`ANDROID_SDK_HOME` points at the old adb folder.** Unset it and set
-  `ANDROID_USER_HOME` before sdkmanager or cargo-apk, or they write into `C:\Android`.
+- **`ANDROID_SDK_HOME`, where an older adb setup left it,** makes sdkmanager and cargo-apk
+  write there. Unset it and set `ANDROID_USER_HOME` (`scripts/android-env.sh` does both).
 - **cargo-apk builds `bankstander-android`.** The APK's settings and the `cdylib` live
   in that crate (2026-12-15); bankstander is only a library and the desktop binary.
   (Before, `cargo apk build -p bankstander` needed `--lib`, or cargo-apk built the
