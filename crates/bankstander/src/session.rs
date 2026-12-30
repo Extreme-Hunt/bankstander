@@ -603,6 +603,9 @@ fn unreadable_why(e: &std::io::Error) -> String {
     let name = f.name.as_str().rsplit('/').next().unwrap_or_default();
     if osrs_sync::is_torn(&f.error) {
         format!("{name} changed while it was being read. The game may be writing it.")
+    } else if f.error.kind() == std::io::ErrorKind::FileTooLarge {
+        // Root reads refuse a file over 16 MiB unread: no game file is near that size.
+        format!("{name} is too large to read (over 16 MiB). Move it out of the folder.")
     } else {
         format!("reading {name} failed. The log has the details.")
     }
@@ -2521,6 +2524,10 @@ mod tests {
         assert!(matches!(&*w.session.highlights(), HighlightsRead::Read(_)), "read whole the next time");
         let failed = osrs_sync::SetFileError { name: osrs_sync::RelName::new("Highlights/46_51_thl.json").unwrap(), error: std::io::Error::other("su: denied") };
         assert_eq!(unreadable_why(&std::io::Error::other(failed)), "reading 46_51_thl.json failed. The log has the details.");
+        // A file too large to read (over 16 MiB, on the phone) says what to do.
+        let big = std::io::Error::new(std::io::ErrorKind::FileTooLarge, "it is too large to read (20000000 bytes; the most is 16 MiB)");
+        let big = osrs_sync::SetFileError { name: osrs_sync::RelName::new("Highlights/46_51_thl.json").unwrap(), error: big };
+        assert_eq!(unreadable_why(&std::io::Error::other(big)), "46_51_thl.json is too large to read (over 16 MiB). Move it out of the folder.");
     }
 
     #[test]

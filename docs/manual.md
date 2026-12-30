@@ -197,8 +197,12 @@ How the app works, in detail. What it is and how to install it is in the
   ("groups_hl.json has 12 lines this version can't show; they're kept as they are.")
   rather than "none yet". A folder that can't be read says so and why, never "none", and
   says that nothing there can be changed until it can be read. On the phone a file over
-  16 MiB in the folder (a stray copy, say) is not read at all, so the folder reads as
-  unreadable ("it is too large to read") until that file is moved out. Most often the game was
+  16 MiB in a Highlights folder (a stray copy, say) is never read, as no game file comes
+  near that size, so it can't be carried either: until it is moved out, that folder reads
+  as unreadable ("46_51_thl.json is too large to read (over 16 MiB). Move it out of the
+  folder.") and a job that reads it (a pull, a push, Copy, a backup, a Save of
+  Highlights) fails on that folder with "it is too large to read" rather than carry it
+  in part. A file of 1 to 16 MiB is carried as it is and listed as over 1 MiB. Most often the game was
   writing a file as it was read (the file is named: "46_51_thl.json changed while it was
   being read"); such a file is read again (up to twice, after a short pause), and **Try
   again** reads the folder again. A file the game is just making anew (gone when read,
