@@ -2391,7 +2391,9 @@ mod tests {
         });
         m.stop_download();
         GATE.open();
-        wait_until("55_50's request ended", || inner.requests_to(5) - base == 5);
+        // The stopped run's job done (its file written, and closed: on Windows a file still
+        // being written can't be replaced by the next run's write of it).
+        wait_until("55_50's job ended", || inner.requests_to(5) - base == 5 && lock(&m.shared.download).in_flight == 0);
         drop(m);
         // The app starts again.
         let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
@@ -2445,7 +2447,7 @@ mod tests {
         m.stop_download();
         assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle), "what is on disk");
         GATE.open();
-        wait_until("52_50's request ended", || inner.requests_to(5) - base == 2);
+        wait_until("52_50's job ended", || inner.requests_to(5) - base == 2 && lock(&m.shared.download).in_flight == 0);
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(inner.requests_to(5) - base, 2, "nothing more asked once stopped");
         assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle), "a job of the stopped run counts nothing");

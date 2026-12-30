@@ -414,8 +414,9 @@ with "Access is denied"): rerun the failed job (`gh run rerun <id> --failed`). T
 SHA-256, for the app to check an update against before installing it) and
 `SHA256SUMS.txt`, each with a build provenance attestation
 (`gh attestation verify <file> --repo Extreme-Hunt/bankstander`). Then publish the draft
-(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/`, the workflow, `scripts/sign-update.sh` or what the APK build uses
-(`scripts/build-apk.sh`, `scripts/android-env.sh`, `crates/bankstander-android/`) runs it as a dry run for Windows,
+(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/`, the workflow, `scripts/sign-update.sh` or the Android build's own
+files (`scripts/build-apk.sh`, `scripts/android-env.sh`, `crates/bankstander-android/`; not the app's
+crates, which CI covers) runs it as a dry run for Windows,
 Linux and Android, signed with throwaway keys (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
 busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
 branch: `gh workflow run release.yml --ref <branch>`).

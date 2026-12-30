@@ -403,7 +403,11 @@ impl Store {
             std::io::BufRead::read_line(&mut std::io::BufReader::new(std::fs::File::open(&path).ok()?), &mut first).ok()?;
             first.trim_end().strip_prefix("read ")?.parse().ok()
         };
+        // A file this store didn't write last may end in a line cut short (the app closed
+        // mid-write): the first line appended goes on a line of its own.
+        let torn = || std::fs::read(&path).is_ok_and(|b| b.last().is_some_and(|&c| c != b'\n'));
         let written = if known.0 == Some(cache_id) || header() == Some(cache_id) {
+            let line = if known.0 != Some(cache_id) && torn() { format!("\n{line}") } else { line };
             std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
         } else {
             osrs_sync::write_atomic(&path, format!("read {cache_id}\n{line}").as_bytes())
@@ -1479,6 +1483,10 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("map/read.txt")).unwrap();
         std::io::Write::write_all(&mut f, b"52 5").unwrap();
         assert_eq!(again.read_so_far(8), HashMap::from([((51, 50), false)]));
+        // The next run's first line goes on a line of its own, never joined to the torn one.
+        let next = store(&dir, &Arc::new(FakeFetch::new()));
+        next.note_read(8, (53, 50), true);
+        assert_eq!(next.read_so_far(8), HashMap::from([((51, 50), false), ((53, 50), true)]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
