@@ -421,7 +421,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bankstander"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "android_logger",
  "base64",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "bankstander-android"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "bankstander",
 ]
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-fonts"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "osrs-js5",
  "osrs-mutate",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-formats"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "encoding_rs",
  "osrs-mutate",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-items"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "osrs-mutate",
  "rustls",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-js5"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-map"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "log",
  "osrs-js5",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "osrs-menus"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "osrs-js5",
  "osrs-mutate",
@@ -2279,11 +2279,11 @@ dependencies = [
 
 [[package]]
 name = "osrs-mutate"
-version = "0.1.12"
+version = "0.1.13"
 
 [[package]]
 name = "osrs-sync"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "log",
