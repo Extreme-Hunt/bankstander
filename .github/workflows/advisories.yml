@@ -1,0 +1,41 @@
+# cargo deny's advisories check against the unchanged Cargo.lock, weekly and by hand (gh
+# workflow run advisories.yml): a new RustSec advisory (a vulnerability, or a crate found
+# unmaintained or unsound, which Dependabot's alerts don't cover) shows up the same week,
+# not only at the next push. The whole of cargo deny runs in CI's strict gate.
+# Actions are pinned to commit SHAs (the tag they had is in the comment).
+name: Advisories
+
+on:
+  schedule:
+    # Mondays 05:00 UTC, before Dependabot's pull requests.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  advisories:
+    name: cargo deny check advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      - name: cargo-deny
+        run: cargo install cargo-deny --version 0.20.2 --locked
+
+      - name: cargo deny check advisories
+        run: cargo deny check advisories

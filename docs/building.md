@@ -475,7 +475,9 @@ cargo deny check    # deny.toml: licences mirror about.toml; the advisories it a
 Dependabot (`.github/dependabot.yml`) opens update pull requests every Monday: the crates
 (minor and patch grouped; egui's crates always together) and the pinned GitHub Actions,
 each version only once it is 7 days old (`cooldown`: a hijacked release is usually yanked
-by then; security updates don't wait).
+by then; security updates don't wait). `cargo deny check advisories` also runs every Monday on its own
+(`.github/workflows/advisories.yml`, or by hand: `gh workflow run advisories.yml`), so a new
+RustSec advisory against the unchanged `Cargo.lock` shows up the same week.
 Patch updates, and minor ones at 1.0 or later, merge themselves once CI's required checks
 pass (Linux's strict gate, which also checks that the notices are current, and Windows'
 tests; `dependabot-automerge.yml`). The notices list crates by name, so an update leaves them as
