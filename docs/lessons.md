@@ -191,3 +191,7 @@ Patterns learned on this project, to avoid repeating its mistakes.
   frames", a fraction of a second on a busy CI runner. Bound waits on worker results with
   `wait_until` (real time); time only what the app itself times (a strip's settle) in
   frames, and only once the workers are idle or held at a gate.
+- **The glyph check reads every `\u{…}` in the app's sources, tests too.** A test string with
+  U+0085 failed `glyph_coverage` ("no bundled glyph") although nothing draws it: the
+  per-crate test runs before a commit don't include `tests/`. Use ASCII control characters
+  in test text, and run the whole `cargo test -p bankstander` before committing.

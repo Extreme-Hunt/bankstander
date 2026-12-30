@@ -803,7 +803,7 @@ mod tests {
     /// added, so it can't block a save or reach the game's files.
     #[test]
     fn control_characters_are_refused() {
-        for text in ["Rune\npouch", "Rune\tpouch", "a\rb", "x\u{7}", "x\u{85}"] {
+        for text in ["Rune\npouch", "Rune\tpouch", "a\rb", "x\u{7}", "x\u{1b}"] {
             assert_eq!(unencodable_note(text).as_deref(), Some(CONTROL_NOTE), "{text:?}");
         }
         assert_eq!(CONTROL_NOTE, "A line break, tab or other control character can't be used.");
