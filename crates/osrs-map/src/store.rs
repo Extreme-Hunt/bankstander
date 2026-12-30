@@ -7,7 +7,8 @@
 //! `version.txt`, `good <id>` and maybe `previous <id>`; `whole.txt`, the last whole-map
 //! download (see [`Store::drop_old`]). A file is written only once it decodes; a cached
 //! file that doesn't (its CRC, its container, its shape) is deleted and fetched once
-//! again. Every write is atomic ([`osrs_sync::write_atomic`]); a file read is dated afresh
+//! again. A file is fetched by one caller at a time (a second waits, then reads it). Every
+//! write is atomic ([`osrs_sync::write_atomic`]); a file read is dated afresh
 //! once a day old, and [`Store::prune`] deletes the files no version in use needs, then
 //! keeps the newest [`CACHE_CAP`] bytes.
 //!
@@ -19,7 +20,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use osrs_js5::{check_crc, decode_container, djb2, GroupInfo, Js5Error, OpenRs2, RefTable};
@@ -178,11 +179,30 @@ pub struct Store {
     /// deleted ([`Store::drop_old`], [`Store::prune`]), so a deletion never goes by a
     /// version.txt that is being replaced, nor deletes what a version being adopted fetched.
     files: Mutex<()>,
+    /// The files being fetched: a second caller wanting one (the whole-map download and the
+    /// map view on one region, say) waits for the first, then reads it from disk; two
+    /// writes of one file would collide on its temporary name.
+    fetching: Mutex<HashSet<PathBuf>>,
+    /// Signalled as each fetch in `fetching` ends.
+    fetched: Condvar,
+    /// Tests: callers waiting for another's fetch.
+    #[cfg(test)]
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl Store {
     pub fn new(cache_dir: &Path, fetch: Arc<dyn Fetch>) -> Store {
-        Store { dir: cache_dir.join("map"), fetch, built: Mutex::default(), refused: Mutex::default(), files: Mutex::default() }
+        Store {
+            dir: cache_dir.join("map"),
+            fetch,
+            built: Mutex::default(),
+            refused: Mutex::default(),
+            files: Mutex::default(),
+            fetching: Mutex::default(),
+            fetched: Condvar::new(),
+            #[cfg(test)]
+            waiting: Default::default(),
+        }
     }
 
     /// The versions to draw from: the good and previous ones of `version.txt`, and
@@ -549,6 +569,12 @@ impl Store {
             .collect()
     }
 
+    /// Tests: callers waiting for another's fetch of the same file.
+    #[cfg(test)]
+    fn waiting_for_test(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Index `index`'s reference table of cache `id`.
     fn reference_table(&self, id: u32, index: u32) -> Result<RefTable, MapError> {
         let path = self.dir.join("ref").join(ref_name(id, index));
@@ -563,7 +589,9 @@ impl Store {
 
     /// The container at `path` (checked against `info`'s CRC, when it has one),
     /// decompressed and read with `decode`; a cached one that fails is deleted and
-    /// fetched once again. A fetched one is written once it decodes.
+    /// fetched once again. A fetched one is written once it decodes. One fetch of a file at
+    /// a time: a caller finding it being fetched waits, then reads it (or, that fetch
+    /// failed, fetches it itself).
     fn cached<T>(
         &self,
         path: &Path,
@@ -577,20 +605,42 @@ impl Store {
             }
             decode(&decode_container(raw)?)
         };
-        if let Ok(raw) = std::fs::read(path) {
-            match open(&raw) {
-                Ok(t) => {
-                    touch(path, SystemTime::now());
-                    return Ok(t);
-                }
-                Err(e) => {
-                    log::warn!("map: {}: {e}; fetching it again", path.display());
-                    if let Err(e) = std::fs::remove_file(path) {
-                        log::warn!("map: deleting {}: {e}", path.display());
+        loop {
+            if let Ok(raw) = std::fs::read(path) {
+                match open(&raw) {
+                    Ok(t) => {
+                        touch(path, SystemTime::now());
+                        return Ok(t);
+                    }
+                    Err(e) => {
+                        log::warn!("map: {}: {e}; fetching it again", path.display());
+                        if let Err(e) = std::fs::remove_file(path) {
+                            log::warn!("map: deleting {}: {e}", path.display());
+                        }
                     }
                 }
             }
+            let mut fetching = lock(&self.fetching);
+            if !fetching.contains(path) {
+                fetching.insert(path.to_path_buf());
+                break;
+            }
+            #[cfg(test)]
+            self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let fetching = self.fetched.wait_while(fetching, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner());
+            #[cfg(test)]
+            self.waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            drop(fetching);
         }
+        /// Takes `path` out of the files being fetched however the fetch ends.
+        struct Fetching<'a>(&'a Store, &'a Path);
+        impl Drop for Fetching<'_> {
+            fn drop(&mut self) {
+                lock(&self.0.fetching).remove(self.1);
+                self.0.fetched.notify_all();
+            }
+        }
+        let _fetching = Fetching(self, path);
         let raw = fetch()?;
         let t = open(&raw)?;
         if let Err(e) = osrs_sync::write_atomic(path, &raw) {
@@ -1042,6 +1092,66 @@ mod tests {
         assert!(matches!(s.find_region(&vs, 50, 50).unwrap(), Found::Here { older: false, .. }));
         assert_eq!((fetch.requests_to(5) - before.0, fetch.requests_to(255) - before.1), (1, 1));
         assert_eq!(std::fs::read(&region).unwrap(), good, "written again whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Region 51_50's requests wait until the test opens them; `entered` counts them.
+    struct HeldRegion {
+        inner: Arc<FakeFetch>,
+        open: Mutex<bool>,
+        changed: std::sync::Condvar,
+        entered: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fetch for HeldRegion {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, Js5Error> {
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+            if index == MAPS && g.id == region_id(51, 50) {
+                self.entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let open = self.open.lock().unwrap();
+                let (open, _) = self.changed.wait_timeout_while(open, Duration::from_secs(10), |o| !*o).unwrap();
+                assert!(*open, "never let through");
+            }
+            self.inner.group(cache, index, g)
+        }
+    }
+
+    /// The whole-map download and the map view wanting one region at once: it is fetched
+    /// once, the second caller waiting for the first and reading its file (two writes of
+    /// one file collided on its temporary name, a false "couldn't save").
+    #[test]
+    fn a_group_wanted_twice_at_once_is_fetched_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tmp_dir("once");
+        let inner = Arc::new(FakeFetch::new());
+        inner.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0)]);
+        let fetch = Arc::new(HeldRegion { inner: inner.clone(), open: Mutex::new(false), changed: std::sync::Condvar::new(), entered: Default::default() });
+        let s = Arc::new(Store::new(&dir, fetch.clone()));
+        let vs = s.versions(Some(7)).unwrap();
+        let base = inner.requests_to(5);
+        let find = || {
+            let (s, vs) = (s.clone(), vs.clone());
+            std::thread::spawn(move || s.find_region(&vs, 51, 50))
+        };
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let first = find();
+        wait("the first request held", &|| fetch.entered.load(SeqCst) == 1);
+        let second = find();
+        wait("the second caller waiting or asking", &|| s.waiting_for_test() == 1 || fetch.entered.load(SeqCst) == 2);
+        *fetch.open.lock().unwrap() = true;
+        fetch.changed.notify_all();
+        for t in [first, second] {
+            assert!(matches!(t.join().unwrap(), Ok(Found::Here { older: false, .. })));
+        }
+        assert_eq!((fetch.entered.load(SeqCst), inner.requests_to(5) - base), (1, 1), "fetched once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
