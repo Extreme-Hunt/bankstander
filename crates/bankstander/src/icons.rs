@@ -17,6 +17,8 @@ use eframe::egui;
 use osrs_items::{IconError, ItemDb};
 use osrs_sync::write_atomic;
 
+use crate::backoff::Backoff;
+
 const WORKERS: usize = 4;
 /// A failed icon is asked for again after this long (it may have been offline).
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -260,6 +262,19 @@ enum Loaded {
     /// A file-only job: the file is cached.
     Cached,
     Failed(IconError),
+    /// Its request failed (offline, or an error answer): the [`Backoff`] logs the first of
+    /// a spell, so this one isn't.
+    Offline(String),
+    /// Its request was held back: offline, another icon's will find out when it is over.
+    Held,
+}
+
+/// How an icon's request went, as a worker saw it.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    No,
+    Failed,
+    Held,
 }
 
 pub struct Icons {
@@ -278,6 +293,11 @@ pub struct Icons {
     dir: PathBuf,
     /// Ids whose cached file is known to be there.
     files: HashSet<i32>,
+    /// Offline, every worker's requests wait on this one (see [`Backoff`]).
+    backoff: Arc<Backoff>,
+    /// [`Backoff::recoveries`] when the icons last looked: a spell over since frees the
+    /// icons it held back.
+    recoveries: u64,
 }
 
 impl Icons {
@@ -290,11 +310,31 @@ impl Icons {
     fn with_fetch(cache_dir: &Path, fetch: Fetch, workers: usize) -> Icons {
         let (done_tx, done) = channel::<(i32, Done<Loaded>)>();
         let dir = cache_dir.to_path_buf();
-        let pool = Pool::start(workers, done_tx, move |id, decode| match load_or_fetch(&dir, id, fetch, SystemTime::now()) {
-            Ok(img) if decode => Loaded::Image(img),
-            Ok(_) if cache_path(&dir, id).is_file() => Loaded::Cached,
-            Ok(_) => Loaded::Failed(IconError::Failed("not cached".into())),
-            Err(e) => Loaded::Failed(e),
+        let backoff = Arc::new(Backoff::default());
+        let shared = backoff.clone();
+        let pool = Pool::start(workers, done_tx, move |id, decode| {
+            // Every request waits on the one backoff: offline, one goes out each wait.
+            // RuneLite's 404 reached it; any other failure counts as offline, as the map's.
+            let asked = std::cell::Cell::new(Asked::No);
+            let fetch = |id| {
+                let held = || {
+                    asked.set(Asked::Held);
+                    IconError::Failed("held back while offline".into())
+                };
+                let r = shared.request("item icons", || fetch(id), |e| matches!(e, IconError::Failed(_)), held);
+                if r.is_err() && asked.get() == Asked::No {
+                    asked.set(Asked::Failed);
+                }
+                r
+            };
+            match (load_or_fetch(&dir, id, fetch, SystemTime::now()), asked.get()) {
+                (Ok(img), _) if decode => Loaded::Image(img),
+                (Ok(_), _) if cache_path(&dir, id).is_file() => Loaded::Cached,
+                (Ok(_), _) => Loaded::Failed(IconError::Failed("not cached".into())),
+                (Err(_), Asked::Held) => Loaded::Held,
+                (Err(IconError::Failed(e)), Asked::Failed) => Loaded::Offline(e),
+                (Err(e), _) => Loaded::Failed(e),
+            }
         });
         Icons {
             pool,
@@ -306,6 +346,8 @@ impl Icons {
             missing: HashSet::new(),
             dir: cache_dir.to_path_buf(),
             files: HashSet::new(),
+            backoff,
+            recoveries: 0,
         }
     }
 
@@ -403,6 +445,13 @@ impl Icons {
             self.frame = frame;
             self.pool.now(frame);
         }
+        // A spell over: the icons it held back (or that failed in it) are asked again
+        // now, not each after its own wait.
+        let recoveries = self.backoff.recoveries();
+        if recoveries != self.recoveries {
+            self.recoveries = recoveries;
+            self.failed.clear();
+        }
         while let Ok((id, result)) = self.done.try_recv() {
             self.pending.remove(&id);
             let result = match result {
@@ -424,6 +473,13 @@ impl Icons {
                 }
                 Loaded::Failed(IconError::Failed(e)) => {
                     log::warn!("icon {id}: {e}");
+                    self.failed.insert(id, Instant::now());
+                }
+                Loaded::Offline(e) => {
+                    log::debug!("icon {id}: {e}");
+                    self.failed.insert(id, Instant::now());
+                }
+                Loaded::Held => {
                     self.failed.insert(id, Instant::now());
                 }
             }
@@ -755,9 +811,55 @@ mod tests {
         }
         settle(&mut icons, &ctx);
         assert!(ids.iter().all(|id| icons.failed.contains_key(id)), "each marked failed");
+        // A request that panicked counts as one that failed (the backoff can't tell it
+        // reached RuneLite): once its wait is over, the workers load others.
+        icons.backoff.backdate(RETRY_AFTER);
         assert!(icons.texture(&ctx, &db, 995).is_none());
         settle(&mut icons, &ctx);
         assert!(icons.texture(&ctx, &db, 995).is_some(), "the workers still load icons");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Offline, one icon's request finds out and the others wait without asking (one try
+    /// each [`RETRY_AFTER`], shared, as the map's): not a request (and a log line) per icon
+    /// every 30 s. Once a try gets through, the icons held back are asked again at once.
+    #[test]
+    fn offline_icons_share_one_backoff() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn flaky(_: i32) -> Result<Vec<u8>, IconError> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            if !ONLINE.load(Ordering::SeqCst) {
+                return Err(IconError::Failed("offline".into()));
+            }
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+            Ok(png)
+        }
+        let dir = tmp_dir("icons-offline");
+        let mut icons = Icons::with_fetch(&dir, flaky, 1);
+        let ctx = egui::Context::default();
+        let ids: Vec<i32> = (1..=21).collect();
+        let db = ItemDb::from_items(ids.iter().map(|&id| osrs_items::Item { id, name: format!("Item {id}"), variant: false }).collect());
+        for &id in &ids[..20] {
+            assert!(icons.texture(&ctx, &db, id).is_none());
+        }
+        settle(&mut icons, &ctx);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "one request found out; the others were held");
+        assert!(ids[..20].iter().all(|id| icons.failed.contains_key(id)), "each waits");
+        // The wait over, another icon's try gets through: the icons held back are asked
+        // again at once, not after their own wait.
+        ONLINE.store(true, Ordering::SeqCst);
+        icons.backoff.backdate(RETRY_AFTER);
+        assert!(icons.texture(&ctx, &db, 21).is_none());
+        settle(&mut icons, &ctx);
+        assert!(icons.texture(&ctx, &db, 21).is_some());
+        for &id in &ids[..20] {
+            assert!(icons.texture(&ctx, &db, id).is_none());
+        }
+        settle(&mut icons, &ctx);
+        assert!(ids.iter().all(|&id| icons.texture(&ctx, &db, id).is_some()), "all loaded");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 22);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

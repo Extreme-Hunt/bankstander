@@ -595,7 +595,9 @@ below:
   +https://github.com/Extreme-Hunt/bankstander)`.
 - **RuneLite** (`static.runelite.net`), for an item shown whose icon isn't cached: `GET
   /cache/item/icon/<item id>.png`, the same User-Agent. An item RuneLite has no icon for
-  is asked about again after a week.
+  is asked about again after a week. After a failure (offline) no icon is asked for half a
+  minute, then one each half minute, whichever icons are shown; once one gets through the
+  rest are asked at once.
 - **OpenRS2** (`archive.openrs2.org`), when the fonts or the game menus are built
   (Refresh, Build, Update, the first start's Build) and at the menus' weekly check: `GET
   /caches.json`, the list of caches (the weekly check adds `If-None-Match` and
