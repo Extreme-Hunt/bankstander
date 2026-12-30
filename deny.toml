@@ -26,12 +26,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
     { id = "RUSTSEC-2026-0371", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
     { id = "RUSTSEC-2026-0372", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
-    # zbus before 6.9 stops reading a connection at a header field it doesn't know
-    # (2026-12-27). Linux only, via accesskit_unix (^5.19 in its newest, 0.24.2), so no
-    # upgrade yet. Bankstander is a client on the session's accessibility bus: a peer that
-    # can already send on the user's own session bus could cut its screen-reader link;
-    # files and data are not reached. Remove when accesskit moves to zbus 6.9 or later.
-    { id = "RUSTSEC-2026-0724", reason = "Linux only, via accesskit_unix (zbus ^5.19); screen-reader link only, no upgrade yet" },
 ]
 
 [licenses]
