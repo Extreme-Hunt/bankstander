@@ -38,7 +38,10 @@
 //! Settings › Map downloads the whole map ([`DrawnMap::download_all`]): every region of
 //! the good version, one at a time, as background jobs of the fetch workers, taken only
 //! when no job of the map's is queued and another worker stays idle, so a region the map
-//! asks for always finds a worker free. Its requests go through the same [`Backoff`]:
+//! asks for always finds a worker free; a job wanting a file another job is fetching
+//! waits for it a few seconds at most (`osrs_map::store::FETCH_PATIENCE`), then is offline
+//! (the map view's region asked again later), so a hanging download request never holds
+//! the map's worker too. Its requests go through the same [`Backoff`]:
 //! offline it stops, as it does when a file can't be saved; a tap goes on from what is on
 //! disk, the region it stopped at last. A region failing with the network up (its bytes
 //! never match their checksum) is tried again at the run's end, then left out. A newer version adopted meanwhile plans it again. Done, what the good version doesn't
@@ -403,6 +406,9 @@ pub struct DrawnMap {
     pruned: bool,
     /// The last frame a region from the previous version was shown in.
     older_in: Option<u64>,
+    /// How long a job waits for another job's fetch of a file it wants: past it, offline
+    /// ([`std::time::Duration::from_secs(4)`]; shorter in tests).
+    patience: std::time::Duration,
     /// Tests: how many times each region was decoded.
     #[cfg(test)]
     decoded: HashMap<Rx, usize>,
@@ -438,6 +444,7 @@ impl DrawnMap {
             versions: None,
             versions_due: true,
             versions_asked: false,
+            patience: osrs_map::store::FETCH_PATIENCE,
             versions_failed: None,
             fetching: HashMap::new(),
             region_used: HashMap::new(),
@@ -663,7 +670,7 @@ impl DrawnMap {
             return;
         }
         let gated: Arc<dyn osrs_map::Fetch> = Arc::new(Gated { inner: Arc::clone(&self.fetch), backoff: Arc::clone(&self.backoff) });
-        let store = Arc::new(Store::new(&self.dir, gated));
+        let store = Arc::new(Store::new(&self.dir, gated).with_patience(self.patience));
         let (tx, fetched) = channel();
         let (shared, backoff, newest, job_store) = (Arc::clone(&self.shared), Arc::clone(&self.backoff), Arc::clone(&self.newest), Arc::clone(&store));
         let job = move |job, _| {
@@ -2459,12 +2466,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The first request for region `group` waits at `gate`; `held` says it is waiting.
+    /// The first request for region `group` waits at `gate`; `held` says it is waiting;
+    /// `asked` counts its requests.
     struct HeldAt {
         inner: Arc<FakeFetch>,
         gate: &'static Gate,
         held: &'static std::sync::atomic::AtomicBool,
         group: u32,
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl osrs_map::Fetch for HeldAt {
@@ -2473,6 +2482,7 @@ mod tests {
         }
         fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
             if index == 5 && g.id == self.group {
+                self.asked.fetch_add(1, Ordering::SeqCst);
                 self.held.store(true, Ordering::SeqCst);
                 self.gate.pass();
             }
@@ -2489,7 +2499,7 @@ mod tests {
         let dir = tmp_dir("download-view");
         let inner = seven_regions();
         Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
-        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(51, 50) });
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(51, 50), asked: Default::default() });
         let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
         let ctx = egui::Context::default();
         m.download_all(&ctx);
@@ -2503,6 +2513,38 @@ mod tests {
         assert_eq!(m.download_progress(&ctx).2, DownloadState::Running);
         GATE.open();
         assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the download's request for a region hangs, the map view asking for that
+    /// region waits for it only so long: then the region is offline for now (asked again
+    /// later) and the worker is free, so another region still draws. The region is
+    /// fetched once in all (MP-1, round 5).
+    #[test]
+    fn the_map_view_waits_only_so_long_for_the_downloads_fetch_of_its_region() {
+        static GATE: Gate = Gate::new();
+        static HELD: AtomicBool = AtomicBool::new(false);
+        let dir = tmp_dir("download-same-region");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(51, 50), asked: Default::default() });
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        m.patience = std::time::Duration::from_millis(200);
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        wait_until("the download's request held", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx);
+            HELD.load(Ordering::SeqCst)
+        });
+        let state = show(&mut m, &ctx, key(51, 50), 4.0, whole(51, 50));
+        assert!(matches!(state, RegionState::Offline), "{} while the download's request hangs", name(&state));
+        let state = show(&mut m, &ctx, key(55, 50), 4.0, whole(55, 50));
+        assert!(pieces(&state).is_some_and(|p| !p.is_empty()), "{}: the worker is free", name(&state));
+        assert_eq!(m.download_progress(&ctx).2, DownloadState::Running);
+        GATE.open();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 1, "51_50 fetched once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2552,7 +2594,7 @@ mod tests {
         let dir = tmp_dir("download-busy");
         let inner = seven_regions();
         Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
-        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(55, 50) });
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(55, 50), asked: Default::default() });
         let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
         let ctx = egui::Context::default();
         wait_until("the map's region job held", || {

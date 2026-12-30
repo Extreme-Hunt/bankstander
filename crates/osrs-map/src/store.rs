@@ -168,6 +168,12 @@ pub enum Found {
     Absent,
 }
 
+/// How long a caller of [`Store`] waits for another caller's fetch of the same file: a
+/// fetch takes well under a second, so a longer one hangs (a network just left) and the
+/// caller rather says it is offline, freeing its worker, than waits as long as the
+/// request's own timeouts (MP-1, round 5).
+pub const FETCH_PATIENCE: Duration = Duration::from_secs(4);
+
 /// The map's data on disk, fetched with a [`Fetch`] when missing.
 pub struct Store {
     /// `<cache>/map`.
@@ -183,10 +189,13 @@ pub struct Store {
     files: Mutex<()>,
     /// The files being fetched: a second caller wanting one (the whole-map download and the
     /// map view on one region, say) waits for the first, then reads it from disk; two
-    /// writes of one file would collide on its temporary name.
+    /// writes of one file would collide on its temporary name. It waits `patience` at
+    /// most, then is offline without touching the file.
     fetching: Mutex<HashSet<PathBuf>>,
     /// Signalled as each fetch in `fetching` ends.
     fetched: Condvar,
+    /// How long a caller waits for another's fetch of a file it wants ([`FETCH_PATIENCE`]).
+    patience: Duration,
     /// Tests: callers waiting for another's fetch.
     #[cfg(test)]
     waiting: std::sync::atomic::AtomicUsize,
@@ -205,11 +214,18 @@ impl Store {
             files: Mutex::default(),
             fetching: Mutex::default(),
             fetched: Condvar::new(),
+            patience: FETCH_PATIENCE,
             #[cfg(test)]
             waiting: Default::default(),
             #[cfg(test)]
             bad_read: Mutex::default(),
         }
+    }
+
+    /// This store with callers waiting `patience` for another's fetch ([`FETCH_PATIENCE`]
+    /// otherwise).
+    pub fn with_patience(self, patience: Duration) -> Store {
+        Store { patience, ..self }
     }
 
     /// The versions to draw from: the good and previous ones of `version.txt`, and
@@ -663,6 +679,8 @@ impl Store {
                 }
             }
         };
+        // Another caller's fetch is waited for until then, at most: past it, offline.
+        let deadline = std::time::Instant::now() + self.patience;
         loop {
             if let Ok(t) = read() {
                 return Ok(t);
@@ -674,10 +692,15 @@ impl Store {
             }
             #[cfg(test)]
             self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let fetching = self.fetched.wait_while(fetching, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner());
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let (fetching, waited) = self.fetched.wait_timeout_while(fetching, left, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner());
             #[cfg(test)]
             self.waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             drop(fetching);
+            if waited.timed_out() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Err(MapError::Offline(format!("map file {name}: another fetch of it is taking long")));
+            }
         }
         /// Takes `path` out of the files being fetched however the fetch ends.
         struct Fetching<'a>(&'a Store, &'a Path);
@@ -1267,6 +1290,41 @@ mod tests {
         for t in [first, second] {
             assert!(matches!(t.join().unwrap(), Ok(Found::Here { older: false, .. })));
         }
+        assert_eq!((fetch.entered.load(SeqCst), inner.requests_to(5) - base), (1, 1), "fetched once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second caller waits only so long for another's fetch of the same file (one that
+    /// hangs on a network just left, say): then it is offline, without asking or touching
+    /// the file, and frees its worker; the first fetch still writes it, once (MP-1, round 5).
+    #[test]
+    fn a_wait_for_another_callers_fetch_runs_out() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tmp_dir("patience");
+        let inner = Arc::new(FakeFetch::new());
+        inner.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0)]);
+        let fetch = Arc::new(HeldRegion { inner: inner.clone(), open: Mutex::new(false), changed: std::sync::Condvar::new(), entered: Default::default() });
+        let s = Arc::new(Store::new(&dir, fetch.clone()).with_patience(Duration::from_millis(200)));
+        let vs = s.versions(Some(7)).unwrap();
+        let base = inner.requests_to(5);
+        let first = {
+            let (s, vs) = (s.clone(), vs.clone());
+            std::thread::spawn(move || s.find_region(&vs, 51, 50))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while fetch.entered.load(SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the first request held");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let asked = std::time::Instant::now();
+        let second = s.find_region(&vs, 51, 50);
+        assert!(matches!(second, Err(MapError::Offline(_))), "{second:?}");
+        assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+        assert_eq!(s.waiting_for_test(), 0);
+        *fetch.open.lock().unwrap() = true;
+        fetch.changed.notify_all();
+        assert!(matches!(first.join().unwrap(), Ok(Found::Here { older: false, .. })));
+        assert!(matches!(s.find_region(&vs, 51, 50), Ok(Found::Here { older: false, .. })), "read from disk");
         assert_eq!((fetch.entered.load(SeqCst), inner.requests_to(5) - base), (1, 1), "fetched once");
         let _ = std::fs::remove_dir_all(&dir);
     }
