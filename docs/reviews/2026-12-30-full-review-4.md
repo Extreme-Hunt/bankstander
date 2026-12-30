@@ -72,3 +72,13 @@ gathered in one place).
   checks and the demo); the manual changes, not the colour.
 - EL open question (game limits on duplicate tag names, name length, list sizes): no known
   limit beyond the 20 tags and 10×8 cells already enforced; not changed.
+- MP open question (the 40 MB cap after a game update): a whole map is about 12 MB (2,964
+  region groups of about 3.8 KB, and about 750 KB of tables and definitions a version); an
+  update adds the regions it changed (at most all of them, about 12 MB more), so the good
+  and previous versions together stay under about 25 MB. But the store holds more than two
+  versions when the prune can't tell what is unneeded: with the newest version refused
+  (the app's decoder behind a format change, when every region changes) each week's
+  refused version keeps its regions for the next try, and by the third such week the
+  store passes 40 MB. The cap then deleted the oldest files first, and those are the
+  drawn version's unchanged regions. Fixed (batch C): the cap never deletes a file the good
+  or previous version needs, only unneeded ones, and logs when the needed alone pass it.
