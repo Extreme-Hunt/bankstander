@@ -326,21 +326,20 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
         checks.extend(path.map(|p| (p, name, *data)));
     }
     let same_at: std::collections::HashSet<PathBuf> = checks.iter().zip(same_in_one_batch(fs, &checks)).filter(|(_, s)| *s).map(|(c, _)| c.0.clone()).collect();
-    let same = |p: &Path, _: &RelName, _: &[u8]| same_at.contains(p);
     let mut out: Vec<Option<Backed>> = vec![None; files.len()];
-    for (i, (name, data)) in files.iter().enumerate() {
+    for (i, (name, _)) in files.iter().enumerate() {
         let Some((kind, shape)) = cat.iter().find(|(_, s)| s.owns(name)) else { continue };
         if let Shape::One(_) = shape {
             // A one-file kind: the newest backup of this file.
             let newest = sets.iter().find_map(|s| s.files.iter().find(|f| f.name == *name).map(|f| f.path.clone()));
-            out[i] = newest.filter(|p| same(p, name, data)).map(|path| Backed { path, made: false });
+            out[i] = newest.filter(|p| same_at.contains(p)).map(|path| Backed { path, made: false });
         } else if files[..i].iter().all(|(n, _)| !shape.owns(n)) {
             // A folder-shaped kind, whole: the newest set holding it, if it holds exactly
             // these files with these bytes.
             let given: Vec<usize> = (i..files.len()).filter(|&j| shape.owns(&files[j].0)).collect();
             let Some(newest) = sets.iter().find(|s| s.recorded.contains(kind)) else { continue };
             let held: Vec<&BackupFile> = newest.files.iter().filter(|f| f.kind == *kind).collect();
-            let found: Option<Vec<PathBuf>> = given.iter().map(|&j| held.iter().find(|f| f.name == files[j].0 && same(&f.path, &files[j].0, files[j].1)).map(|f| f.path.clone())).collect();
+            let found: Option<Vec<PathBuf>> = given.iter().map(|&j| held.iter().find(|f| f.name == files[j].0 && same_at.contains(&f.path)).map(|f| f.path.clone())).collect();
             if let Some(paths) = found.filter(|_| held.len() == given.len()) {
                 for (j, path) in given.into_iter().zip(paths) {
                     out[j] = Some(Backed { path, made: false });
