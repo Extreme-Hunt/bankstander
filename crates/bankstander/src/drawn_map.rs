@@ -38,7 +38,7 @@
 //! Settings › Map downloads the whole map ([`DrawnMap::download_all`]): every region of
 //! the good version, one at a time, as background jobs of the fetch workers, taken only
 //! when no job of the map's is queued and another worker stays idle, so a region the map
-//! asks for always finds a worker free; a job wanting a file another job is fetching
+//! asks for always finds a worker free; a job wanting a region another job is fetching
 //! waits for it a few seconds at most (`osrs_map::store::FETCH_PATIENCE`), then is offline
 //! (the map view's region asked again later), so a hanging download request never holds
 //! the map's worker too. Its requests go through the same [`Backoff`]:

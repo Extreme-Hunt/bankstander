@@ -168,7 +168,8 @@ pub enum Found {
     Absent,
 }
 
-/// How long a caller of [`Store`] waits for another caller's fetch of the same file: a
+/// How long a caller of [`Store`] waits for another caller's fetch of the same region
+/// group (index 5; tables and definitions, up to MBs, are waited for whole): a region's
 /// fetch takes well under a second, so a longer one hangs (a network just left) and the
 /// caller rather says it is offline, freeing its worker, than waits as long as the
 /// request's own timeouts (MP-1, round 5).
@@ -193,12 +194,13 @@ pub struct Store {
     files: Mutex<()>,
     /// The files being fetched: a second caller wanting one (the whole-map download and the
     /// map view on one region, say) waits for the first, then reads it from disk; two
-    /// writes of one file would collide on its temporary name. It waits `patience` at
-    /// most, then is offline without touching the file.
+    /// writes of one file would collide on its temporary name. A region group is waited
+    /// for `patience` at most, then the caller is offline without touching the file.
     fetching: Mutex<HashSet<PathBuf>>,
     /// Signalled as each fetch in `fetching` ends.
     fetched: Condvar,
-    /// How long a caller waits for another's fetch of a file it wants ([`FETCH_PATIENCE`]).
+    /// How long a caller waits for another's fetch of a region group it wants
+    /// ([`FETCH_PATIENCE`]); other files are waited for as long as they take.
     patience: Duration,
     /// The version `read.txt` was last written for by this store (appended to then), and
     /// whether a failed write was logged.
@@ -693,13 +695,15 @@ impl Store {
     /// Index `index`'s reference table of cache `id`.
     fn reference_table(&self, id: u32, index: u32) -> Result<RefTable, MapError> {
         let path = self.dir.join("ref").join(ref_name(id, index));
-        self.cached(&path, None, || self.fetch.reference_table(id, index), |b| Ok(RefTable::parse(b)?))
+        self.cached(&path, None, None, || self.fetch.reference_table(id, index), |b| Ok(RefTable::parse(b)?))
     }
 
     /// Group `info` of index `index` (of cache `id`), decompressed and read with `decode`.
     fn group<T>(&self, id: u32, index: u32, info: &GroupInfo, decode: impl Fn(&[u8]) -> Result<T, MapError>) -> Result<T, MapError> {
         let path = self.dir.join("groups").join(group_name(index, info.id, info.crc));
-        self.cached(&path, Some(info), || self.fetch.group(id, index, info), decode)
+        // Only a region (a few KB) is waited for so long: tables and definitions can be MBs.
+        let patience = (index == MAPS).then_some(self.patience);
+        self.cached(&path, Some(info), patience, || self.fetch.group(id, index, info), decode)
     }
 
     /// The container at `path` (checked against `info`'s CRC, when it has one),
@@ -711,6 +715,7 @@ impl Store {
         &self,
         path: &Path,
         info: Option<&GroupInfo>,
+        patience: Option<Duration>,
         fetch: impl FnOnce() -> Result<Vec<u8>, Js5Error>,
         decode: impl Fn(&[u8]) -> Result<T, MapError>,
     ) -> Result<T, MapError> {
@@ -740,8 +745,9 @@ impl Store {
                 }
             }
         };
-        // Another caller's fetch is waited for until then, at most: past it, offline.
-        let deadline = std::time::Instant::now() + self.patience;
+        // Another caller's fetch is waited for until then, at most (`patience`; none: as
+        // long as it takes): past it, offline.
+        let deadline = patience.map(|p| std::time::Instant::now() + p);
         loop {
             if let Ok(t) = read() {
                 return Ok(t);
@@ -753,12 +759,18 @@ impl Store {
             }
             #[cfg(test)]
             self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let (fetching, waited) = self.fetched.wait_timeout_while(fetching, left, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner());
+            let (fetching, timed_out) = match deadline {
+                Some(d) => {
+                    let left = d.saturating_duration_since(std::time::Instant::now());
+                    let (f, waited) = self.fetched.wait_timeout_while(fetching, left, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner());
+                    (f, waited.timed_out())
+                }
+                None => (self.fetched.wait_while(fetching, |f| f.contains(path)).unwrap_or_else(|e| e.into_inner()), false),
+            };
             #[cfg(test)]
             self.waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             drop(fetching);
-            if waited.timed_out() {
+            if timed_out {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 return Err(MapError::Offline(format!("map file {name}: another fetch of it is taking long")));
             }
@@ -1387,6 +1399,63 @@ mod tests {
         assert!(matches!(first.join().unwrap(), Ok(Found::Here { older: false, .. })));
         assert!(matches!(s.find_region(&vs, 51, 50), Ok(Found::Here { older: false, .. })), "read from disk");
         assert_eq!((fetch.entered.load(SeqCst), inner.requests_to(5) - base), (1, 1), "fetched once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first reference-table request of cache 7 waits until `open`.
+    struct HeldTable {
+        inner: Arc<FakeFetch>,
+        open: Mutex<bool>,
+        changed: std::sync::Condvar,
+        entered: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fetch for HeldTable {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, Js5Error> {
+            if self.entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                let open = self.open.lock().unwrap();
+                let (open, _) = self.changed.wait_timeout_while(open, Duration::from_secs(10), |o| !*o).unwrap();
+                assert!(*open, "never let through");
+            }
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+            self.inner.group(cache, index, g)
+        }
+    }
+
+    /// Only a region group's wait is bounded: tables and definitions (up to MBs, slow on a
+    /// slow link) are waited for whole, so building a version alongside another caller
+    /// never ends offline while the network is up (round-5 review, Minor 2).
+    #[test]
+    fn a_wait_for_a_table_is_not_bounded() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tmp_dir("patience-table");
+        let inner = Arc::new(FakeFetch::new());
+        inner.add_cache(7, &def_groups(), &[plain(50, 50, 0)]);
+        let fetch = Arc::new(HeldTable { inner: inner.clone(), open: Mutex::new(false), changed: std::sync::Condvar::new(), entered: Default::default() });
+        let s = Arc::new(Store::new(&dir, fetch.clone()).with_patience(Duration::from_millis(50)));
+        let build = || {
+            let s = s.clone();
+            std::thread::spawn(move || s.version(7).map(|v| v.cache_id))
+        };
+        let first = build();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while fetch.entered.load(SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the first table request held");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let second = build();
+        while s.waiting_for_test() == 0 {
+            assert!(std::time::Instant::now() < deadline, "the second caller waiting");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Well past the patience.
+        std::thread::sleep(Duration::from_millis(300));
+        *fetch.open.lock().unwrap() = true;
+        fetch.changed.notify_all();
+        assert_eq!(first.join().unwrap().unwrap(), 7);
+        assert_eq!(second.join().unwrap().unwrap(), 7, "waited, not offline");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
