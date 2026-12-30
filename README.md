@@ -22,12 +22,12 @@ https://github.com/user-attachments/assets/0906355d-f711-4341-8603-148bce764f4e
   <tr>
     <td><img src="docs/screenshots/bank.png" width="260" alt="Bank: a bank tag's tabs down the side and its layout as a grid"></td>
     <td><img src="docs/screenshots/ground.png" width="260" alt="Ground: the hidden ground items, searchable"></td>
-    <td><img src="docs/screenshots/settings.png" width="260" alt="Settings: font, interface size and item labels"></td>
+    <td><img src="docs/screenshots/highlights.png" width="260" alt="Highlights: a tile marker open on the map, the account's other markers around it and its floors above"></td>
   </tr>
   <tr>
     <td align="center">Bank tags and layouts</td>
     <td align="center">Hidden ground items</td>
-    <td align="center">Settings</td>
+    <td align="center">Tile markers on the map</td>
   </tr>
 </table>
 

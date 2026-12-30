@@ -76,7 +76,7 @@ fn tab_label(h: &AppHarness, name: &str) -> String {
     label
 }
 
-fn to_markers(h: &mut AppHarness) {
+pub(super) fn to_markers(h: &mut AppHarness) {
     let label = tab_label(h, "Tile markers");
     press_label(h, &label);
     h.run_steps(2);
@@ -813,7 +813,7 @@ fn step_until_painted(h: &mut AppHarness, text: &str, shown: bool) {
 /// as soon as part of it is in: the review PNGs want it whole), then past
 /// [`STRIP_SETTLE`], so that any strip its regions call for shows (and none checked
 /// absent could still come).
-fn settle_map(h: &mut AppHarness) {
+pub(super) fn settle_map(h: &mut AppHarness) {
     crate::test_support::wait_until("the map settled", || {
         h.run_steps(1);
         !app(h).drawn_map.busy()
