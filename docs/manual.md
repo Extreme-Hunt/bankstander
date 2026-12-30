@@ -509,7 +509,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   while the network is up is tried once more at the end, then left out: the rest comes
   in, the count stays one short and the map isn't called whole. When a file can't be
   written (the storage full), "Stopped: couldn't save the map files". Tapping again goes
-  on from what is on the device, as after Stop. How much is in is counted from what is on the device, so it is
+  on from what is on the device, as after Stop, without reading again the regions it
+  already read since the app started. How much is in is counted from what is on the device, so it is
   right after a restart too. Done, the line says "The whole map is on this device (game
   version 2807)" and everything that version doesn't use is deleted: the older game
   versions' reference tables and the region files they alone used (a region unchanged
