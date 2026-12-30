@@ -503,9 +503,13 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   already on the device cost nothing, and the map you look at goes first: the download
   takes one of the map's two fetch workers only while the other is idle, so a region the
   map asks for always finds one free. Nothing is drawn by it, so memory doesn't grow.
-  Offline (or when a region can't be fetched) it stops: "Stopped: offline. Downloaded so
-  far is kept"; when a file can't be written (the storage full), "Stopped: couldn't save
-  the map files". Tapping again goes on from what is on the device, as after Stop. How much is in is counted from what is on the device, so it is
+  Offline (or when a region's request fails, as offline does) it stops: "Stopped: offline.
+  Downloaded so far is kept"; tapped again, that region is asked for last, so one region
+  OpenRS2 can't serve never holds back the rest. A region whose data comes back broken
+  while the network is up is tried once more at the end, then left out: the rest comes
+  in, the count stays one short and the map isn't called whole. When a file can't be
+  written (the storage full), "Stopped: couldn't save the map files". Tapping again goes
+  on from what is on the device, as after Stop. How much is in is counted from what is on the device, so it is
   right after a restart too. Done, the line says "The whole map is on this device (game
   version 2807)" and everything that version doesn't use is deleted: the older game
   versions' reference tables and the region files they alone used (a region unchanged
@@ -611,7 +615,8 @@ version, and nothing else unless said below:
   the whole map asks for every region of the game version not on the device this way, one
   at a time (about 3,000 requests, about 12 MB, for a first download; the checksum URL is
   the one OpenRS2 asks clients fetching many groups to use), after the map's own requests,
-  and stops at the first that fails for want of the network. A game
+  and stops at the first that fails for want of the network (that region asked for last
+  at the next tap). A game
   update fetches again only the regions that changed. Which version is the
   newest is what the menus' weekly check last found, however long ago, with nothing asked.
   Only with no check ever made (a fresh install) does the map ask for `/caches.json`

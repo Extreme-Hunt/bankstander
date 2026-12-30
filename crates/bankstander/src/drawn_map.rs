@@ -40,7 +40,8 @@
 //! when no job of the map's is queued and another worker stays idle, so a region the map
 //! asks for always finds a worker free. Its requests go through the same [`Backoff`]:
 //! offline it stops, as it does when a file can't be saved; a tap goes on from what is on
-//! disk. A newer version adopted meanwhile plans it again. Done, what the good version doesn't
+//! disk, the region it stopped at last. A region failing with the network up (its bytes
+//! never match their checksum) is tried again at the run's end, then left out. A newer version adopted meanwhile plans it again. Done, what the good version doesn't
 //! use is deleted (`Store::drop_old`). Its progress is in shared counters; what is on disk
 //! is counted on a thread of its own, reading only. Nothing is drawn by it.
 //!
@@ -153,6 +154,15 @@ struct Download {
     counting: bool,
     /// Plans made again since the tap, its download not coming out whole.
     replans: u8,
+    /// This run's failures of each region while the network was up (the server answered,
+    /// but its bytes don't match their checksum, say): tried again at the run's end once,
+    /// then left out.
+    failed: HashMap<Rx, u8>,
+    /// Regions left out of this run: it ends without calling the map whole.
+    left_out: BTreeSet<Rx>,
+    /// Regions that stopped or were left out of a run since the map was last whole:
+    /// planned last, so one that always fails never holds back the rest.
+    stuck: BTreeSet<Rx>,
 }
 
 impl Default for Download {
@@ -171,6 +181,9 @@ impl Default for Download {
             count_due: true,
             counting: false,
             replans: 0,
+            failed: HashMap::new(),
+            left_out: BTreeSet::new(),
+            stuck: BTreeSet::new(),
         }
     }
 }
@@ -184,6 +197,8 @@ impl Download {
         self.planning = false;
         self.todo.clear();
         self.refused.clear();
+        self.failed.clear();
+        self.left_out.clear();
     }
 }
 
@@ -668,7 +683,10 @@ impl DrawnMap {
                         let found = found.unwrap_or_else(|_| Err(MapError::Refused(format!("reading region {rx}_{ry} panicked"))));
                         // Read from the good version but not on disk: its write failed.
                         let saved = !matches!(found, Ok(Found::Here { older: false, .. })) || vs.good.as_ref().is_some_and(|g| job_store.on_disk(g, rx, ry));
-                        (found, saved)
+                        // Offline with requests held back after it: the network is down
+                        // (or the server refuses this one), not only this region's bytes.
+                        let spell = backoff.spell.lock().unwrap_or_else(|e| e.into_inner()).failed_at.is_some();
+                        Got { found, saved, spell }
                     });
                     downloaded(&shared, &job_store, run, (rx, ry), on_disk, found);
                     Fetched::Downloaded
@@ -1103,10 +1121,12 @@ fn count_on_disk(dir: &Path, versions: Option<Versions>) -> (usize, usize, Downl
 fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>) {
     // A panic is a refusal: the download is never left running with nothing to run.
     let panicked = || MapError::Refused("planning the whole-map download panicked".into());
+    // Regions that stopped or were left out of a run before go last.
+    let stuck = lock(&shared.download).stuck.clone();
     let planned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vs.and_then(|vs| {
         let good = vs.good.clone().ok_or_else(|| MapError::Offline("no map version yet".into()))?;
         let known = store.whole().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused).unwrap_or_default();
-        let (mut missing, mut there) = (VecDeque::new(), Vec::new());
+        let (mut missing, mut there, mut last) = (VecDeque::new(), Vec::new(), Vec::new());
         let total = good.regions().len();
         for r in good.regions() {
             if known.contains(&r) {
@@ -1114,12 +1134,15 @@ fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>
             }
             if store.on_disk(&good, r.0, r.1) {
                 there.push((r, true));
+            } else if stuck.contains(&r) {
+                last.push((r, false));
             } else {
                 missing.push_back((r, false));
             }
         }
-        let done = total - missing.len();
+        let done = total - missing.len() - last.len();
         missing.extend(there);
+        missing.extend(last);
         Ok((vs, missing, known, done, total))
     })))
     .unwrap_or_else(|_| Err(panicked()));
@@ -1147,14 +1170,24 @@ fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>
     }
 }
 
+/// What a download job found of its region: the region or why not, whether its file is
+/// saved, and whether requests are held back after it (an offline spell).
+struct Got {
+    found: Result<Found, MapError>,
+    saved: bool,
+    spell: bool,
+}
+
 /// Region `r` of the download's run `run` was looked for (`None`: the run was over
-/// before), and saved or not: counted in (read, or refused by the good version); offline,
-/// put back and the download stopped; not saved (the disk full), put back and stopped
-/// too. The last done finishes the run.
-fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, found: Option<(Result<Found, MapError>, bool)>) {
+/// before): counted in (read, or refused by the good version); offline in a spell, put
+/// back and the download stopped, the region planned last at the next tap; offline with
+/// the network up (the server answered), tried again at the run's end, and left out after
+/// its second failure; not saved (the disk full), put back and stopped. The last done
+/// finishes the run.
+fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, got: Option<Got>) {
     let mut dl = lock(&shared.download);
     dl.in_flight -= 1;
-    let Some((found, saved)) = found.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
+    let Some(Got { found, saved, spell }) = got.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
     if !saved {
         log::warn!("map: the whole-map download stopped: region {}_{} couldn't be saved", r.0, r.1);
         dl.todo.push_front((r, on_disk));
@@ -1166,14 +1199,27 @@ fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, fo
         Ok(Found::Here { older: true, .. }) | Err(MapError::Refused(_)) => {
             dl.refused.insert(r);
         }
-        Err(MapError::Offline(e)) => {
+        Err(MapError::Offline(e)) if spell => {
             log::info!("map: the whole-map download stopped at region {}_{}: {e}", r.0, r.1);
+            dl.stuck.insert(r);
             dl.todo.push_front((r, on_disk));
             dl.state = DownloadState::Offline;
             return;
         }
+        Err(MapError::Offline(e)) => {
+            let failures = dl.failed.entry(r).or_default();
+            *failures += 1;
+            if *failures < 2 {
+                log::info!("map: the whole-map download tries region {}_{} again later: {e}", r.0, r.1);
+                dl.todo.push_back((r, on_disk));
+                return;
+            }
+            log::warn!("map: the whole-map download leaves region {}_{} out: {e}", r.0, r.1);
+            dl.left_out.insert(r);
+            dl.stuck.insert(r);
+        }
     }
-    if !on_disk {
+    if !on_disk && !dl.left_out.contains(&r) {
         dl.done += 1;
     }
     if dl.todo.is_empty() && dl.in_flight == 0 {
@@ -1186,8 +1232,15 @@ fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, fo
 /// the download is done.
 fn finish(shared: &Shared, store: &Store, run: u32) {
     let (vs, refused) = {
-        let dl = lock(&shared.download);
+        let mut dl = lock(&shared.download);
         let Some(vs) = dl.versions.clone().filter(|_| dl.run == run) else { return };
+        // Regions left out: not whole, nothing deleted; what is on disk is counted.
+        if !dl.left_out.is_empty() {
+            log::warn!("map: the whole-map download ended without {} region(s)", dl.left_out.len());
+            dl.restart(DownloadState::Idle);
+            dl.count_due = true;
+            return;
+        }
         (vs, dl.refused.clone())
     };
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.drop_old(&vs, &refused)))
@@ -1199,6 +1252,7 @@ fn finish(shared: &Shared, store: &Store, run: u32) {
     match (dropped, vs.good.as_ref()) {
         (Ok(true), Some(good)) => {
             dl.done = dl.total;
+            dl.stuck.clear();
             dl.restart(DownloadState::Done(good.cache_id));
         }
         // Not done: a tap tries again (and the next prune finishes a clean-up recorded).
@@ -2257,6 +2311,65 @@ mod tests {
         m.download_all(&ctx);
         assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
         assert_eq!(fetch.requests_to(5) - base, 1 + 5, "52_50 to 56_50 once each, after the failed try");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Region 52_50's group always comes back broken (its checksum wrong), or with `http`
+    /// always fails as a request does (a 404, or no network).
+    struct BadRegion {
+        inner: Arc<FakeFetch>,
+        http: bool,
+    }
+
+    impl osrs_map::Fetch for BadRegion {
+        fn reference_table(&self, cache: u32, index: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            self.inner.reference_table(cache, index)
+        }
+        fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            let mut bytes = self.inner.group(cache, index, g)?;
+            if index == 5 && g.id == region_id(52, 50) {
+                if self.http {
+                    return Err(osrs_js5::Js5Error::Http("404 Not Found".into()));
+                }
+                bytes.truncate(bytes.len() / 2);
+            }
+            Ok(bytes)
+        }
+    }
+
+    /// A region that fails every time while the network is up (its bytes never match their
+    /// checksum) doesn't stop the download there: it is tried again at the end of the run,
+    /// then left out; every other region comes in, and the map isn't called whole.
+    #[test]
+    fn a_region_failing_with_the_network_up_is_left_out() {
+        let dir = tmp_dir("download-bad-region");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let mut m = DrawnMap::new(&dir, Arc::new(BadRegion { inner: inner.clone(), http: false }), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let base = inner.requests_to(5);
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (6, 7, DownloadState::Idle), "all but 52_50 in");
+        assert_eq!(inner.requests_to(5) - base, 5 + 2, "51_50 and 53_50 to 56_50 once, 52_50 twice");
+        assert!(Store::new(&dir, no_network()).whole().is_none(), "not recorded whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A region whose request fails every time as offline (OpenRS2 answering 404 for it)
+    /// stops the download, as offline does; tapped again, it is asked for last, so every
+    /// other region comes in first.
+    #[test]
+    fn a_region_failing_offline_every_time_goes_last_on_the_next_tap() {
+        let dir = tmp_dir("download-404");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let mut m = DrawnMap::new(&dir, Arc::new(BadRegion { inner: inner.clone(), http: true }), newest(Some(7)));
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (2, 7, DownloadState::Offline), "50_50 and 51_50 in, stopped at 52_50");
+        m.backoff.backdate(RETRY_AFTER);
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (6, 7, DownloadState::Offline), "the others in, 52_50 last");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
