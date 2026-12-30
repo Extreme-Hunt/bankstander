@@ -370,6 +370,24 @@ fn too_large(size: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("it is too large to read ({size} bytes; the most is {} MiB)", MAX_READ / (1024 * 1024)))
 }
 
+/// A file a [`read_many_scripts`] command left for the next one: read, it would have
+/// taken the command past [`MAX_READ`] bytes in all.
+#[derive(Debug)]
+struct Deferred;
+
+impl std::fmt::Display for Deferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not read yet: its command had read as much as it may")
+    }
+}
+
+impl std::error::Error for Deferred {}
+
+/// Whether `e` is a file left for the next command ([`Deferred`]).
+fn is_deferred(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|i| i.is::<Deferred>())
+}
+
 /// A shell test that `$s` (a size `stat` printed) is over [`MAX_READ`]: by its digits
 /// first, so a size past the shell's integers (mksh's are 32-bit) is never compared.
 fn over_max_read() -> String {
@@ -539,18 +557,22 @@ fn not_run(e: &std::io::Error, what: &str) -> std::io::Error {
 /// `stat -c '%F|%s'` (which never follows a link) tells what it is: missing only when
 /// `stat` says "No such file or directory" (`T <i> M`, as `missing_check`), any other
 /// failure `T <i> E <stat's words>`, anything but a plain file `T <i> E not a plain file`;
-/// a plain file over [`MAX_READ`] prints `T <i> B <size>` and is not read, any other
-/// prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's exit code>`. Each file's piece ends `|| true`, so a file refused by its checks (even a
+/// a plain file over [`MAX_READ`] prints `T <i> B <size>` and is not read; one that would
+/// take the command's total (`__osrs_t`, from 0 in each command) past `MAX_READ` prints
+/// `T <i> W` and is left for the next command (a command's first file always fits); any
+/// other prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's exit
+/// code>`. Both sizes are at most `MAX_READ`, so their sum fits mksh's 32-bit integers. Each file's piece ends `|| true`, so a file refused by its checks (even a
 /// chunk's last) fails alone, never the command. Globbing is off, so error words are
 /// printed as they are. Externals: one `stat` and one `cat` per file. The size is cut from
 /// `stat`'s answer with `${e##*\|}`: Android's sh (mksh) reads a bare `|` in a pattern as
 /// "or", so `${e##*|}` there strips everything and the size comes out empty.
 fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
     let prefix = format!(
-        "set -f; T={token}; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
+        "set -f; T={token}; __osrs_t=0; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
          __osrs_r() {{ if ! e=$(LC_ALL=C stat -c '%F|%s' -- \"$2\" 2>&1); then case \"$e\" in *'No such file or directory'*) echo \"$T $1 M\";; \
          *) echo \"$T $1 E\" $e;; esac; return 0; fi; case \"$e\" in 'regular file|'*|'regular empty file|'*) ;; *) echo \"$T $1 E not a plain file\"; return 0;; esac; \
          s=${{e##*\\|}}; if {}; then echo \"$T $1 B $s\"; return 0; fi; \
+         if [ \"$__osrs_t\" -gt 0 ] && [ $((__osrs_t + s)) -gt {MAX_READ} ]; then echo \"$T $1 W\"; return 0; fi; __osrs_t=$((__osrs_t + s)); \
          echo \"$T $1 D $s\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; ",
         over_max_read()
     );
@@ -597,6 +619,7 @@ fn parse_read_many(paths: &[PathBuf], token: &str, success: bool, stdout: &[u8],
             "L" => Err(su_failure("su read failed", b"", SYMLINK)),
             "E" => Err(su_failure("su read failed", b"", rest)),
             "B" => Err(too_large(rest)),
+            "W" => Err(std::io::Error::other(Deferred)),
             "D" => {
                 let end_mark = format!("\n{token} {i} Z 0\n");
                 let whole = rest.parse::<usize>().ok().and_then(|size| {
@@ -2014,9 +2037,25 @@ impl Fs for RootFs {
     /// anew while it runs) is read again, those alone in one more batch, up to
     /// [`TORN_RETRIES`] times: still torn then, it is that error; gone by then, `NotFound`.
     fn read_many(&self, paths: &[PathBuf]) -> Vec<std::io::Result<Vec<u8>>> {
-        let read = |paths: &[PathBuf]| {
+        let once = |paths: &[PathBuf]| {
             let token = batch_token();
             self.batch(paths, |ask| read_many_scripts(ask, &token), |chunk, out| parse_read_many(chunk, &token, out.success(), &out.stdout, &out.stderr_text()), "su read failed")
+        };
+        // Files a command left for the next (it had read MAX_READ bytes) are asked again
+        // until none is left. Each command reads at least its first file, so this ends.
+        let read = |paths: &[PathBuf]| {
+            let mut got = once(paths);
+            for _ in 0..paths.len() {
+                let left: Vec<usize> = got.iter().enumerate().filter(|(_, r)| r.as_ref().is_err_and(is_deferred)).map(|(i, _)| i).collect();
+                if left.is_empty() {
+                    break;
+                }
+                let again = once(&left.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>());
+                for (i, r) in left.into_iter().zip(again) {
+                    got[i] = r;
+                }
+            }
+            got
         };
         let mut got = read(paths);
         for _ in 0..TORN_RETRIES {
@@ -3227,6 +3266,21 @@ mod tests {
         assert_eq!(got[1].as_ref().unwrap(), b"k");
         let e = interpret_read(false, Vec::new(), &format!("{TOO_LARGE} 20000000\n")).unwrap_err();
         assert_eq!((e.kind(), e.to_string()), (std::io::ErrorKind::FileTooLarge, "it is too large to read (20000000 bytes; the most is 16 MiB)".to_string()));
+    }
+
+    /// One command reads at most [`MAX_READ`] bytes in all: a file that would take its
+    /// chunk past that is left for the next command (`W`), never refused, and a chunk's
+    /// first file is always read (it is at most `MAX_READ` itself).
+    #[test]
+    fn a_batch_reads_at_most_max_read_in_all() {
+        let s = &read_many_scripts(&[PathBuf::from("/data/a.json"), PathBuf::from("/data/b.json")], "OSRS_REC_p")[0].1;
+        assert!(s.starts_with("set -f; T=OSRS_REC_p; __osrs_t=0; "), "the total starts afresh in each command: {s}");
+        assert!(s.contains(&format!("if [ \"$__osrs_t\" -gt 0 ] && [ $((__osrs_t + s)) -gt {MAX_READ} ]; then echo \"$T $1 W\"; return 0; fi; __osrs_t=$((__osrs_t + s)); ")), "{s}");
+        let paths = [PathBuf::from("/a"), PathBuf::from("/b")];
+        let got = parse_read_many(&paths, "T", true, b"T 0 D 1\nk\nT 0 Z 0\nT 1 W\n", "");
+        assert_eq!(got[0].as_ref().unwrap(), b"k");
+        assert!(got[1].as_ref().is_err_and(is_deferred), "{:?}", got[1]);
+        assert!(!is_deferred(&too_large("1")));
     }
 
     #[test]
@@ -4882,6 +4936,17 @@ mod tests {
         let out = std::process::Command::new(shell).arg("-c").arg(format!("{stat_in}{no_cat}{}", read_script(&both[0]))).output().expect(shell);
         let one = interpret_read(out.status.success(), out.stdout, &String::from_utf8_lossy(&out.stderr));
         assert_eq!(one.as_ref().unwrap_err().kind(), std::io::ErrorKind::FileTooLarge, "{shell}: {one:?}");
+        // Two files that together pass MAX_READ: the second waits for the next command,
+        // both read whole.
+        let nine = 9 << 20;
+        for n in ["big1.json", "big2.json"] {
+            let made = std::process::Command::new(shell).arg("-c").arg(format!("head -c {nine} /dev/zero > {}", sh_quote(&format!("{root}/h/{n}")))).status();
+            assert!(made.is_ok_and(|s| s.success()), "{shell}");
+        }
+        let bigs = [p("h/big1.json"), p("h/big2.json")];
+        assert_eq!(read_many_scripts(&bigs, "OSRS_REC_b").len(), 1, "one chunk by its names");
+        let got = fs.read_many(&bigs);
+        assert!(got.iter().all(|r| r.as_ref().is_ok_and(|d| d.len() == nine)), "{shell}: {:?}", got.iter().map(|r| r.as_ref().map(Vec::len)).collect::<Vec<_>>());
         // Many files: several commands, all whole.
         fs.create_dir_all(&p("many")).unwrap();
         let made = std::process::Command::new(shell)
