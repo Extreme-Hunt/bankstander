@@ -314,7 +314,8 @@ impl Icons {
         let shared = backoff.clone();
         let pool = Pool::start(workers, done_tx, move |id, decode| {
             // Every request waits on the one backoff: offline, one goes out each wait.
-            // RuneLite's 404 reached it; any other failure counts as offline, as the map's.
+            // Only no answer counts as offline: RuneLite's 404, or another answer it gave
+            // (403, 503, a body over the cap), is that icon's alone.
             let asked = std::cell::Cell::new(Asked::No);
             let fetch = |id| {
                 let held = || {
@@ -471,7 +472,7 @@ impl Icons {
                     log::info!("icon {id}: RuneLite has none");
                     self.missing.insert(id);
                 }
-                Loaded::Failed(IconError::Failed(e)) => {
+                Loaded::Failed(IconError::Failed(e) | IconError::Refused(e)) => {
                     log::warn!("icon {id}: {e}");
                     self.failed.insert(id, Instant::now());
                 }
@@ -860,6 +861,36 @@ mod tests {
         settle(&mut icons, &ctx);
         assert!(ids.iter().all(|&id| icons.texture(&ctx, &db, id).is_some()), "all loaded");
         assert_eq!(CALLS.load(Ordering::SeqCst), 22);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An icon RuneLite answers for with an error (403, 503, too big) fails alone: it
+    /// starts no offline spell, so the other icons are still asked.
+    #[test]
+    fn an_icon_refused_by_runelite_fails_alone() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn one_bad(id: i32) -> Result<Vec<u8>, IconError> {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            if id == 1 {
+                return Err(IconError::Refused("RuneLite answered 503 Service Unavailable".into()));
+            }
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+            Ok(png)
+        }
+        let dir = tmp_dir("icons-refused");
+        let mut icons = Icons::with_fetch(&dir, one_bad, 1);
+        let ctx = egui::Context::default();
+        let ids: Vec<i32> = (1..=5).collect();
+        let db = ItemDb::from_items(ids.iter().map(|&id| osrs_items::Item { id, name: format!("Item {id}"), variant: false }).collect());
+        for &id in &ids {
+            assert!(icons.texture(&ctx, &db, id).is_none());
+        }
+        settle(&mut icons, &ctx);
+        assert!(icons.backoff.spell.lock().unwrap().failed_at.is_none(), "no offline spell");
+        assert!(icons.failed.contains_key(&1), "the refused one waits");
+        assert!(ids[1..].iter().all(|&id| icons.texture(&ctx, &db, id).is_some()), "the others loaded");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

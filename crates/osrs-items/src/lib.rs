@@ -440,7 +440,10 @@ pub fn icon_url(id: i32) -> String {
 pub enum IconError {
     /// RuneLite has no picture for the id (HTTP 404); asking again won't help.
     NotFound,
-    /// Anything else (offline, a server error, a broken read); worth trying again later.
+    /// RuneLite answered, but with no icon to use: another error status (403, 503) or a
+    /// body over the cap. Says nothing about the network; worth trying again later.
+    Refused(String),
+    /// No answer, or a read that broke (offline, a timeout); worth trying again later.
     Failed(String),
 }
 
@@ -448,7 +451,7 @@ impl std::fmt::Display for IconError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IconError::NotFound => write!(f, "RuneLite has no icon"),
-            IconError::Failed(e) => write!(f, "{e}"),
+            IconError::Refused(e) | IconError::Failed(e) => write!(f, "{e}"),
         }
     }
 }
@@ -469,11 +472,12 @@ fn icon_body(r: Result<Response, ureq::Error>) -> Result<Vec<u8>, IconError> {
     let resp = match r {
         Ok(resp) => resp,
         Err(ureq::Error::StatusCode(404)) => return Err(IconError::NotFound),
+        Err(ureq::Error::StatusCode(code)) => return Err(IconError::Refused(format!("RuneLite answered {}", status_text(code)))),
         Err(e) => return Err(IconError::Failed(format!("icon request failed: {e}"))),
     };
     body_capped(resp, MAX_ICON_BYTES).map_err(|e| match e {
         BodyError::Read(e) => IconError::Failed(format!("icon read failed: {e}")),
-        BodyError::TooBig(e) => IconError::Failed(format!("icon refused: {e}")),
+        BodyError::TooBig(e) => IconError::Refused(format!("icon refused: {e}")),
     })
 }
 
@@ -568,19 +572,32 @@ mod tests {
     }
 
     #[test]
-    fn icon_404_is_not_found_other_errors_failed() {
+    fn icon_404_is_not_found_other_errors_refused() {
         let status = ureq::Error::StatusCode;
         assert_eq!(icon_body(Err(status(404))), Err(IconError::NotFound));
-        assert!(matches!(icon_body(Err(status(500))), Err(IconError::Failed(_))));
-        assert!(matches!(icon_body(Err(status(403))), Err(IconError::Failed(_))));
+        assert!(matches!(icon_body(Err(status(500))), Err(IconError::Refused(_))));
+        assert!(matches!(icon_body(Err(status(403))), Err(IconError::Refused(_))));
         assert_eq!(icon_body(Ok(ok("png"))), Ok(b"png".to_vec()));
+    }
+
+    #[test]
+    fn icon_body_tells_an_answer_from_no_answer() {
+        // RuneLite answered: an error status or a body over the cap is that icon's alone.
+        for code in [403, 500, 503] {
+            let r = icon_body(Err(ureq::Error::StatusCode(code)));
+            assert!(matches!(&r, Err(IconError::Refused(e)) if e.contains(&code.to_string())), "{r:?}");
+        }
+        // No answer at all (a connection that failed): worth trying again, as offline.
+        let r = icon_body(Err(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused"))));
+        assert!(matches!(&r, Err(IconError::Failed(_))), "{r:?}");
+        assert_eq!(icon_body(Err(ureq::Error::StatusCode(404))), Err(IconError::NotFound));
     }
 
     #[test]
     fn icon_body_over_the_cap_is_refused() {
         let big = "x".repeat(MAX_ICON_BYTES as usize + 1);
         let r = icon_body(Ok(ok(&big)));
-        assert!(matches!(&r, Err(IconError::Failed(e)) if e.contains("larger")), "{r:?}");
+        assert!(matches!(&r, Err(IconError::Refused(e)) if e.contains("larger")), "{r:?}");
         let fits = "x".repeat(MAX_ICON_BYTES as usize);
         assert_eq!(icon_body(Ok(ok(&fits))).unwrap().len(), fits.len());
     }

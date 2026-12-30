@@ -5,7 +5,8 @@
 //! to the network left behind until its own timeout, minutes on). Which failures count as
 //! offline is the caller's to say: the map counts every HTTP error, an error answer from
 //! the server (404, 503 and the like) as much as no answer, so only a reply the client
-//! accepts ends the spell; the icons every failure but RuneLite's 404 (no icon). A request that began before the spell's end failing after it
+//! accepts ends the spell; the icons only no answer (an answer RuneLite gave, a 404 or a
+//! 503, is that icon's alone). A request that began before the spell's end failing after it
 //! says nothing about the network now, and starts no spell. Only requests are held back:
 //! what is cached on disk is read as ever.
 
