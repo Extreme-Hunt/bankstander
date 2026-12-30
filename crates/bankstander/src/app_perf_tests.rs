@@ -501,17 +501,18 @@ fn markers_shown(tag: &str, read: super::super::highlights_tests::Read) -> AppHa
     h
 }
 
-/// The median time of `n` frames, in ms.
-fn median_frame_ms(h: &mut AppHarness, n: usize) -> f64 {
-    let mut t: Vec<f64> = (0..n)
-        .map(|_| {
-            let at = std::time::Instant::now();
-            h.run_steps(1);
-            at.elapsed().as_secs_f64() * 1000.0
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[n / 2]
+/// The median times of `n` frames of `a` and of `b`, in ms, their frames taken in turn
+/// (a, b, a, b…), so a burst of load from other tests weighs on both alike.
+fn median_frames_ms(a: &mut AppHarness, b: &mut AppHarness, n: usize) -> (f64, f64) {
+    let frame = |h: &mut AppHarness| {
+        let at = std::time::Instant::now();
+        h.run_steps(1);
+        at.elapsed().as_secs_f64() * 1000.0
+    };
+    let (mut ta, mut tb): (Vec<f64>, Vec<f64>) = (0..n).map(|_| (frame(a), frame(b))).unzip();
+    ta.sort_by(f64::total_cmp);
+    tb.sort_by(f64::total_cmp);
+    (ta[n / 2], tb[n / 2])
 }
 
 /// Marker rows laid out (read out) in the last frame.
@@ -530,7 +531,7 @@ fn five_thousand_markers_within_frame_budget() {
     let groupings = app(&big).highlights.places_for_test().groupings();
     // The times are a sanity bound only (a debug build, any machine); what the test holds
     // the screen to are the structural checks below: one grouping, the rows in view.
-    let (small_ms, big_ms) = (median_frame_ms(&mut small, 15), median_frame_ms(&mut big, 15));
+    let (small_ms, big_ms) = median_frames_ms(&mut small, &mut big, 15);
     let budget = small_ms * HL_FRAME_FACTOR + HL_FRAME_SLACK_MS;
     assert!(big_ms <= budget, "a frame with 5,000 markers took {big_ms:.1} ms; with 5, {small_ms:.1} ms (budget {budget:.1} ms)");
     assert_eq!(app(&big).highlights.places_for_test().groupings(), groupings, "grouped once, not per frame");
