@@ -587,8 +587,9 @@ impl DrawnMap {
             dl.count_due = false;
             dl.counting = true;
             let (run, dir, versions, shared, ctx) = (dl.run, self.dir.clone(), self.versions.clone(), Arc::clone(&self.shared), ctx.clone());
+            let read = dl.read.clone();
             std::thread::spawn(move || {
-                let (done, total, state) = count_on_disk(&dir, versions);
+                let (done, total, state) = count_on_disk(&dir, versions, read);
                 let mut dl = lock(&shared.download);
                 dl.counting = false;
                 if dl.run == run && dl.state != DownloadState::Running {
@@ -1108,15 +1109,19 @@ impl DrawnMap {
 }
 
 /// The regions of `vs`'s good version on disk (or refused by it, as the last whole-map
-/// download of that version found), of all of them, and the download's state as that
-/// makes it: done when all are in, changed when an older version's whole map was
-/// downloaded. Reads only (`versions`, or with none those of `version.txt`): asks nothing.
-fn count_on_disk(dir: &Path, versions: Option<Versions>) -> (usize, usize, DownloadState) {
+/// download of that version found, or a download job this run of the app, in `read`), of
+/// all of them, and the download's state as that makes it: done when all are in, changed
+/// when an older version's whole map was downloaded. Reads only (`versions`, or with none
+/// those of `version.txt`): asks nothing. A run's own count agrees with it.
+fn count_on_disk(dir: &Path, versions: Option<Versions>, read: Option<(u32, HashMap<Rx, bool>)>) -> (usize, usize, DownloadState) {
     let store = Store::new(dir, no_network());
     let good = versions.and_then(|v| v.good).or_else(|| store.versions(None).ok().and_then(|v| v.good));
     let Some(good) = good else { return (0, 0, DownloadState::Idle) };
     let whole = store.whole();
-    let refused = whole.as_ref().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused.clone()).unwrap_or_default();
+    let mut refused = whole.as_ref().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused.clone()).unwrap_or_default();
+    if let Some((_, read)) = read.filter(|(id, _)| *id == good.cache_id) {
+        refused.extend(read.into_iter().filter(|&(_, r)| r).map(|(rx, _)| rx));
+    }
     let regions = good.regions();
     let done = regions.iter().filter(|&&(rx, ry)| refused.contains(&(rx, ry)) || store.on_disk(&good, rx, ry)).count();
     let state = if done == regions.len() && done > 0 {
@@ -2412,6 +2417,15 @@ mod tests {
         let base = inner.requests_to(5);
         m.download_all(&ctx);
         assert_eq!(settle_download(&mut m, &ctx), (6, 7, DownloadState::Idle), "all but 52_50 in");
+        // What is on disk counted again once the run is over: the same count (56_50, which
+        // the good version refuses, counted in as the run counted it).
+        wait_until("the count after the run", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx);
+            let dl = lock(&m.shared.download);
+            !dl.count_due && !dl.counting
+        });
+        assert_eq!(m.download_progress(&ctx), (6, 7, DownloadState::Idle), "the recount agrees");
         assert_eq!(inner.requests_to(5) - base, 5 + 2, "51_50 and 53_50 to 56_50 once, 52_50 twice");
         assert!(Store::new(&dir, no_network()).whole().is_none(), "not recorded whole");
         let _ = std::fs::remove_dir_all(&dir);
