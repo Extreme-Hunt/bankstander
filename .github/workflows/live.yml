@@ -1,0 +1,40 @@
+# The tests that download real data (the `live_` tests: the game's cache from
+# archive.openrs2.org, the item list from the OSRS Wiki, the latest release from GitHub),
+# weekly and by hand (gh workflow run live.yml), so a game update that changes a format the
+# app reads is caught the same week. They are ignored in every other run. The whole-map
+# download (about 3,000 requests) is not named live_ and never runs here.
+name: Live data
+
+on:
+  schedule:
+    # Thursdays 06:00 UTC: the game updates on Wednesdays.
+    - cron: "0 6 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  live:
+    name: live_ tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: live_ tests
+        run: cargo test --workspace --locked -- --ignored live_

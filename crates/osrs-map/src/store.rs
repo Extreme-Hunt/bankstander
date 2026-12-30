@@ -1547,10 +1547,11 @@ mod tests {
     /// "Download the whole map" gets it: one region at a time, each through the checksum
     /// URL, then the old versions dropped. Then a second Store on the folder goes through
     /// it again (the regions refused, recorded in whole.txt, skipped as the app skips them)
-    /// with no request. Nothing is written outside the temporary folder.
+    /// with no request. Nothing is written outside the temporary folder. Not named `live_`,
+    /// so the weekly live run (and any `live_` filter) leaves it out: run it by its name.
     #[test]
     #[ignore = "downloads the whole map (about 3,000 requests) from archive.openrs2.org"]
-    fn live_download_whole_map() {
+    fn whole_map_download_by_hand() {
         use std::sync::atomic::Ordering::SeqCst;
         let dir = tmp_dir("live-whole");
         let newest = OpenRs2::new().caches_json().ok().and_then(|j| osrs_js5::latest_cache_id(&j).ok()).unwrap_or(2807);
