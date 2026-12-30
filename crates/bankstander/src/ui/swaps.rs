@@ -1754,7 +1754,9 @@ impl LineEditor {
             s.slot(&mut row, &l.name, st::names_item(l, menus));
         }
         let pencil_w = widgets::pencil_width() + row.spacing().item_spacing.x;
-        if let Some(e) = self.name_row(&mut row, l, i, self.name_id(i), menus, pencil_w) {
+        // The card is open (on the selected fill) while its editor is in the pane.
+        let hot = !self.inline && self.editing == Some(i);
+        if let Some(e) = self.name_row(&mut row, l, i, self.name_id(i), menus, pencil_w, hot) {
             edit = Some(e);
         }
         // Read only, the edit controls look inactive; a tap on one says why.
@@ -1815,12 +1817,13 @@ impl LineEditor {
 
     /// The line's name (a hold or right-click opens its menu; a long one ends in "…",
     /// whole in its tooltip) and its context, keeping `after` of the row for what
-    /// follows them. `id`: its hit area's.
-    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32) -> Option<Edit> {
+    /// follows them. `id`: its hit area's; `hot`: it is on the selected fill (an open card).
+    #[allow(clippy::too_many_arguments)]
+    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32, hot: bool) -> Option<Edit> {
         // The band the row is: a card's is a chip row high, a head's a touch high.
         let band = ui.max_rect().height().min(widgets::min_touch());
         // Where the line applies, as the filters and "+ New swap…" word it.
-        let context = RichText::new(st::line_context(l, menus)).small().color(theme::MUTED);
+        let context = RichText::new(st::line_context(l, menus)).small().color(theme::muted_on(hot));
         let gap = ui.spacing().item_spacing.x;
         let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
         // What is left of this row (a wrapping layout's available width is a new row's).
@@ -1875,7 +1878,7 @@ impl LineEditor {
             }
             let gap = row.spacing().item_spacing.x;
             let after = widgets::more_width(&row) + widgets::button_width(&row, "Done") + 2.0 * gap;
-            if let Some(e) = self.name_row(&mut row, l, i, self.head_name_id(i, head), menus, after) {
+            if let Some(e) = self.name_row(&mut row, l, i, self.head_name_id(i, head), menus, after, false) {
                 edit = Some(e);
             }
             // ⋯ then Done, left to right as painted, so Tab goes the same way (a

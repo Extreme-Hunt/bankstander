@@ -1720,6 +1720,24 @@ fn selected_dense_row_reads_at_aa() {
     super::visual_tests::assert_text_reads_on(&h, row(&h), theme::SELECTED_FILL, "the open line");
 }
 
+/// UI-1 (round 5): from 840 pt to Expanded the open line's editor is in the pane and its
+/// card in the list stays open, on the selected fill: the card's name and context read at
+/// AA there too.
+#[test]
+fn open_card_beside_the_pane_reads_at_aa() {
+    let mut h = bird_nest_harness("swaps-open-card-ink", vec2(900.0, 800.0));
+    edit_line(&mut h, 0);
+    h.remove_cursor();
+    h.run_steps(3);
+    let pane = app(&h).swaps_view.pane_rect_for_test().expect("the editor pane");
+    let in_list = |label: &str| {
+        let n = h.query_all_by_label(label).find(|n| !pane.contains(n.rect().center()));
+        n.unwrap_or_else(|| panic!("no {label:?} in the list")).rect()
+    };
+    let row = in_list("Bird nest").union(in_list("Bank \u{b7} Deposit + Withdraw"));
+    super::visual_tests::assert_text_reads_on(&h, row, theme::SELECTED_FILL, "the open card");
+}
+
 #[test]
 fn zero_results_offers_clear_and_new_swap() {
     const NONE: &str = "No lines match \"zzzz\".";
