@@ -11,7 +11,7 @@
 //! from an older game version (the newest can't be drawn yet). The strips show only what
 //! lasts (see [`Strips`]): none flashes while panning. The markers are always
 //! drawn: those on the floor shown filled, those on other floors dashed, the selected one
-//! outlined in gold. While marking or moving, the tile picked is drawn in gold and the
+//! outlined in light cream. While marking or moving, the tile picked is drawn in that cream and the
 //! marker being moved faded where it was.
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo};
@@ -121,7 +121,7 @@ pub struct MapMarks<'a> {
     pub markers: &'a [TileMarker],
     /// The marker selected (an index into `markers`), outlined.
     pub selected: Option<usize>,
-    /// The tile picked to mark, or to move a marker to (on the floor shown), in gold.
+    /// The tile picked to mark, or to move a marker to (on the floor shown), in light cream.
     pub picked: Option<Tile>,
     /// The marker being moved (an index into `markers`), faded where it was.
     pub ghost: Option<usize>,
@@ -489,7 +489,7 @@ fn grid_every(ppt: f32, picture: bool) -> Option<f32> {
 /// The marker being moved, where it was: faded and dashed.
 const GHOST_FILL: Color32 = Color32::from_rgba_premultiplied(0, 38, 38, 38);
 const GHOST_EDGE: Color32 = Color32::from_rgba_premultiplied(0, 128, 128, 128);
-/// The tile picked: the selected outline's gold, a quarter filled.
+/// The tile picked: the selected outline's light cream (HEADING), a quarter filled.
 const PICKED_FILL: Color32 = Color32::from_rgba_premultiplied(57, 52, 41, 64);
 
 /// The least side a mark is drawn at, in points: a marker's at 4 pt a tile (the farthest
@@ -508,7 +508,7 @@ fn mark_rect(view: &MapView, rect: Rect, x: f32, y: f32) -> Rect {
 }
 
 /// The markers in view: on other floors dashed, then on the floor shown filled, then the
-/// selected one outlined; the one being moved faded, the tile picked in gold. Zoomed far
+/// selected one outlined; the one being moved faded, the tile picked in light cream. Zoomed far
 /// out each is drawn as at [`MARK_MIN`] points a tile (see [`mark_rect`]).
 fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMarks) {
     // A mark drawn larger than its tile may reach in from further out.

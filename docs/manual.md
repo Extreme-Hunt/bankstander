@@ -154,11 +154,12 @@ How the app works, in detail. What it is and how to install it is in the
   and floor ("2934, 3282 · Ground") and the four floors, each with how many of the place's
   markers are on it ("2 here", "none here"); a floor switch keeps the map where it is.
   Markers on the floor shown are filled cyan, those on other floors dashed, the one tapped
-  outlined in gold. The wheel or a pinch zooms about the pointer, a drag pans, **+** and
-  **−** zoom (48 pt buttons on the phone, a full tap target each; as do + and - and the arrow keys once the map has the keyboard); with a mouse
-  the position of the tile under the pointer shows at the bottom left. Zoomed fully out a
-  tile is a point (about 6 × 12 regions on a phone; a larger window stops a little closer),
-  to get across the world and zoom in elsewhere. The map's symbols (trees, rocks, ladders
+  outlined in light cream. The wheel or a pinch zooms about the pointer, a drag pans, **+**
+  and **−** zoom (48 pt buttons on the phone, a full tap target each). Once the map has the
+  keyboard the + and - keys zoom too, and the arrow keys pan. With a mouse the position of
+  the tile under the pointer shows at the bottom left. Zoomed fully out a tile is a point
+  (about 6 × 12 regions on a phone; a larger window stops a little closer), to get across
+  the world and zoom in elsewhere. The map's symbols (trees, rocks, ladders
   and other small drawings; Settings › Map › **Show map symbols**, on by default, can
   switch them off) are drawn only where the screen shows more than 4 pixels a
   tile (they would be specks), walls and doors only
@@ -229,7 +230,7 @@ How the app works, in detail. What it is and how to install it is in the
     last looked at (else at the tile you marked last, else Lumbridge on the Ground
     floor), with **Search places** above it
     once the game menus have place names: a result centres the map there. Tapping the map
-    picks a tile (shown in gold; switching floor lets it go); **Mark x, y** under the map
+    picks a tile (outlined in light cream; switching floor lets it go); **Mark x, y** under the map
     marks it on the floor shown, and the map stays open for the next one. A mark or a move
     made under the map offers its **Undo** there, in place of the hint, rather than in a
     toast over the map; picking another tile or leaving the map ends it. A tile marked on that floor already can't
