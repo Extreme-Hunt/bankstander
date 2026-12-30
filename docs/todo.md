@@ -1,12 +1,12 @@
 # Todo
 
-Active plan: [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md), under Open below
-(the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)). The last
-finished one: [Review round 3 fixes (2026-12-17)](superpowers/plans/2026-12-17-review3-fixes.md).
-The findings are in [`reviews/2026-12-17-full-review-3.md`](reviews/2026-12-17-full-review-3.md);
-earlier rulings are in `superpowers/rulings/`. The per-task ledgers (briefs, reports,
-reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
-`superpowers/plans/` (the updater's in `plans/`).
+Active: the round 4 review's fixes ([report](reviews/2026-12-30-full-review-4.md), under
+Open below), and [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md),
+whose phone check is left (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)).
+The last finished plan: [Own map drawing (2026-12-29)](plans/2026-12-29-own-map-drawing.md).
+Plans from 2026-12-27 on are in `plans/`, the earlier ones in `superpowers/plans/`; the
+reviews' reports are in `reviews/`, earlier rulings in `superpowers/rulings/`. The
+per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which git ignores.
 
 ## Review round 3 fixes (2026-12-17)
 
@@ -152,7 +152,10 @@ reviews) are in `.superpowers/sdd/`, which git ignores. Every plan is in
   Icons' "settings" gear (Apache 2.0), both with their notices. (v0.1.3 still shipped it.)
 - A private remote for the repo: the repo is on GitHub (Extreme-Hunt/bankstander).
 
-Earlier plans, all complete (their plans are in `superpowers/plans/`): review round 2
+Earlier plans, all complete (their plans are in `superpowers/plans/`): the UI/UX review's
+six batches (2026-12-21, [review](reviews/2026-12-21-ui-ux-review.md); shipped as 0.1.2,
+bf878a8), bank layouts within the game's 10 rows and one folder per backup (2026-12-18;
+its Task 3, converting old backups, dropped by ruling), review round 2
 fixes (2026-12-17, T1 to T8), the settings unification (2026-12-17), Bankstander
 (2026-12-02), review fixes 2026-12-09 (R1 to R9), 2026-12-14 (T1 to T15) and 2026-12-16
 (T1 to T5), and the UX overhaul's steps 1 to 6 (2026-12-15 and 2026-12-16; step 6,
