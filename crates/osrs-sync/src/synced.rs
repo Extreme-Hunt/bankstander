@@ -198,17 +198,16 @@ pub(crate) fn write(fs: &dyn Fs, rf: &RecordFile, l: &Layout, a: &AccountId, r: 
 }
 
 /// The record `rf` in `text`; `None` if any line isn't a name `rf` accepts with its two
-/// hashes, or a name has two lines.
+/// hashes, or a name has two lines. A line is read from the right, so a name may hold
+/// spaces.
 pub(crate) fn parse(rf: &RecordFile, text: &[u8]) -> Option<Record> {
     let text = std::str::from_utf8(text).ok()?;
     let hash = |s: &str| (s.len() == 16).then(|| u64::from_str_radix(s, 16).ok()).flatten();
     let mut r = Record::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
-        let mut parts = line.split(' ');
-        let (name, game, copy) = (parts.next()?, parts.next()?, parts.next()?);
-        if parts.next().is_some() {
-            return None;
-        }
+        // From the right: a name may hold spaces, the two hashes never do.
+        let mut parts = line.rsplitn(3, ' ');
+        let (copy, game, name) = (parts.next()?, parts.next()?, parts.next()?);
         let name = RelName::new(name).filter(rf.accepts)?;
         let copy = if copy == "-" { None } else { Some(hash(copy)?) };
         let game = if game == "-" && rf.game_gone { None } else { Some(hash(game)?) };
@@ -368,6 +367,19 @@ mod tests {
         assert_eq!(text, "entryswaps.dat 0000000000000abc ffffffffffffffff\npreferences2.dat 0000000000000001 -\n");
         assert_eq!(parse(&SYNCED, text.as_bytes()), Some(r));
         assert_eq!(parse(&SYNCED, b""), Some(Record::new()));
+    }
+
+    /// A Highlights file may have spaces in its name (Explorer's "groups_hl - Copy.json"):
+    /// its line is read from the right, as the two hashes never hold a space.
+    #[test]
+    fn a_name_with_spaces_round_trips() {
+        let mut r = Record::new();
+        r.insert(rel("Highlights/groups_hl - Copy.json"), Synced { game: Some(1), copy: Some(2) });
+        r.insert(rel("Highlights/markers old.json"), Synced { game: None, copy: Some(3) });
+        r.insert(rel("Highlights/groups_hl.json"), Synced { game: Some(4), copy: None });
+        let text = format(&SYNCED_HIGHLIGHTS, &r);
+        assert!(text.contains("Highlights/groups_hl - Copy.json 0000000000000001 0000000000000002\n"), "{text}");
+        assert_eq!(parse(&SYNCED_HIGHLIGHTS, text.as_bytes()), Some(r));
     }
 
     /// Today's `synced.txt`, as the app has always written it: one line per file in
