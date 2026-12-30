@@ -10,7 +10,7 @@
 //! again. A file is fetched by one caller at a time (a second waits, then reads it). Every
 //! write is atomic ([`osrs_sync::write_atomic`]); a file read is dated afresh
 //! once a day old, and [`Store::prune`] deletes the files no version in use needs, then
-//! keeps the newest [`CACHE_CAP`] bytes.
+//! the oldest of those the versions drawn from don't need past [`CACHE_CAP`] bytes.
 //!
 //! A newer game cache is adopted once its reference tables and shared definitions
 //! decode and no region on disk that is drawn now (with none, region 50_50, as a probe)
@@ -27,7 +27,9 @@ use osrs_js5::{check_crc, decode_container, djb2, GroupInfo, Js5Error, OpenRs2, 
 
 use crate::{decode_defs, decode_region, refused, region_id, DefGroups, Defs, MapError, Region};
 
-/// The map's files on disk are pruned to this many bytes, newest kept.
+/// The map's files on disk are pruned to this many bytes, newest kept, but never a file
+/// the versions drawn from need: a whole map is about 12 MB, and a game update adds the
+/// regions it changed (all of them at most, about 12 MB more).
 pub const CACHE_CAP: u64 = 40 << 20;
 /// A file read again is dated afresh (for the prune) once it is this old; a half-written
 /// file this old is left over and pruned.
@@ -400,7 +402,8 @@ impl Store {
     }
 
     /// Deletes the map's files no version in use needs, then the oldest of the rest past
-    /// `cap` bytes, and half-written files older than a day (see [`prune_files`]).
+    /// `cap` bytes, never one the good or the previous version of `vs` needs (logged when
+    /// those alone pass it), and half-written files older than a day (see [`prune_files`]).
     ///
     /// What is needed: with the good version's whole map recorded (`whole.txt`), what
     /// [`Store::drop_old`] keeps, so a clean-up cut short is finished; else all the good
@@ -448,7 +451,12 @@ impl Store {
                 }
             }
         }
-        prune_files(&self.dir, None, cap)
+        // The cap never deletes what the versions drawn from need.
+        let mut needed = HashSet::new();
+        for v in vs.good.iter().chain(&vs.previous) {
+            v.files(|_, _| true, &mut needed);
+        }
+        prune_files(&self.dir, &needed, cap)
     }
 
     /// Whether a version newer than `good` was refused this run (its files wait for the
@@ -705,23 +713,24 @@ fn touch(path: &Path, now: SystemTime) {
     }
 }
 
-/// Deletes the map files under `map_dir` (`ref/` and `groups/` together) not named in
-/// `keep` (`ref/<name>`, `groups/<name>`), when given; then the oldest of the rest, by
-/// modification time, until those left take at most `cap` bytes; and half-written files
-/// older than a day. Other files are left alone.
-fn prune_files(map_dir: &Path, keep: Option<&HashSet<String>>, cap: u64) -> std::io::Result<()> {
-    if let Some(keep) = keep {
-        delete_unneeded(map_dir, keep)?;
-    }
+/// Deletes the oldest map files under `map_dir` (`ref/` and `groups/` together), by
+/// modification time, until all take at most `cap` bytes, never one named in `needed`
+/// (`ref/<name>`, `groups/<name>`: what the versions drawn from use; when those alone pass
+/// the cap, a warning is logged); and half-written files older than a day. Other files are
+/// left alone.
+fn prune_files(map_dir: &Path, needed: &HashSet<String>, cap: u64) -> std::io::Result<()> {
     let now = SystemTime::now();
     let mut files = Vec::new();
-    for (_, name, entry) in map_files(map_dir)? {
+    let mut kept = 0u64;
+    for (sub, name, entry) in map_files(map_dir)? {
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file() {
             continue;
         }
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        if name.ends_with(".dat") {
+        if name.ends_with(".dat") && needed.contains(&format!("{sub}/{name}")) {
+            kept += meta.len();
+        } else if name.ends_with(".dat") {
             files.push((modified, meta.len(), entry.path()));
         } else if name.ends_with(osrs_sync::TMP_SUFFIX) && now.duration_since(modified).is_ok_and(|age| age > TOUCH_AFTER) {
             // Left over by a write that never finished (one going on is younger).
@@ -730,9 +739,11 @@ fn prune_files(map_dir: &Path, keep: Option<&HashSet<String>>, cap: u64) -> std:
             }
         }
     }
+    if kept > cap {
+        log::warn!("map: the files the map is drawn from take {kept} bytes, more than the {cap} kept; none of them is deleted");
+    }
     // Newest first; ties by name, so the same files are kept every time.
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-    let mut kept = 0u64;
     for (_, len, path) in files {
         if kept + len <= cap {
             kept += len;
@@ -1158,7 +1169,7 @@ mod tests {
     #[test]
     fn prune_keeps_newest_under_cap() {
         let dir = tmp_dir("prune");
-        assert!(prune_files(&dir.join("map"), None, 10).is_ok(), "no folder yet is nothing to prune");
+        assert!(prune_files(&dir.join("map"), &HashSet::new(), 10).is_ok(), "no folder yet is nothing to prune");
         let map = dir.join("map");
         let base = SystemTime::now() - Duration::from_secs(3600);
         let file = |name: &str, len: usize, age_s: u64| {
@@ -1174,7 +1185,7 @@ mod tests {
         file("version.txt", 5000, 40); // not in ref/ or groups/
         file("groups/5-12851-00000003.dat.osrs-tmp", 10, 0); // a write going on
         file("ref/7-8.dat.osrs-tmp", 10, 25 * 3600); // left over
-        prune_files(&map, None, 1000).unwrap();
+        prune_files(&map, &HashSet::new(), 1000).unwrap();
         let mut left: Vec<String> = Vec::new();
         for sub in ["", "ref", "groups"] {
             for e in std::fs::read_dir(map.join(sub)).unwrap() {
@@ -1421,6 +1432,36 @@ mod tests {
         assert_eq!(map_files(&dir), all);
         s.prune(&vs, needed_bytes).unwrap();
         assert_eq!(map_files(&dir), needed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cap never deletes a file the versions drawn from need, even the oldest (an
+    /// update's unchanged regions keep their first date): it deletes only files no version
+    /// in use needs, and logs when what is needed alone passes it. Here the prune knows
+    /// nothing unneeded (the newest refused: its files kept for the next try) and the cap
+    /// is tiny.
+    #[test]
+    fn the_cap_never_deletes_what_the_versions_drawn_need() {
+        let dir = tmp_dir("cap-needed");
+        let (s, _, vs, v7) = seven_then_eight_all_read(&dir);
+        osrs_sync::write_atomic(&dir.join("map/groups/5-99-00000001.dat"), b"stray").unwrap();
+        let mut needed = HashSet::new();
+        vs.good.as_ref().unwrap().files(|_, _| true, &mut needed);
+        vs.previous.as_ref().unwrap().files(|_, _| true, &mut needed);
+        let needed: BTreeSet<String> = needed.into_iter().filter(|f| dir.join("map").join(f).is_file()).collect();
+        let stray = "groups/5-99-00000001.dat".to_string();
+        let all = map_files(&dir);
+        assert!(all.contains(&stray) && !needed.contains(&stray));
+        assert!(needed.contains(&region_file(&v7, 51, 50)) && needed.contains(&region_file(vs.good.as_ref().unwrap(), 51, 50)));
+        // What is needed is older than the stray file.
+        let now = SystemTime::now();
+        for f in &all {
+            let age = if needed.contains(f) { 3 * 24 * 3600 } else { 60 };
+            std::fs::File::options().write(true).open(dir.join("map").join(f)).unwrap().set_modified(now - Duration::from_secs(age)).unwrap();
+        }
+        let refused = Versions { newest_refused: true, ..vs.clone() };
+        s.prune(&refused, 1).unwrap();
+        assert_eq!(map_files(&dir), needed, "only the stray file goes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
