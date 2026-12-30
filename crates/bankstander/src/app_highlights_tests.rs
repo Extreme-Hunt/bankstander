@@ -708,11 +708,18 @@ struct Watched {
     inner: Arc<FakeFetch>,
     asked: std::sync::Mutex<Vec<u32>>,
     gate: Option<&'static crate::test_support::Gate>,
+    /// Region requests let by before the gate holds them.
+    free: usize,
 }
 
 impl Watched {
     fn new(inner: Arc<FakeFetch>, gate: Option<&'static crate::test_support::Gate>) -> Arc<Watched> {
-        Arc::new(Watched { inner, asked: std::sync::Mutex::new(Vec::new()), gate })
+        Arc::new(Watched { inner, asked: std::sync::Mutex::new(Vec::new()), gate, free: 0 })
+    }
+
+    /// The first `free` region requests let by, the next held at `gate`.
+    fn gated_after(inner: Arc<FakeFetch>, gate: &'static crate::test_support::Gate, free: usize) -> Arc<Watched> {
+        Arc::new(Watched { inner, asked: std::sync::Mutex::new(Vec::new()), gate: Some(gate), free })
     }
 
     /// The regions asked for, in order.
@@ -728,8 +735,12 @@ impl osrs_map::Fetch for Watched {
 
     fn group(&self, cache: u32, index: u32, g: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
         if index == 5 {
-            self.asked.lock().unwrap().push(g.id);
-            if let Some(gate) = self.gate {
+            let n = {
+                let mut asked = self.asked.lock().unwrap();
+                asked.push(g.id);
+                asked.len()
+            };
+            if let Some(gate) = self.gate.filter(|_| n > self.free) {
                 gate.pass();
             }
         }
@@ -2693,6 +2704,18 @@ fn press_download(h: &mut AppHarness) {
     press_label(h, crate::ui::settings::DOWNLOAD_MAP);
 }
 
+/// Steps until a region's request waits at `gate` (the download running, planned) and
+/// `label`, the count that makes, and Stop are shown: states the gate holds, not ones
+/// that pass.
+fn step_until_held(h: &mut AppHarness, gate: &crate::test_support::Gate, label: &str) {
+    crate::test_support::wait_until(&format!("a request at the gate, {label:?} and Stop shown"), || {
+        // Held before the frame is drawn: the frame shows the state the gate holds.
+        let held = gate.reached();
+        h.run_steps(1);
+        held && h.query_by_label(label).is_some() && h.query_by_label("Stop").is_some()
+    });
+}
+
 /// Steps until `label` is (or, with `shown` false, isn't) in the tree.
 fn step_until_label(h: &mut AppHarness, label: &str, shown: bool) {
     crate::test_support::wait_until(&format!("{label:?} shown: {shown}"), || {
@@ -2713,12 +2736,14 @@ fn download_the_whole_map_in_settings() {
     step_until_label(&mut h, DOWNLOAD_HINT, true);
     assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some());
     press_download(&mut h);
-    // The probe (50_50) is on disk; the first region asked for waits at the gate.
-    step_until_label(&mut h, &regions_text(1, total), true);
+    // The first region asked for waits at the gate: planned, and none read yet (the probe,
+    // 50_50, is on disk and read last). Not the count before the plan, which is the old
+    // one for a frame or two.
+    step_until_held(&mut h, &GATE, &regions_text(0, total));
     assert!(h.query_by_label(DOWNLOAD_MAP).is_none(), "no button while it runs");
     press_label(&mut h, "Stop");
     step_until_label(&mut h, DOWNLOAD_MAP, true);
-    assert!(h.query_by_label(&regions_text(1, total)).is_some(), "what is in, under the button");
+    assert!(h.query_by_label(&regions_text(1, total)).is_some(), "what is on disk, under the button");
     assert!(h.query_by_label("Stop").is_none());
     GATE.open();
     press_label(&mut h, DOWNLOAD_MAP);
@@ -2748,17 +2773,14 @@ fn filled_rects(h: &AppHarness, colour: egui::Color32) -> Vec<Rect> {
 /// own requests are looked at.)
 #[test]
 fn settings_refreshes_the_download_count_while_it_runs() {
-    use crate::ui::settings::DOWNLOAD_MAP;
+    use crate::ui::settings::{regions_text, DOWNLOAD_MAP};
     static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let total = PICTURE_RX.count() * PICTURE_RY.count();
     let settings_asked = |h: &AppHarness| h.ctx.repaint_causes().iter().any(|c| c.file.replace('\\', "/").ends_with("ui/settings.rs"));
     let mut h = settings_with_map("map-download-refresh", Watched::new(pictures(), Some(&GATE)));
     step_until_label(&mut h, DOWNLOAD_MAP, true);
     press_download(&mut h);
-    crate::test_support::wait_until("a region at the gate", || {
-        h.run_steps(1);
-        GATE.reached()
-    });
-    h.run_steps(1);
+    step_until_held(&mut h, &GATE, &regions_text(0, total));
     assert!(settings_asked(&h), "a refresh asked while it runs: {:?}", h.ctx.repaint_causes());
     press_label(&mut h, "Stop");
     step_until_label(&mut h, DOWNLOAD_MAP, true);
@@ -2774,15 +2796,17 @@ fn download_progress_bar_fills_in_gold() {
     use crate::ui::settings::{regions_text, DOWNLOAD_MAP};
     static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
     let total = PICTURE_RX.count() * PICTURE_RY.count();
-    let mut h = settings_with_map("map-download-bar", Watched::new(pictures(), Some(&GATE)));
+    // The first region comes in, the second waits at the gate: one in.
+    let mut h = settings_with_map("map-download-bar", Watched::gated_after(pictures(), &GATE, 1));
     step_until_label(&mut h, DOWNLOAD_MAP, true);
     press_download(&mut h);
-    step_until_label(&mut h, &regions_text(1, total), true);
+    step_until_held(&mut h, &GATE, &regions_text(1, total));
     let count = h.get_by_label(&regions_text(1, total)).rect();
     let bar: Vec<Rect> = filled_rects(&h, theme::GOLD).into_iter().filter(|r| r.bottom() <= count.top() + 0.5 && r.left() >= count.left() - 0.5 && r.width() > 0.0).collect();
     assert!(!bar.is_empty(), "a gold fill above the count");
-    GATE.open();
+    // Stopped while held: let go first, the rest would come in and take Stop away.
     press_label(&mut h, "Stop");
+    GATE.open();
 }
 
 /// A fresh install (no map version on disk): while the first download plans (the map's
