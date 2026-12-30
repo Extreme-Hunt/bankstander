@@ -170,10 +170,6 @@ struct Download {
     /// Regions that stopped or were left out of a run since the map was last whole:
     /// planned last, so one that always fails never holds back the rest.
     stuck: BTreeSet<Rx>,
-    /// The regions download jobs read since the app started, of good version `.0`, each
-    /// with whether that version refuses it: a later plan counts them in unread (a region on
-    /// disk is read only to learn that).
-    read: Option<(u32, HashMap<Rx, bool>)>,
     /// Tests: the region jobs handed out.
     #[cfg(test)]
     jobs: usize,
@@ -199,7 +195,6 @@ impl Default for Download {
             failed: HashMap::new(),
             left_out: BTreeSet::new(),
             stuck: BTreeSet::new(),
-            read: None,
             #[cfg(test)]
             jobs: 0,
         }
@@ -607,9 +602,8 @@ impl DrawnMap {
             dl.count_due = false;
             dl.counting = true;
             let (run, dir, versions, shared, ctx) = (dl.run, self.dir.clone(), self.versions.clone(), Arc::clone(&self.shared), ctx.clone());
-            let read = dl.read.clone();
             std::thread::spawn(move || {
-                let (done, total, state) = count_on_disk(&dir, versions, read);
+                let (done, total, state) = count_on_disk(&dir, versions);
                 let mut dl = lock(&shared.download);
                 dl.counting = false;
                 if dl.run == run && dl.state != DownloadState::Running {
@@ -1140,19 +1134,17 @@ impl DrawnMap {
 }
 
 /// The regions of `vs`'s good version on disk (or refused by it, as the last whole-map
-/// download of that version found, or a download job this run of the app, in `read`), of
-/// all of them, and the download's state as that makes it: done when all are in, changed
+/// download of that version found, or a download job before, in `read.txt`), of all of
+/// them, and the download's state as that makes it: done when all are in, changed
 /// when an older version's whole map was downloaded. Reads only (`versions`, or with none
 /// those of `version.txt`): asks nothing. A run's own count agrees with it.
-fn count_on_disk(dir: &Path, versions: Option<Versions>, read: Option<(u32, HashMap<Rx, bool>)>) -> (usize, usize, DownloadState) {
+fn count_on_disk(dir: &Path, versions: Option<Versions>) -> (usize, usize, DownloadState) {
     let store = Store::new(dir, no_network());
     let good = versions.and_then(|v| v.good).or_else(|| store.versions(None).ok().and_then(|v| v.good));
     let Some(good) = good else { return (0, 0, DownloadState::Idle) };
     let whole = store.whole();
     let mut refused = whole.as_ref().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused.clone()).unwrap_or_default();
-    if let Some((_, read)) = read.filter(|(id, _)| *id == good.cache_id) {
-        refused.extend(read.into_iter().filter(|&(_, r)| r).map(|(rx, _)| rx));
-    }
+    refused.extend(store.read_so_far(good.cache_id).into_iter().filter(|&(_, r)| r).map(|(rx, _)| rx));
     let regions = good.regions();
     let done = regions.iter().filter(|&&(rx, ry)| refused.contains(&(rx, ry)) || store.on_disk(&good, rx, ry)).count();
     let state = if done == regions.len() && done > 0 {
@@ -1168,22 +1160,19 @@ fn count_on_disk(dir: &Path, versions: Option<Versions>, read: Option<(u32, Hash
 /// The download's plan for run `run` from versions `vs`: the regions of the good version,
 /// those not on disk first, then those on disk (read to learn whether the good version
 /// refuses them), then those that stopped or were left out of a run before; those the last
-/// whole-map download of the same version found refused, and those a run of this app's
-/// read already (still on disk, or refused), are counted in and not asked again. Offline,
+/// whole-map download of the same version found refused, and those a download read
+/// already (`read.txt`: still on disk, or refused), are counted in and not asked again. Offline,
 /// the download stops.
 fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>) {
     // A panic is a refusal: the download is never left running with nothing to run.
     let panicked = || MapError::Refused("planning the whole-map download panicked".into());
     // Regions that stopped or were left out of a run before go last; those read by a run
     // before (this version's) are counted in unread.
-    let (stuck, read) = {
-        let dl = lock(&shared.download);
-        (dl.stuck.clone(), dl.read.clone())
-    };
+    let stuck = lock(&shared.download).stuck.clone();
     let planned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vs.and_then(|vs| {
         let good = vs.good.clone().ok_or_else(|| MapError::Offline("no map version yet".into()))?;
         let mut known = store.whole().filter(|w| w.cache_id == good.cache_id).map(|w| w.refused).unwrap_or_default();
-        let read = read.filter(|(id, _)| *id == good.cache_id).map(|(_, read)| read).unwrap_or_default();
+        let read = store.read_so_far(good.cache_id);
         let (mut missing, mut there, mut last) = (VecDeque::new(), Vec::new(), Vec::new());
         let total = good.regions().len();
         for r in good.regions() {
@@ -1291,20 +1280,17 @@ fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, go
             None
         }
     };
-    // Remembered for the next run's plan, which then needn't read it again.
-    if let (Some(refused), Some(id)) = (refused, dl.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id)) {
-        match &mut dl.read {
-            Some((read_id, read)) if *read_id == id => {
-                read.insert(r, refused);
-            }
-            read => *read = Some((id, HashMap::from([(r, refused)]))),
-        }
-    }
+    // Kept on disk for a later plan, also after a restart, which then needn't read it again.
+    let note = refused.zip(dl.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id));
     if !dl.left_out.contains(&r) {
         dl.done += 1;
     }
-    if dl.todo.is_empty() && dl.in_flight == 0 {
-        drop(dl);
+    let last = dl.todo.is_empty() && dl.in_flight == 0;
+    drop(dl);
+    if let Some((refused, id)) = note {
+        store.note_read(id, r, refused);
+    }
+    if last {
         finish(shared, store, run);
     }
 }
@@ -2365,6 +2351,35 @@ mod tests {
         assert_eq!(m.download_progress(&ctx), (0, 7, DownloadState::Running), "none read yet");
         GATE.open();
         assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a restart too, the regions on disk a download read before aren't read and
+    /// decoded again: what each read found is kept on disk (PR-2, round 5).
+    #[test]
+    fn regions_read_before_a_restart_are_not_read_again() {
+        static GATE: Gate = Gate::new();
+        let dir = tmp_dir("download-read-restart");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap(); // 50_50 on disk
+        let fetch = Arc::new(GatedGroup { inner: inner.clone(), gate: &GATE, group: region_id(55, 50) });
+        let mut m = DrawnMap::new(&dir, fetch.clone(), newest(Some(7)));
+        let ctx = egui::Context::default();
+        let base = inner.requests_to(5);
+        m.download_all(&ctx);
+        wait_until("51_50 to 54_50 in and 55_50 at the gate", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx).0 == 4 && GATE.reached()
+        });
+        m.stop_download();
+        GATE.open();
+        wait_until("55_50's request ended", || inner.requests_to(5) - base == 5);
+        drop(m);
+        // The app starts again.
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        m.download_all(&ctx);
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        assert_eq!(lock(&m.shared.download).jobs, 3, "55_50, 56_50 and 50_50; not 51_50 to 54_50 again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

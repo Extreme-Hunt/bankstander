@@ -174,6 +174,10 @@ pub enum Found {
 /// request's own timeouts (MP-1, round 5).
 pub const FETCH_PATIENCE: Duration = Duration::from_secs(4);
 
+/// What whole-map downloads read of the good version, in the map folder (see
+/// [`Store::read_so_far`]).
+const READ_TXT: &str = "read.txt";
+
 /// The map's data on disk, fetched with a [`Fetch`] when missing.
 pub struct Store {
     /// `<cache>/map`.
@@ -196,6 +200,9 @@ pub struct Store {
     fetched: Condvar,
     /// How long a caller waits for another's fetch of a file it wants ([`FETCH_PATIENCE`]).
     patience: Duration,
+    /// The version `read.txt` was last written for by this store (appended to then), and
+    /// whether a failed write was logged.
+    read_txt: Mutex<(Option<u32>, bool)>,
     /// Tests: callers waiting for another's fetch.
     #[cfg(test)]
     waiting: std::sync::atomic::AtomicUsize,
@@ -215,6 +222,7 @@ impl Store {
             fetching: Mutex::default(),
             fetched: Condvar::new(),
             patience: FETCH_PATIENCE,
+            read_txt: Mutex::default(),
             #[cfg(test)]
             waiting: Default::default(),
             #[cfg(test)]
@@ -355,6 +363,59 @@ impl Store {
             })
             .collect();
         Some(Whole { cache_id, refused })
+    }
+
+    /// The regions a whole-map download of version `cache_id` has read, each with whether
+    /// that version refuses it, from `read.txt` (none when it is another version's, or not
+    /// there): a later download needn't read them again, also after a restart. A line
+    /// that isn't whole is skipped.
+    pub fn read_so_far(&self, cache_id: u32) -> HashMap<(u8, u8), bool> {
+        let text = std::fs::read_to_string(self.dir.join(READ_TXT)).unwrap_or_default();
+        let mut lines = text.split_terminator('\n');
+        if lines.next().and_then(|l| l.strip_prefix("read ")).and_then(|id| id.parse::<u32>().ok()) != Some(cache_id) {
+            return HashMap::new();
+        }
+        lines
+            .filter_map(|l| {
+                let mut parts = l.split(' ');
+                let (rx, ry, what) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?);
+                let refused = match what {
+                    "ok" => false,
+                    "refused" => true,
+                    _ => return None,
+                };
+                parts.next().is_none().then_some(((rx, ry), refused))
+            })
+            .collect()
+    }
+
+    /// Region `r` read by a whole-map download of version `cache_id`, which refuses it or
+    /// not: a line appended to `read.txt` (started afresh when it is another version's).
+    /// A failed write only means reading the region again later: logged once.
+    pub fn note_read(&self, cache_id: u32, r: (u8, u8), refused: bool) {
+        let path = self.dir.join(READ_TXT);
+        let line = format!("{} {} {}\n", r.0, r.1, if refused { "refused" } else { "ok" });
+        let mut known = lock(&self.read_txt);
+        let header = || -> Option<u32> {
+            let mut first = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(std::fs::File::open(&path).ok()?), &mut first).ok()?;
+            first.trim_end().strip_prefix("read ")?.parse().ok()
+        };
+        let written = if known.0 == Some(cache_id) || header() == Some(cache_id) {
+            std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
+        } else {
+            osrs_sync::write_atomic(&path, format!("read {cache_id}\n{line}").as_bytes())
+        };
+        match written {
+            Ok(()) => known.0 = Some(cache_id),
+            Err(e) => {
+                known.0 = None;
+                if !known.1 {
+                    known.1 = true;
+                    log::warn!("map: writing {READ_TXT}: {e}");
+                }
+            }
+        }
     }
 
     /// After a whole-map download of `vs`'s good version, in which it refused the regions
@@ -1326,6 +1387,29 @@ mod tests {
         assert!(matches!(first.join().unwrap(), Ok(Found::Here { older: false, .. })));
         assert!(matches!(s.find_region(&vs, 51, 50), Ok(Found::Here { older: false, .. })), "read from disk");
         assert_eq!((fetch.entered.load(SeqCst), inner.requests_to(5) - base), (1, 1), "fetched once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a whole-map download read of a version is kept in `read.txt`, one line a
+    /// region, for that version only: another version's starts it afresh, and a torn last
+    /// line is skipped (PR-2, round 5).
+    #[test]
+    fn regions_read_are_kept_on_disk_by_version() {
+        let dir = tmp_dir("read-txt");
+        let s = store(&dir, &Arc::new(FakeFetch::new()));
+        assert!(s.read_so_far(7).is_empty(), "no file");
+        s.note_read(7, (50, 50), false);
+        s.note_read(7, (56, 50), true);
+        let again = store(&dir, &Arc::new(FakeFetch::new()));
+        assert_eq!(again.read_so_far(7), HashMap::from([((50, 50), false), ((56, 50), true)]));
+        assert!(again.read_so_far(8).is_empty(), "another version's");
+        again.note_read(8, (51, 50), false);
+        assert!(again.read_so_far(7).is_empty(), "started afresh for 8");
+        assert_eq!(again.read_so_far(8), HashMap::from([((51, 50), false)]));
+        // Cut short mid-line: the whole lines still count.
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("map/read.txt")).unwrap();
+        std::io::Write::write_all(&mut f, b"52 5").unwrap();
+        assert_eq!(again.read_so_far(8), HashMap::from([((51, 50), false)]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

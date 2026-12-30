@@ -530,7 +530,7 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   in, the count stays short by the regions left out and the map isn't called whole. When a file can't be
   written (the storage full), "Stopped: couldn't save the map files." Tapping again goes
   on from what is on the device, as after Stop, without reading again the regions it
-  already read since the app started. How much is in is counted from what is on the device, so it is
+  already read, also after a restart. How much is in is counted from what is on the device, so it is
   right after a restart too. Done, the line says "The whole map is on this device (game
   version 2807)." and everything that version doesn't use is deleted: the older game
   versions' reference tables and the region files they alone used (a region unchanged
@@ -753,7 +753,9 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
   `<id>.none` for an item RuneLite has no icon for, kept a week), the Highlights map's
   data (`map/`: the reference tables of each game version, the groups by their checksum,
   `version.txt`, the last game version drawn and the one before, and `whole.txt`, the game
-  version of the last whole-map download and the regions it couldn't read; once a run the
+  version of the last whole-map download and the regions it couldn't read, and `read.txt`,
+  the regions a whole-map download read of the game version drawn, so a later one needn't
+  read them again; once a run the
   files neither of those two versions needs are deleted, then the least recently used
   past 40 MB, but never a file those two versions need (even when the one before can't be
   opened offline), nor those of a newer version refused this run (tried again next run),
