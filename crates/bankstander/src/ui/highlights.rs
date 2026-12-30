@@ -194,11 +194,8 @@ pub struct HighlightsView {
     place_query: String,
     /// The tile last marked this run (marking opens there when nowhere was looked yet).
     last_marked: Option<(i32, i32, u8)>,
-    /// Where the marking map looked when it closed, for the app to keep (`take_looked`).
-    looked: Option<(i32, i32, u8)>,
-    /// Marking or a move began this frame: an Undo toast left from the list goes, off
-    /// the map (`take_map_begun`).
-    map_begun: bool,
+    /// What the app is to do, taken once the frame is drawn (`take_out`).
+    out: HighlightsOut,
     /// Tag all's dialog, while open.
     add: AddDialog,
     /// Tag all's NPCs as listed, worked out once per game menus: those they were worked
@@ -209,14 +206,26 @@ pub struct HighlightsView {
     /// The Undo of the edit just made in the map's bar, shown in that bar in place of its
     /// hint (`show_snack`): its text and its Undo.
     snack: Option<(String, ToastAction)>,
-    /// The map bar's Undo pressed, for the app to do (`take_undo`).
-    undo: Option<ToastAction>,
     /// The edit made this frame came from the map's bar, which is still shown: its Undo
     /// goes there (`takes_snack`), not in a toast over the map.
     bar_edit: bool,
-    /// "Try again" pressed under a folder that can't be read, for the app to do
-    /// (`take_try_again`).
-    try_again: bool,
+}
+
+/// What the Highlights screen asks of the app, once its frame is drawn
+/// ([`HighlightsView::take_out`]), in the order the app does it.
+#[derive(Debug, Default)]
+pub struct HighlightsOut {
+    /// "Try again" pressed under a folder that can't be read: the app reads the folder
+    /// again (a disk check).
+    pub try_again: bool,
+    /// The map bar's Undo pressed: the app does it as a toast's.
+    pub undo: Option<ToastAction>,
+    /// Marking or a move began: the app takes down an Undo toast left from an edit in the
+    /// list (it would cover the map; Undo stays in the top bar).
+    pub map_begun: bool,
+    /// Where the marking map looked when it closed: the app keeps it as the device's
+    /// `map_at` setting, where marking opens next time.
+    pub looked: Option<(i32, i32, u8)>,
 }
 
 /// One row of a list: all are one height, so only those in view are laid out.
@@ -288,14 +297,9 @@ impl HighlightsView {
         self.snack = toast.actions.first().map(|(_, a)| (toast.text.clone(), a.clone()));
     }
 
-    /// "Try again", once pressed: the app reads the folder again (a disk check).
-    pub fn take_try_again(&mut self) -> bool {
-        std::mem::take(&mut self.try_again)
-    }
-
-    /// The map bar's Undo, once pressed: the app does it as a toast's.
-    pub fn take_undo(&mut self) -> Option<ToastAction> {
-        self.undo.take()
+    /// What the app is to do (each part once), asked after the frame's `ui`.
+    pub fn take_out(&mut self) -> HighlightsOut {
+        std::mem::take(&mut self.out)
     }
 
     /// The Undo shown in the map's bar, if one is (tests).
@@ -316,18 +320,6 @@ impl HighlightsView {
         self.error.as_deref()
     }
 
-    /// Whether marking or a move began this frame, once: the app then takes down an Undo
-    /// toast left from an edit in the list (it would cover the map; Undo stays in the
-    /// top bar).
-    pub fn take_map_begun(&mut self) -> bool {
-        std::mem::take(&mut self.map_begun)
-    }
-
-    /// Where the marking map looked when it last closed, once: the app keeps it as the
-    /// device's `map_at` setting, where marking opens next time.
-    pub fn take_looked(&mut self) -> Option<(i32, i32, u8)> {
-        self.looked.take()
-    }
 
     /// Where the map looks (tests).
     #[cfg(test)]
@@ -412,7 +404,7 @@ impl HighlightsView {
                 session_bar::job_strip(ui, room);
                 // Often the game writing a file as it was read: "Try again" reads it again.
                 let text = format!("{UNREADABLE}{why}");
-                self.try_again |= Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| widgets::danger_note(ui, &text, TRY_AGAIN, can_check)).inner;
+                self.out.try_again |= Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| widgets::danger_note(ui, &text, TRY_AGAIN, can_check)).inner;
                 return widgets::note(ui, RichText::new(READ_ONLY).color(theme::MUTED));
             }
         };
@@ -500,7 +492,7 @@ impl HighlightsView {
         // Where the marking map opens: where it last looked, else the tile last marked
         // this run, else Lumbridge.
         self.open_mark_at(map_at);
-        self.map_begun |= was_view && self.mode != MapMode::View;
+        self.out.map_begun |= was_view && self.mode != MapMode::View;
     }
 
     /// The bottom bar (or the top bar's slot): "+ Tag all…" on NPC highlights, "+ Mark a
@@ -584,11 +576,11 @@ impl HighlightsView {
         self.map_placed = true;
     }
 
-    /// Closes the marking map, keeping where it looked (see `take_looked`).
+    /// Closes the marking map, keeping where it looked (see `take_out`).
     fn leave_mark(&mut self) {
         if self.mode == MapMode::Mark {
             let c = self.map.centre;
-            self.looked = Some((c.x.floor() as i32, c.y.floor() as i32, self.map.plane));
+            self.out.looked = Some((c.x.floor() as i32, c.y.floor() as i32, self.map.plane));
             // Back to the marker shown before, if one was.
             self.map_placed = false;
         }
@@ -1033,7 +1025,7 @@ impl HighlightsView {
             });
         });
         if pressed {
-            self.undo = Some(action.clone());
+            self.out.undo = Some(action.clone());
             self.snack = None;
         }
         true

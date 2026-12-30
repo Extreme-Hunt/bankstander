@@ -20,7 +20,7 @@ use crate::menus::{self, MenusJob, Refreshed};
 use crate::text_input;
 use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
-use crate::ui::highlights::HighlightsView;
+use crate::ui::highlights::{HighlightsOut, HighlightsView};
 use crate::ui::insets;
 use crate::ui::layout::{self, Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
@@ -71,33 +71,51 @@ pub enum Screen {
     Settings,
 }
 
-impl Screen {
-    /// The screen tabs (Medium and Expanded), Settings one of them, shown as its gear (as
-    /// in the phone's navigation, and narrow enough that the bar stays one row on a phone
-    /// in landscape) and read out by [`Screen::tab_name`].
-    const ALL: [(Screen, &'static str); 6] = [
-        (Screen::Accounts, "Accounts"),
-        (Screen::Swaps, "Swaps"),
-        (Screen::Bank, "Bank"),
-        (Screen::Ground, "Ground items"),
-        (Screen::Highlights, "Highlights"),
-        (Screen::Settings, "⚙"),
-    ];
+/// One screen in the navigation, in its order: the tab's label (Medium and Expanded),
+/// the cell's on the phone's bottom navigation (Compact), the name both are read out by,
+/// and the Ctrl key that shows it, with how its tooltip writes it.
+struct ScreenEntry {
+    screen: Screen,
+    tab: &'static str,
+    cell: &'static str,
+    name: &'static str,
+    key: egui::Key,
+    key_text: &'static str,
+}
 
-    /// A tab's name: its label, but "Settings" for the gear.
+/// Every screen, the one list the tabs, the bottom navigation and the shortcuts come from.
+/// Settings is shown as its gear in both (narrow enough that the bar stays one row on a
+/// phone in landscape), and read out as "Settings".
+const SCREENS: [ScreenEntry; 6] = {
+    use egui::Key;
+    const fn e(screen: Screen, tab: &'static str, cell: &'static str, name: &'static str, key: Key, key_text: &'static str) -> ScreenEntry {
+        ScreenEntry { screen, tab, cell, name, key, key_text }
+    }
+    [
+        e(Screen::Accounts, "Accounts", "Accounts", "Accounts", Key::Num1, "Ctrl+1"),
+        e(Screen::Swaps, "Swaps", "Swaps", "Swaps", Key::Num2, "Ctrl+2"),
+        e(Screen::Bank, "Bank", "Bank", "Bank", Key::Num3, "Ctrl+3"),
+        e(Screen::Ground, "Ground items", "Ground", "Ground items", Key::Num4, "Ctrl+4"),
+        e(Screen::Highlights, "Highlights", "Highlights", "Highlights", Key::Num5, "Ctrl+5"),
+        e(Screen::Settings, "⚙", "⚙", "Settings", Key::Comma, "Ctrl+,"),
+    ]
+};
+
+impl Screen {
+    /// The screen tabs (Medium and Expanded), read out by [`Screen::tab_name`].
+    fn tabs() -> [(Screen, &'static str); 6] {
+        SCREENS.map(|e| (e.screen, e.tab))
+    }
+
+    /// A tab's name: "Settings" for the gear.
     fn tab_name(label: &str) -> String {
-        if label == "⚙" { "Settings".to_owned() } else { label.to_owned() }
+        SCREENS.iter().find(|e| e.tab == label).map_or(label, |e| e.name).to_owned()
     }
 
     /// The phone's bottom navigation (Compact): what each cell shows, and its name.
-    const NAV: [(Screen, &'static str, &'static str); 6] = [
-        (Screen::Accounts, "Accounts", "Accounts"),
-        (Screen::Swaps, "Swaps", "Swaps"),
-        (Screen::Bank, "Bank", "Bank"),
-        (Screen::Ground, "Ground", "Ground items"),
-        (Screen::Highlights, "Highlights", "Highlights"),
-        (Screen::Settings, "⚙", "Settings"),
-    ];
+    fn nav() -> [(Screen, &'static str, &'static str); 6] {
+        SCREENS.map(|e| (e.screen, e.cell, e.name))
+    }
 
     /// Swaps, Bank, Ground items and Highlights: the open account's (each with an action).
     fn edits(self) -> bool {
@@ -1023,8 +1041,8 @@ impl App {
                 // phone in landscape) when it can, edits or not.
                 let gap = ui.spacing().item_spacing.x;
                 let fit = layout::tabs_fit(ui.ctx(), ui.available_width(), gap, reserve);
-                let keys = ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+,"];
-                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, Screen::tab_name, &keys, fit) {
+                let keys = SCREENS.map(|e| e.key_text);
+                if widgets::segmented_keys(ui, &mut screen, &Screen::tabs(), Screen::tab_name, &keys, fit) {
                     self.screen = screen;
                 }
                 self.close_note(ui);
@@ -1175,10 +1193,11 @@ impl App {
         }
         // Ctrl+F's request is for this frame's search field: none drawn, it is dropped
         // (never kept for a later visit).
-        self.swaps_view.focus_search = false;
-        self.ground.focus_search = false;
-        self.highlights.focus_search = false;
-        self.bank.focus_search = false;
+        for e in &SCREENS {
+            if let Some(asked) = self.find_request(e.screen) {
+                *asked = false;
+            }
+        }
         self.accounts.dialogs(ui.ctx(), &mut self.ctl, &self.ws);
         let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
         self.apply(ui.ctx(), out);
@@ -1194,13 +1213,7 @@ impl App {
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {
                 let t = Toast::snack(snack.text, w.session.revision(), w.session.source.clone());
-                // An edit made in the Highlights map's bar offers its Undo there, off the map.
-                if self.screen == Screen::Highlights && self.highlights.takes_snack() {
-                    self.toasts.drop_snacks();
-                    self.highlights.show_snack(&t);
-                } else {
-                    self.toasts.push(t);
-                }
+                self.offer_snack(t);
             }
         }
         // An edit tried on a read-only file says why, and offers to edit it anyway.
@@ -1272,8 +1285,8 @@ impl App {
         }
     }
 
-    /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..5
-    /// pick a screen and Ctrl+, shows Settings, Ctrl+F focuses the search field of Swaps,
+    /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), each
+    /// screen's key in [`SCREENS`] shows it (Ctrl+1..5, Ctrl+, for Settings), Ctrl+F focuses the search field of Swaps,
     /// Ground items, Highlights or (at Expanded) the bank inspector's Add items, Ctrl+Z undoes and
     /// Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
     /// focused and nothing undone while a dialog is open; nothing undone while a menu is
@@ -1284,9 +1297,7 @@ impl App {
         let (save, find, screen, undo) = ctx.input_mut(|i| {
             let save = i.consume_key(Modifiers::COMMAND, Key::S);
             let find = i.consume_key(Modifiers::COMMAND, Key::F);
-            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
-            let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)).map(|n| Screen::ALL[n].0);
-            let screen = screen.or_else(|| i.consume_key(Modifiers::COMMAND, Key::Comma).then_some(Screen::Settings));
+            let screen = SCREENS.iter().find(|e| i.consume_key(Modifiers::COMMAND, e.key)).map(|e| e.screen);
             // Ctrl+Shift+Z first: Ctrl+Z's check ignores Shift.
             let undo = if typing {
                 None
@@ -1310,15 +1321,23 @@ impl App {
         if let Some(s) = screen {
             self.screen = s;
         }
-        if find {
-            match self.screen {
-                Screen::Swaps => self.swaps_view.focus_search = true,
-                Screen::Ground => self.ground.focus_search = true,
-                Screen::Highlights => self.highlights.focus_search = true,
-                // The inspector's search; below Expanded the bank has no search field.
-                Screen::Bank if self.room.size.expanded() => self.bank.focus_search = true,
-                Screen::Accounts | Screen::Bank | Screen::Settings => {}
+        // Below Expanded the bank has no search field (its inspector's).
+        if find && (self.screen != Screen::Bank || self.room.size.expanded()) {
+            if let Some(asked) = self.find_request(self.screen) {
+                *asked = true;
             }
+        }
+    }
+
+    /// The Ctrl+F request of `screen`'s search field, if it has one: Swaps, Ground items,
+    /// Highlights, and the bank inspector's Add items (drawn at Expanded only).
+    fn find_request(&mut self, screen: Screen) -> Option<&mut bool> {
+        match screen {
+            Screen::Swaps => Some(&mut self.swaps_view.focus_search),
+            Screen::Ground => Some(&mut self.ground.focus_search),
+            Screen::Highlights => Some(&mut self.highlights.focus_search),
+            Screen::Bank => Some(&mut self.bank.focus_search),
+            Screen::Accounts | Screen::Settings => None,
         }
     }
 
@@ -1457,7 +1476,7 @@ impl App {
         let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).show_separator_line(false).exact_size(widgets::bottom_nav_height());
         let nav = nav.show(ui, |ui| {
             let mut screen = self.screen;
-            if widgets::bottom_nav(ui, &mut screen, &Screen::NAV) {
+            if widgets::bottom_nav(ui, &mut screen, &Screen::nav()) {
                 self.screen = screen;
             }
         });
@@ -1579,37 +1598,59 @@ impl App {
                     self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), self.menus.index.as_deref(), &self.items.db, &mut self.icons);
                 });
             }
-            Screen::Highlights => {
-                // No margin, as Ground items: the action bar spans the full width.
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    self.drawn_map.set_symbols(self.display.settings.map_symbols);
-                    if let Some(w) = &mut self.ws {
-                        let map_at = crate::settings::map_at(self.ctl.settings());
-                        let labels = self.menus.labels().cloned();
-                        let can_check = self.ctl.can_check_again();
-                        self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.drawn_map, map_at, can_check);
-                    }
-                });
-                // "Try again" under a folder that can't be read: it is read again.
-                if self.highlights.take_try_again() {
-                    self.ctl.check_disk(&mut self.ws, false);
-                }
-                // The map bar's Undo, done as a toast's.
-                if let Some(a) = self.highlights.take_undo() {
-                    self.toast_action(ui.ctx(), a);
-                }
-                // An Undo toast left from the list never covers the map marking or a move
-                // begins on.
-                if self.highlights.take_map_begun() {
-                    self.toasts.drop_snacks();
-                }
-                // Where the marking map looked, kept for next time on this device.
-                if let Some((x, y, plane)) = self.highlights.take_looked() {
-                    if crate::settings::map_at(self.ctl.settings()) != Some((x, y, plane)) {
-                        self.ctl.save_settings(crate::settings::map_at_edit(x, y, plane));
-                    }
-                }
+            Screen::Highlights => self.highlights_screen(ui),
+        }
+    }
+
+    // ---- The Highlights screen's hand-offs, all in one place ----
+
+    /// The Highlights screen, then what it asks of the app ([`HighlightsOut`]).
+    fn highlights_screen(&mut self, ui: &mut egui::Ui) {
+        // No margin, as Ground items: the action bar spans the full width.
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+            self.drawn_map.set_symbols(self.display.settings.map_symbols);
+            if let Some(w) = &mut self.ws {
+                let map_at = crate::settings::map_at(self.ctl.settings());
+                let labels = self.menus.labels().cloned();
+                let can_check = self.ctl.can_check_again();
+                self.highlights.ui(ui, &self.room, &mut w.session, self.menus.index.as_ref(), labels.as_ref(), &mut self.drawn_map, map_at, can_check);
             }
+        });
+        let out = self.highlights.take_out();
+        self.act_on_highlights(ui.ctx(), out);
+    }
+
+    /// Does what the Highlights screen asked, in [`HighlightsOut`]'s order.
+    fn act_on_highlights(&mut self, ctx: &egui::Context, out: HighlightsOut) {
+        let HighlightsOut { try_again, undo, map_begun, looked } = out;
+        // "Try again" under a folder that can't be read: it is read again.
+        if try_again {
+            self.ctl.check_disk(&mut self.ws, false);
+        }
+        // The map bar's Undo, done as a toast's.
+        if let Some(a) = undo {
+            self.toast_action(ctx, a);
+        }
+        // An Undo toast left from the list never covers the map marking or a move begins on.
+        if map_begun {
+            self.toasts.drop_snacks();
+        }
+        // Where the marking map looked, kept for next time on this device.
+        if let Some((x, y, plane)) = looked {
+            if crate::settings::map_at(self.ctl.settings()) != Some((x, y, plane)) {
+                self.ctl.save_settings(crate::settings::map_at_edit(x, y, plane));
+            }
+        }
+    }
+
+    /// Offers the Undo `t` of an edit made this frame: in the Highlights map's bar when
+    /// the edit came from there (off the map), else as a toast.
+    fn offer_snack(&mut self, t: Toast) {
+        if self.screen == Screen::Highlights && self.highlights.takes_snack() {
+            self.toasts.drop_snacks();
+            self.highlights.show_snack(&t);
+        } else {
+            self.toasts.push(t);
         }
     }
 }
@@ -1624,6 +1665,24 @@ mod tests {
     use crate::session::Parsed;
     use crate::ui::bank::state_of;
     use osrs_sync::{AccountId, FileKind, Layout, MemFs, Place, SaveTarget};
+
+    /// Every screen is in the one list once, with a key of its own: its tab, its cell
+    /// and its shortcut come from there (a screen added to `Screen` fails the match below
+    /// until it is listed).
+    #[test]
+    fn every_screen_is_listed_once_with_its_own_key() {
+        let all = [Screen::Accounts, Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Highlights, Screen::Settings];
+        for s in all {
+            match s {
+                Screen::Accounts | Screen::Swaps | Screen::Bank | Screen::Ground | Screen::Highlights | Screen::Settings => {}
+            }
+            assert_eq!(SCREENS.iter().filter(|e| e.screen == s).count(), 1, "{s:?}");
+        }
+        let keys: std::collections::HashSet<_> = SCREENS.iter().map(|e| e.key).collect();
+        assert_eq!(keys.len(), SCREENS.len(), "a key each");
+        assert_eq!(Screen::tab_name("⚙"), "Settings");
+        assert_eq!(Screen::tab_name("Ground items"), "Ground items");
+    }
 
     #[test]
     fn old_items_cache_loads_without_download() {

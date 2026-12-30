@@ -276,7 +276,7 @@ fn the_banner_shows_on_every_screen() {
         let _touch = phone.then(crate::ui::widgets::phone_touch_for_test);
         let mut h = app_on(&format!("update-every-{}", size.x), size, web_with(major(1)));
         wait_banner(&mut h, major(1));
-        for (screen, _) in Screen::ALL {
+        for (screen, _) in Screen::tabs() {
             show_screen(&mut h, screen);
             let label = h.query_by_label(&banner_text(major(1))).unwrap_or_else(|| panic!("{size:?} {screen:?}: the banner")).rect();
             let top = top_rect(&h);
