@@ -191,7 +191,9 @@ How the app works, in detail. What it is and how to install it is in the
   lines of a shape this version can't show (after a game update, say), the tab says so
   ("groups_hl.json has 12 lines this version can't show; they're kept as they are.")
   rather than "none yet". A folder that can't be read says so and why, never "none", and
-  says that nothing there can be changed until it can be read. Most often the game was
+  says that nothing there can be changed until it can be read. On the phone a file over
+  16 MiB in the folder (a stray copy, say) is not read at all, so the folder reads as
+  unreadable ("it is too large to read") until that file is moved out. Most often the game was
   writing a file as it was read (the file is named: "46_51_thl.json changed while it was
   being read"); such a file is read again (up to twice, after a short pause), and **Try
   again** reads the folder again. A file the game is just making anew (gone when read,

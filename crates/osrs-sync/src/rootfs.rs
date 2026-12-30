@@ -356,6 +356,26 @@ pub fn su_failure(what: &str, stdout: &[u8], stderr: &str) -> std::io::Error {
 /// Printed (on stderr) by `read_script` when the file isn't there.
 const NOT_FOUND: &str = "OSRS_NOT_FOUND";
 
+/// The largest file a root read takes, in bytes (16 MiB, well above any game or Highlights
+/// file: Highlights refuses to edit one over 1 MiB). A bigger one (a stray file in the
+/// sync folder) is refused before it is read, so it can't fill the phone's memory or hold
+/// the root shell past its timeout.
+const MAX_READ: u64 = 16 * 1024 * 1024;
+
+/// Printed (on stderr, with the size) by `read_script` for a file over [`MAX_READ`].
+const TOO_LARGE: &str = "OSRS_TOO_LARGE";
+
+/// A file of `size` bytes (as `stat` printed it) refused as over [`MAX_READ`].
+fn too_large(size: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("it is too large to read ({size} bytes; the most is {} MiB)", MAX_READ / (1024 * 1024)))
+}
+
+/// A shell test that `$s` (a size `stat` printed) is over [`MAX_READ`]: by its digits
+/// first, so a size past the shell's integers (mksh's are 32-bit) is never compared.
+fn over_max_read() -> String {
+    format!("[ ${{#s}} -gt 8 ] || [ \"$s\" -gt {MAX_READ} ]")
+}
+
 /// A script prefix that stats `p` (quoted). If `stat` says "No such file or directory",
 /// it prints [`NOT_FOUND`] and stops (exit 3). Any other failure, such as "Not a
 /// directory" or "Permission denied", stops with stat's message (exit 1), so it is an
@@ -368,19 +388,26 @@ fn missing_check(p: &str) -> String {
 }
 
 /// Prints file `p`; if it doesn't exist, says so with [`NOT_FOUND`] and fails, so a
-/// missing file can be told from `su` failing (see `missing_check`).
+/// missing file can be told from `su` failing (see `missing_check`). A file over
+/// [`MAX_READ`] is not printed: [`TOO_LARGE`] and its size, and it fails (exit 4).
 fn read_script(p: &Path) -> String {
     let g = guard(p);
     let p = q(p);
-    format!("{g}{}cat -- {p}", missing_check(&p))
+    format!("{g}{}s=$(stat -c %s -- {p}) || exit 1; if {}; then echo \"{TOO_LARGE} $s\" >&2; exit 4; fi; cat -- {p}", missing_check(&p), over_max_read())
 }
 
 /// The result of running `read_script`: the file, `NotFound` only when the script said
-/// so (on stderr, or on stdout for an `su` that merges the two), any other failure (su
-/// refused, cat failed) an error of another kind.
+/// so (on stderr, or on stdout for an `su` that merges the two), `FileTooLarge` when it
+/// said [`TOO_LARGE`], any other failure (su refused, cat failed) an error of another kind.
 fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::Result<Vec<u8>> {
+    let big = || {
+        let out = String::from_utf8_lossy(&stdout);
+        stderr.lines().chain(out.lines()).find_map(|l| l.trim().strip_prefix(TOO_LARGE).map(|n| n.trim().to_string()))
+    };
     if success {
         Ok(stdout)
+    } else if let Some(size) = big() {
+        Err(too_large(&size))
     } else if said_not_found(&stdout, stderr) {
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
     } else {
@@ -512,8 +539,8 @@ fn not_run(e: &std::io::Error, what: &str) -> std::io::Error {
 /// `stat -c '%F|%s'` (which never follows a link) tells what it is: missing only when
 /// `stat` says "No such file or directory" (`T <i> M`, as `missing_check`), any other
 /// failure `T <i> E <stat's words>`, anything but a plain file `T <i> E not a plain file`;
-/// a plain file prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's
-/// exit code>`. Each file's piece ends `|| true`, so a file refused by its checks (even a
+/// a plain file over [`MAX_READ`] prints `T <i> B <size>` and is not read, any other
+/// prints `T <i> D <size>`, its bytes (`cat`), a newline and `T <i> Z <cat's exit code>`. Each file's piece ends `|| true`, so a file refused by its checks (even a
 /// chunk's last) fails alone, never the command. Globbing is off, so error words are
 /// printed as they are. Externals: one `stat` and one `cat` per file. The size is cut from
 /// `stat`'s answer with `${e##*\|}`: Android's sh (mksh) reads a bare `|` in a pattern as
@@ -523,7 +550,9 @@ fn read_many_scripts(paths: &[PathBuf], token: &str) -> Vec<(usize, String)> {
         "set -f; T={token}; __osrs_c() {{ i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && {{ echo \"$T $i L\"; return 1; }}; done; return 0; }}; \
          __osrs_r() {{ if ! e=$(LC_ALL=C stat -c '%F|%s' -- \"$2\" 2>&1); then case \"$e\" in *'No such file or directory'*) echo \"$T $1 M\";; \
          *) echo \"$T $1 E\" $e;; esac; return 0; fi; case \"$e\" in 'regular file|'*|'regular empty file|'*) ;; *) echo \"$T $1 E not a plain file\"; return 0;; esac; \
-         echo \"$T $1 D ${{e##*\\|}}\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; "
+         s=${{e##*\\|}}; if {}; then echo \"$T $1 B $s\"; return 0; fi; \
+         echo \"$T $1 D $s\"; cat -- \"$2\"; r=$?; echo; echo \"$T $1 Z $r\"; }}; ",
+        over_max_read()
     );
     chunk_scripts(paths, &prefix, |i, p| {
         let s = path_str(p);
@@ -567,6 +596,7 @@ fn parse_read_many(paths: &[PathBuf], token: &str, success: bool, stdout: &[u8],
             "M" => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")),
             "L" => Err(su_failure("su read failed", b"", SYMLINK)),
             "E" => Err(su_failure("su read failed", b"", rest)),
+            "B" => Err(too_large(rest)),
             "D" => {
                 let end_mark = format!("\n{token} {i} Z 0\n");
                 let whole = rest.parse::<usize>().ok().and_then(|size| {
@@ -3180,6 +3210,25 @@ mod tests {
         }
     }
 
+    /// A file over [`MAX_READ`] is never read into memory: both read scripts check its size
+    /// first and say so, and it is a "too large" error (never "missing", never torn), the
+    /// other files of a batch still read.
+    #[test]
+    fn a_file_too_large_is_not_read() {
+        let s = &read_many_scripts(&[PathBuf::from("/data/a.json")], "OSRS_REC_p")[0].1;
+        assert!(s.contains(&format!("[ ${{#s}} -gt 8 ] || [ \"$s\" -gt {MAX_READ} ]")), "{s}");
+        assert!(read_script("/a b/it's.txt".as_ref()).contains(&format!("-gt {MAX_READ} ]")));
+        let paths = [PathBuf::from("/a"), PathBuf::from("/b")];
+        let got = parse_read_many(&paths, "T", true, b"T 0 B 99999999999\nT 1 D 1\nk\nT 1 Z 0\n", "");
+        let e = got[0].as_ref().unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::FileTooLarge, "{e}");
+        assert!(!crate::fs::is_torn(e));
+        assert_eq!(e.to_string(), "it is too large to read (99999999999 bytes; the most is 16 MiB)");
+        assert_eq!(got[1].as_ref().unwrap(), b"k");
+        let e = interpret_read(false, Vec::new(), &format!("{TOO_LARGE} 20000000\n")).unwrap_err();
+        assert_eq!((e.kind(), e.to_string()), (std::io::ErrorKind::FileTooLarge, "it is too large to read (20000000 bytes; the most is 16 MiB)".to_string()));
+    }
+
     #[test]
     fn read_many_is_one_command() {
         let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/it's.json"));
@@ -4049,7 +4098,8 @@ mod tests {
         let s = read_script("/a b/it's.txt".as_ref());
         // Only "No such file or directory" is a missing file; any other stat failure is an error.
         let miss = r#"e=$(stat -c %F -- '/a b/it'\''s.txt' 2>&1 >/dev/null) || { case "$e" in *'No such file or directory'*) echo OSRS_NOT_FOUND >&2; exit 3;; esac; echo "$e" >&2; exit 1; }; "#;
-        assert_eq!(s, format!(r"{miss}cat -- '/a b/it'\''s.txt'"));
+        let size = r#"s=$(stat -c %s -- '/a b/it'\''s.txt') || exit 1; if [ ${#s} -gt 8 ] || [ "$s" -gt 16777216 ]; then echo "OSRS_TOO_LARGE $s" >&2; exit 4; fi; "#;
+        assert_eq!(s, format!(r"{miss}{size}cat -- '/a b/it'\''s.txt'"));
         assert_eq!(interpret_read(true, b"k\n".to_vec(), "").unwrap(), b"k\n");
         // The file isn't there: the script says so.
         let e = interpret_read(false, Vec::new(), "OSRS_NOT_FOUND\n").unwrap_err();
@@ -4821,6 +4871,17 @@ mod tests {
         let got = parse_read_many(&both, "OSRS_REC_g", out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr));
         assert!(not_missing(&got[0]), "{shell}: {:?}", got[0]);
         assert_eq!(got[1].as_ref().unwrap(), b"{}", "{shell}: the next still read");
+        // A file over the cap (a `stat` stand-in says it is huge): refused before `cat`,
+        // in a batch and alone; the next still read.
+        let stat_in = "stat() { case \"$*\" in *grow*) case \"$*\" in *%F*) echo 'regular file|99999999999';; *) echo 99999999999;; esac;; *) command stat \"$@\";; esac; }; ";
+        let no_cat = "cat() { case \"$*\" in *grow*) echo read >&2; exit 9;; esac; command cat \"$@\"; }; ";
+        let out = std::process::Command::new(shell).arg("-c").arg(format!("{stat_in}{no_cat}{}", scripts[0].1)).output().expect(shell);
+        let got = parse_read_many(&both, "OSRS_REC_g", out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr));
+        assert_eq!(got[0].as_ref().unwrap_err().kind(), std::io::ErrorKind::FileTooLarge, "{shell}: {:?}", got[0]);
+        assert_eq!(got[1].as_ref().unwrap(), b"{}", "{shell}: the next still read");
+        let out = std::process::Command::new(shell).arg("-c").arg(format!("{stat_in}{no_cat}{}", read_script(&both[0]))).output().expect(shell);
+        let one = interpret_read(out.status.success(), out.stdout, &String::from_utf8_lossy(&out.stderr));
+        assert_eq!(one.as_ref().unwrap_err().kind(), std::io::ErrorKind::FileTooLarge, "{shell}: {one:?}");
         // Many files: several commands, all whole.
         fs.create_dir_all(&p("many")).unwrap();
         let made = std::process::Command::new(shell)
