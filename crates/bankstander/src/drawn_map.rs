@@ -28,7 +28,10 @@
 //!
 //! About [`MAX_TEXTURE_BYTES`] of chunk textures are kept and [`MAX_REGIONS_KEPT`]
 //! decoded regions (about 200 KB each), the least recently drawn let go first, never one
-//! drawn this frame or the last. The map's files are pruned once a run, off the UI thread,
+//! drawn this frame or the last. In a frame the map isn't drawn in (another screen, the
+//! list on a phone), and as the phone app goes to the background, what was queued for it
+//! is dropped and they go down to [`OFF_SCREEN_TEXTURE_BYTES`] and [`OFF_SCREEN_REGIONS`]
+//! ([`DrawnMap::off_screen`]). The map's files are pruned once a run, off the UI thread,
 //! once the versions are first opened (`Store::prune`: what no version in use needs
 //! first).
 //!
@@ -66,6 +69,13 @@ const DRAW_WORKERS: usize = 2;
 pub(crate) const MAX_UPLOADS: usize = 4;
 /// The chunk textures kept, in bytes, more only while more are drawn.
 pub(crate) const MAX_TEXTURE_BYTES: usize = 64 << 20;
+/// The chunk textures kept while the map isn't drawn, the most recently drawn: about a
+/// phone's screenful at the opening zoom (1 MB a 512 px chunk), so coming back to the last
+/// view draws at once.
+pub(crate) const OFF_SCREEN_TEXTURE_BYTES: usize = 16 << 20;
+/// The decoded regions kept while the map isn't drawn (about 5 MB): those of the last
+/// view at the opening zoom and their neighbours.
+pub(crate) const OFF_SCREEN_REGIONS: usize = 24;
 /// Decoded regions kept (about 200 KB each, so up to about 29 MB): the most in view at the
 /// farthest zoom on a phone, 7 × 14 (`ui::map::MAX_REGIONS`), and the ring of neighbours
 /// they are drawn with, 9 × 16, so a map zoomed fully out never lets go of one it shows.
@@ -334,6 +344,10 @@ pub struct DrawnMap {
     frame: u64,
     /// The frame the housekeeping last ran in (once a frame, however many regions shown).
     collected: Option<u64>,
+    /// The last frame the map was drawn in (a region asked for).
+    shown: Option<u64>,
+    /// The app was in the background at the last [`DrawnMap::off_screen`].
+    away: bool,
     /// The versions drawn from, once opened.
     versions: Option<Versions>,
     /// The versions are to be opened (again): at first, after a failure or when a newer
@@ -394,6 +408,8 @@ impl DrawnMap {
             recoveries: 0,
             frame: 0,
             collected: None,
+            shown: None,
+            away: false,
             versions: None,
             versions_due: true,
             versions_asked: false,
@@ -425,6 +441,7 @@ impl DrawnMap {
         self.collect(ctx);
         self.ask_versions(ctx);
         let frame = self.frame;
+        self.shown = Some(frame);
         let r = (key.rx, key.ry);
         let wanted = chunks_in(key, bucket_for(px_per_tile), shown);
         if wanted.is_empty() {
@@ -559,6 +576,44 @@ impl DrawnMap {
         (dl.done, dl.total, dl.state)
     }
 
+    /// Housekeeping for a frame the map isn't drawn in (the app calls it every frame,
+    /// after the screens; a frame that drew the map is left alone, but for the first frame
+    /// `away`: the app gone to the background). The jobs queued for the map are dropped unrun, what the
+    /// workers send back is taken in (regions kept, chunks drawn let go: drawn again when
+    /// shown), and the textures and regions kept go down to [`OFF_SCREEN_TEXTURE_BYTES`]
+    /// and [`OFF_SCREEN_REGIONS`], the most recently drawn kept. The whole-map download
+    /// goes on: its jobs are not the map's, and it counts what is on disk.
+    pub fn off_screen(&mut self, ctx: &egui::Context, away: bool) {
+        // Once as it goes away: frames drawn while away (a shade pulled over it) draw it
+        // again, never trimmed and drawn again frame after frame.
+        let went_away = away && !self.away;
+        self.away = away;
+        let Some(running) = &self.running else { return };
+        if self.shown == Some(ctx.cumulative_frame_nr()) && !went_away {
+            return;
+        }
+        for job in running.fetches.clear() {
+            match job {
+                Job::Region(rx, ry) => {
+                    self.fetching.remove(&(rx, ry));
+                }
+                Job::Versions => {
+                    self.versions_asked = false;
+                    self.versions_due = true;
+                }
+                Job::Plan(_) | Job::Download { .. } => {}
+            }
+        }
+        for k in running.draws.clear() {
+            self.drawing.remove(&k);
+        }
+        self.receive();
+        for (k, _) in std::mem::take(&mut self.uploads) {
+            self.drawing.remove(&k);
+        }
+        self.evict(OFF_SCREEN_TEXTURE_BYTES, OFF_SCREEN_REGIONS, false);
+    }
+
     /// Whether the map scene sprites are drawn (see [`DrawnMap::set_symbols`]).
     #[cfg(test)]
     pub fn symbols(&self) -> bool {
@@ -674,7 +729,7 @@ impl DrawnMap {
         }
         self.receive();
         self.upload(ctx);
-        self.evict();
+        self.evict(MAX_TEXTURE_BYTES, MAX_REGIONS_KEPT, true);
     }
 
     /// Takes in what the workers sent back: versions and regions at once, drawn chunks
@@ -959,22 +1014,22 @@ impl DrawnMap {
         }
     }
 
-    /// Lets go of the least recently drawn chunk textures over [`MAX_TEXTURE_BYTES`] and
-    /// regions over [`MAX_REGIONS_KEPT`], but never one drawn this frame or the last (a
-    /// frame asks for its regions one by one, so those not asked yet this frame were drawn
-    /// the last): a map showing more keeps them all.
-    fn evict(&mut self) {
+    /// Lets go of the least recently drawn chunk textures over `max_bytes` and regions
+    /// over `max_regions`; with `shown`, never one drawn this frame or the last (a frame
+    /// asks for its regions one by one, so those not asked yet this frame were drawn the
+    /// last): a map showing more keeps them all.
+    fn evict(&mut self, max_bytes: usize, max_regions: usize, shown: bool) {
         let frame = self.frame;
-        let old = |used: u64| used.saturating_add(1) < frame;
+        let old = |used: u64| !shown || used.saturating_add(1) < frame;
         let mut bytes = self.texture_bytes();
-        while bytes > MAX_TEXTURE_BYTES {
+        while bytes > max_bytes {
             let Some(k) = self.chunks.iter().filter(|(_, c)| old(c.used)).min_by_key(|(_, c)| c.used).map(|(k, _)| *k) else { break };
             if let Some(c) = self.chunks.remove(&k) {
                 bytes = bytes.saturating_sub(c.tex.byte_size());
             }
         }
         let mut regions = lock(&self.shared.regions);
-        while regions.len() > MAX_REGIONS_KEPT {
+        while regions.len() > max_regions {
             let used = |r: &Rx| self.region_used.get(r).copied().unwrap_or(0);
             let Some(r) = regions.keys().filter(|r| old(used(r))).min_by_key(|r| used(r)).copied() else { break };
             regions.remove(&r);
@@ -1001,6 +1056,17 @@ impl DrawnMap {
     #[cfg(test)]
     fn region_loaded(&self, r: Rx) -> bool {
         lock(&self.shared.regions).contains_key(&r)
+    }
+
+    /// Regions queued or being fetched.
+    #[cfg(test)]
+    pub(crate) fn fetching_for_test(&self) -> usize {
+        self.fetching.len()
+    }
+
+    #[cfg(test)]
+    fn regions_kept(&self) -> usize {
+        lock(&self.shared.regions).len()
     }
 
     #[cfg(test)]
@@ -1645,6 +1711,110 @@ mod tests {
             assert_eq!(pieces(&m.get(&ctx, key(50, 50), 128.0, few)).map(<[Piece]>::len), Some(3));
         }
         assert!(m.texture_bytes() <= MAX_TEXTURE_BYTES, "back under the cap: {}", m.texture_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames with the map not drawn (another screen, or the list on a phone): what was
+    /// queued for it is dropped unrun, what is in flight is taken in when done, and the
+    /// textures and regions go down to the off-screen budgets, the last view's kept, so
+    /// coming back to it draws at once.
+    #[test]
+    fn off_screen_drops_queued_work_and_trims_to_a_small_budget() {
+        static GATE: Gate = Gate::new();
+        fn blank(_: &Defs, _: &Area, k: ChunkKey, _: bool) -> Image {
+            let side = u32::from(chunk_tiles(k.bucket)) * u32::from(k.bucket);
+            Image { width: side, height: side, rgba: vec![255; (side * side * 4) as usize] }
+        }
+        let dir = tmp_dir("off-screen");
+        let inner = cache_7(&(20..60).map(|rx| plain(rx, 50)).collect::<Vec<_>>());
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(GatedGroup { inner: inner.clone(), gate: &GATE, group: region_id(57, 50) });
+        let mut m = DrawnMap::with(&dir, fetch, newest(Some(7)), 1, blank);
+        let ctx = egui::Context::default();
+        // 30 regions decoded, then 72 chunks of 1 MiB shown, then 3 of them.
+        let far: Vec<TileKey> = (20..50).map(|rx| key(rx, 50)).collect();
+        wait_until("30 regions in", || {
+            next_frame(&ctx);
+            for &k in &far {
+                m.get(&ctx, k, 1.0, whole(k.rx, k.ry));
+            }
+            !m.busy()
+        });
+        assert!(m.regions_kept() >= 30);
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 128.0, tiles(50, 50, 0.0, 0.0, 36.0, 32.0))).map(<[Piece]>::len), Some(72));
+        let few = tiles(50, 50, 0.0, 0.0, 4.0, 12.0);
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 128.0, few)).map(<[Piece]>::len), Some(3));
+        // 57_50 held at the gate with the one worker; 58_50 and 59_50 queued behind it.
+        next_frame(&ctx);
+        for rx in 57..60 {
+            m.get(&ctx, key(rx, 50), 4.0, whole(rx, 50));
+        }
+        wait_until("57_50 at the gate", || GATE.reached());
+        let base = inner.requests_to(5);
+        // The map is left.
+        next_frame(&ctx);
+        m.off_screen(&ctx, false);
+        assert!(m.texture_bytes() <= OFF_SCREEN_TEXTURE_BYTES, "textures trimmed: {}", m.texture_bytes());
+        assert!(m.regions_kept() <= OFF_SCREEN_REGIONS, "regions trimmed: {}", m.regions_kept());
+        GATE.open();
+        wait_until("57_50 taken in off screen", || {
+            next_frame(&ctx);
+            m.off_screen(&ctx, false);
+            !m.busy()
+        });
+        // (57_50 reaches the fake server once let through the gate.)
+        assert_eq!(inner.requests_to(5) - base, 1, "57_50 only: 58_50 and 59_50 dropped unasked");
+        // Back: the last view draws at once, from what was kept.
+        next_frame(&ctx);
+        let state = m.get(&ctx, key(50, 50), 128.0, few);
+        assert_eq!(pieces(&state).map(<[Piece]>::len), Some(3), "{}", name(&state));
+        assert!(!m.busy(), "nothing to fetch or draw for it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gone away (the app to the background on a phone), the map is trimmed even in a
+    /// frame it was drawn in; once: drawn again while still away, it is not trimmed again
+    /// (no drawing and letting go frame after frame).
+    #[test]
+    fn away_trims_even_a_shown_map() {
+        fn blank(_: &Defs, _: &Area, k: ChunkKey, _: bool) -> Image {
+            let side = u32::from(chunk_tiles(k.bucket)) * u32::from(k.bucket);
+            Image { width: side, height: side, rgba: vec![255; (side * side * 4) as usize] }
+        }
+        let dir = tmp_dir("away");
+        let mut m = DrawnMap::with(&dir, cache_7(&[plain(50, 50)]), newest(Some(7)), FETCH_WORKERS, blank);
+        let ctx = egui::Context::default();
+        let many = tiles(50, 50, 0.0, 0.0, 36.0, 32.0);
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 128.0, many)).map(<[Piece]>::len), Some(72));
+        m.off_screen(&ctx, false);
+        assert!(m.texture_bytes() > MAX_TEXTURE_BYTES, "shown this frame: all kept");
+        m.off_screen(&ctx, true);
+        assert!(m.texture_bytes() <= OFF_SCREEN_TEXTURE_BYTES, "away: trimmed ({})", m.texture_bytes());
+        assert_eq!(pieces(&show(&mut m, &ctx, key(50, 50), 128.0, many)).map(<[Piece]>::len), Some(72));
+        m.off_screen(&ctx, true);
+        assert!(m.texture_bytes() > MAX_TEXTURE_BYTES, "still away, drawn again: kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Off screen the whole-map download goes on to the end, every region counted: none
+    /// of its jobs is the map's, and it counts from disk, not from the regions kept.
+    #[test]
+    fn the_download_runs_to_the_end_off_screen() {
+        let dir = tmp_dir("download-off-screen");
+        let fetch = seven_regions();
+        Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50))).is_some());
+        m.download_all(&ctx);
+        let mut p = (0, 0, DownloadState::Running);
+        wait_until("the download done off screen", || {
+            next_frame(&ctx);
+            m.off_screen(&ctx, false);
+            p = m.download_progress(&ctx);
+            p.2 != DownloadState::Running
+        });
+        assert_eq!(p, (7, 7, DownloadState::Done(7)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

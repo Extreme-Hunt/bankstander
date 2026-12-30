@@ -1150,6 +1150,10 @@ impl App {
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        // The map's housekeeping in a frame it wasn't drawn in (another screen, the list on
+        // a phone), and as the phone app goes to the background with it shown.
+        let away = cfg!(target_os = "android") && !ui.ctx().input(|i| i.focused);
+        self.drawn_map.off_screen(ui.ctx(), away);
         // The navigation's colour runs on under the system bar below it, to the screen's
         // edge (painted only).
         if self.room.size.compact() && full.bottom() > safe.bottom() {

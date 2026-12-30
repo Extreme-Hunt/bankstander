@@ -1322,6 +1322,31 @@ fn reopened_map_settles_its_strips_afresh() {
     a_second_on(&mut h, opened);
 }
 
+/// Leaving the map (here for Settings) drops the region requests queued for it unmade:
+/// only those already out are made, and what they bring is taken in off screen.
+#[test]
+fn leaving_the_map_drops_its_queued_requests() {
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let tag = "hl-map-leave";
+    let fetch = Watched::new(pictures(), Some(&GATE));
+    let mut h = on_map_with(tag, PHONE, sample(), fetch.clone(), newest(Some(PICTURES)));
+    // The versions on disk (with the probe, 50_50): only the other regions are asked for.
+    osrs_map::Store::new(&tiles_dir(tag), pictures()).versions(Some(PICTURES)).unwrap();
+    press_label(&mut h, "3203, 3205");
+    crate::test_support::wait_until("both fetch workers held, more queued", || {
+        h.run_steps(1);
+        fetch.regions().len() == 2 && app(&h).drawn_map.fetching_for_test() > 2
+    });
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    h.run_steps(2);
+    GATE.open();
+    crate::test_support::wait_until("the two held requests taken in off screen", || {
+        h.run_steps(1);
+        !app(&h).drawn_map.busy()
+    });
+    assert_eq!(fetch.regions().len(), 2, "nothing queued was asked for: {:?}", fetch.regions());
+}
+
 /// At the closest zoom on a phone (2.625 pixels a point, 48 pt a tile: 126 px a tile) the
 /// map is drawn at 128 px a tile.
 #[test]

@@ -240,6 +240,13 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
         }
     }
 
+    /// Drops every job waiting for a worker, unrun (those running go on); the keys
+    /// dropped.
+    pub(crate) fn clear(&self) -> Vec<K> {
+        let Ok(mut q) = self.shared.queue.lock() else { return Vec::new() };
+        q.waiting.drain().map(|(key, _)| key).collect()
+    }
+
     /// Whether `key` is waiting for a worker (not yet taken by one).
     #[cfg(test)]
     pub(crate) fn queued(&self, key: K) -> bool {

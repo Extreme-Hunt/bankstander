@@ -181,7 +181,10 @@ How the app works, in detail. What it is and how to install it is in the
   it could, and a strip says "Map from an older game version: the newest can't be drawn
   yet.". These strips show once what they say has lasted a second, and stay a second
   after it ends, so none flashes on and off while you pan. The markers are always
-  drawn. Tapping the map of a marker changes nothing.
+  drawn. Tapping the map of a marker changes nothing. Left (for the list or another
+  screen, or on the phone for the game), the map drops what it had queued to fetch and
+  draw, and keeps only about a screenful of its pictures (16 MB) and the regions around
+  them, so coming back shows the last view at once.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
   shape ("2 lines not shown"); all of it is carried as it is. When a tab's own file holds
@@ -595,8 +598,9 @@ version, and nothing else unless said below:
   is a new version" is on, and on Check for updates: `GET
   /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
   Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
-- **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown or
-  Settings › Map › Download the whole map runs, for the game's map data not cached yet,
+- **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown (leaving
+  it drops the requests not yet made) or Settings › Map › Download the whole map runs, for
+  the game's map data not cached yet,
   the same User-Agent, at most two requests at a time. Once per game version (about 750 KB, kept): the reference tables of the config,
   map, sprite and texture indexes (`GET /caches/runescape/<cache>/archives/255/groups/<index>.dat`)
   and the groups the map needs from them (`GET /caches/runescape/<cache>/archives/<archive>/groups/<group>.dat`:
