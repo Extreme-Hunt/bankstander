@@ -307,20 +307,20 @@ fn menu_draw(resp: &Response, place: MenuPlace, heading: Option<&str>, entries: 
         let pad = theme::SPACE_S;
         // A long entry wraps rather than running off the screen (the box's margin too).
         let text_max = popup_max_width(ctx) - 2.0 * (pad + theme::SPACE_XS);
-        let galleys: Vec<_> = rows
-            .iter()
-            .map(|e| {
-                let mut job = LayoutJob::default();
-                let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
-                let verb = if e.danger { theme::DANGER } else { theme::MENU_VERB };
-                job.append(&e.verb, 0.0, fmt(verb));
-                if let Some(t) = &e.target {
-                    job.append(t, 6.0, fmt(theme::GOLD_INK));
-                }
-                job.wrap.max_width = text_max;
-                ui.painter().layout_job(job)
-            })
-            .collect();
+        // A danger verb is red, but not on its hovered row (see `theme::danger_on`).
+        let painter = ui.painter().clone();
+        let lay = |e: &MenuEntry, hovered: bool| {
+            let mut job = LayoutJob::default();
+            let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
+            let verb = if e.danger { theme::danger_on(hovered) } else { theme::MENU_VERB };
+            job.append(&e.verb, 0.0, fmt(verb));
+            if let Some(t) = &e.target {
+                job.append(t, 6.0, fmt(theme::GOLD_INK));
+            }
+            job.wrap.max_width = text_max;
+            painter.layout_job(job)
+        };
+        let galleys: Vec<_> = rows.iter().map(|e| lay(e, false)).collect();
         let heading = heading.unwrap_or("Choose Option");
         // An account's long name wraps, as a long entry does.
         let head = wrapped_galley(ui, heading, font(ui, label_style()), text_max);
@@ -334,9 +334,12 @@ fn menu_draw(resp: &Response, place: MenuPlace, heading: Option<&str>, entries: 
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
             row.widget_info(|| WidgetInfo::labeled(Role::Button, true, rows[i].label()));
-            if row.hovered() {
+            let g = if row.hovered() {
                 ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
-            }
+                if rows[i].danger { lay(&rows[i], true) } else { g }
+            } else {
+                g
+            };
             let pos = pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
             ui.painter().galley(pos, g, theme::TEXT);
             if row.clicked() && i < n {

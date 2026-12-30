@@ -798,6 +798,27 @@ fn section_headers_read_when_hovered() {
     }
 }
 
+/// UI-2 (round 5): a Choose Option menu's danger verb ("Delete line") is red on the menu,
+/// and on its hovered row (where red reads at 3.43:1) HEADING, as a hovered danger
+/// button's ink is.
+#[test]
+fn danger_menu_entry_reads_when_hovered() {
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            let r = widgets::button(ui, "Line");
+            widgets::choose_option(&r, || vec![MenuEntry::new("Edit", None), MenuEntry::danger("Delete line")]);
+        });
+        h.get_by_label("Line").click_secondary();
+        h.remove_cursor();
+        h.run_steps(3);
+        let row = h.get_by_label("Delete line").rect();
+        assert!(inks_in(&h, row).iter().all(|(_, ink)| *ink == theme::DANGER), "{case}: red at rest: {:?}", inks_in(&h, row));
+        h.get_by_label("Delete line").hover();
+        h.run_steps(3);
+        assert_text_reads_on(&h, row, theme::HOVER_FILL, &format!("{case}: hovered"));
+    }
+}
+
 /// UI-1: the floor switch's "none here" reads at AA on the selected floor and on a
 /// hovered one.
 #[test]

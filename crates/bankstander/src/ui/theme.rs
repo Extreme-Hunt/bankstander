@@ -86,6 +86,16 @@ pub fn gold_on(hovered: bool) -> Color32 {
         GOLD
     }
 }
+/// Danger ink for text on a row that may be hovered (a menu's "Delete…"): DANGER reads at
+/// 4.5:1 or better on the plain surfaces but not on HOVER_FILL, where HEADING, a hovered
+/// danger button's ink, does.
+pub fn danger_on(hovered: bool) -> Color32 {
+    if hovered {
+        HEADING
+    } else {
+        DANGER
+    }
+}
 /// Grimy herb labels (a leafy green that reads on the dark slots; RuneLite has none).
 pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
 /// Watered tree seedling labels (a water blue; RuneLite has none).
@@ -622,6 +632,8 @@ mod tests {
         for fill in [DANGER_FILL, DANGER_HOVER] {
             assert!(contrast(HEADING, fill) >= 4.5, "{fill:?}");
         }
+        assert!(contrast(danger_on(true), HOVER_FILL) >= 4.5);
+        assert_eq!(danger_on(false), DANGER);
     }
 
     fn families(ctx: &egui::Context) -> std::collections::BTreeMap<FontFamily, Vec<String>> {
