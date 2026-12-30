@@ -115,7 +115,7 @@ impl DragHold {
 }
 
 /// Settings > Display: the herb labels on item slots, the holds before dragging, the
-/// interface size, the font and the map's symbols.
+/// interface size, the font, and the map's symbols (shown under Settings › Map).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DisplaySettings {
     pub seeds: bool,

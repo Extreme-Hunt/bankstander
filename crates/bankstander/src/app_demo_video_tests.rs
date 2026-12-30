@@ -689,7 +689,7 @@ fn mark_a_tile(f: &mut Film) {
     f.wait(1.0);
 }
 
-/// Settings › Show map symbols: off, and the map without them; on again.
+/// Settings › Map › Show map symbols: off, and the map without them; on again.
 fn map_symbols(f: &mut Film) {
     let symbols = |f: &mut Film| {
         f.tap_on("Settings");

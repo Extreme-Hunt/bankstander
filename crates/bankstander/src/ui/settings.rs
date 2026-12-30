@@ -182,7 +182,7 @@ impl SettingsScreen {
                 folders_section(ui, ctl, ws, to_game_folder);
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
-                map_section(ui, items.map, &mut out);
+                map_section(ui, items.map, items.display, &mut out);
                 ui.add_space(GAP);
                 items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
@@ -769,55 +769,71 @@ pub(crate) fn regions_text(done: usize, total: usize) -> String {
     format!("{} of {}", crate::app::group_thousands(done), crate::app::count_label(total, "region"))
 }
 
-/// "Map": "Download the whole map" and its hint; while it runs, a progress bar, how many
+/// "Map": "Show map symbols", then "Download the whole map" and its hint; while it runs, a progress bar, how many
 /// regions are in and Stop; stopped part way, how many are in; offline (or a file that
 /// couldn't be saved), that it stopped;
 /// the whole map of an older game version, that some regions changed; done, which game
 /// version's whole map is on the device.
-fn map_section(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
+fn map_section(ui: &mut egui::Ui, map: MapInfo, display: DisplaySettings, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
-        widgets::collapsible(ui, "sync-map", "Map", true, |ui| match map.state {
-            DownloadState::Running => {
-                let part = if map.total == 0 { 0.0 } else { map.done as f32 / map.total as f32 };
-                ui.add(egui::ProgressBar::new(part));
-                ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
-                if button_if(ui, true, "Stop") {
-                    out.stop_download = true;
-                }
+        widgets::collapsible(ui, "sync-map", "Map", true, |ui| {
+            // From what Display may have changed this frame, so neither undoes the other.
+            let before = out.display.unwrap_or(display);
+            let mut s = before;
+            widgets::checkbox(ui, &mut s.map_symbols, "Show map symbols");
+            widgets::muted(ui, MAP_SYMBOLS_HINT);
+            if s != before {
+                out.display = Some(s);
             }
-            DownloadState::Done(id) => {
-                ui.label(RichText::new(download_done(id)).color(theme::TEXT));
-            }
-            state => {
-                match state {
-                    DownloadState::Offline => {
-                        ui.label(RichText::new(DOWNLOAD_OFFLINE).color(FAIL));
-                    }
-                    DownloadState::Changed => {
-                        ui.label(RichText::new(DOWNLOAD_CHANGED).color(theme::GOLD_INK));
-                    }
-                    DownloadState::SaveFailed => {
-                        ui.label(RichText::new(DOWNLOAD_SAVE_FAILED).color(FAIL));
-                    }
-                    _ => {}
-                }
-                if map.done > 0 && map.done < map.total {
-                    ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
-                }
-                if button_if(ui, true, DOWNLOAD_MAP) {
-                    out.download_map = true;
-                }
-                widgets::muted(ui, DOWNLOAD_HINT);
-            }
+            ui.add_space(theme::SPACE_S);
+            download(ui, map, out);
         });
     });
+}
+
+/// The whole-map download, under Settings › Map.
+fn download(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
+    match map.state {
+        DownloadState::Running => {
+            let part = if map.total == 0 { 0.0 } else { map.done as f32 / map.total as f32 };
+            ui.add(egui::ProgressBar::new(part));
+            ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+            if button_if(ui, true, "Stop") {
+                out.stop_download = true;
+            }
+        }
+        DownloadState::Done(id) => {
+            ui.label(RichText::new(download_done(id)).color(theme::TEXT));
+        }
+        state => {
+            match state {
+                DownloadState::Offline => {
+                    ui.label(RichText::new(DOWNLOAD_OFFLINE).color(FAIL));
+                }
+                DownloadState::Changed => {
+                    ui.label(RichText::new(DOWNLOAD_CHANGED).color(theme::GOLD_INK));
+                }
+                DownloadState::SaveFailed => {
+                    ui.label(RichText::new(DOWNLOAD_SAVE_FAILED).color(FAIL));
+                }
+                _ => {}
+            }
+            if map.done > 0 && map.done < map.total {
+                ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+            }
+            if button_if(ui, true, DOWNLOAD_MAP) {
+                out.download_map = true;
+            }
+            widgets::muted(ui, DOWNLOAD_HINT);
+        }
+    }
 }
 
 /// Under "Show map symbols".
 pub(crate) const MAP_SYMBOLS_HINT: &str = "Trees, rocks, ladders and other small drawings on the Highlights map.";
 
 /// "Display": the font, the interface size, "Item labels" (the herb labels on item slots
-/// and their length), the drag holds and "Show map symbols".
+/// and their length) and the drag holds.
 fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
@@ -837,9 +853,6 @@ fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool,
             ui.add_space(theme::SPACE_S);
             hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
             hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
-            ui.add_space(theme::SPACE_S);
-            widgets::checkbox(ui, &mut s.map_symbols, "Show map symbols");
-            widgets::muted(ui, MAP_SYMBOLS_HINT);
             if s != display {
                 out.display = Some(s);
             }

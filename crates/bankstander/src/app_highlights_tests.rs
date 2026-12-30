@@ -2552,7 +2552,7 @@ fn editing_screenshots() {
     }
 }
 
-/// Settings › "Show map symbols": on by default, so the map draws symbols; unticked, it
+/// Settings › Map › "Show map symbols": on by default, so the map draws symbols; unticked, it
 /// draws none, and a new app on the same folder reads it as off.
 #[test]
 fn show_map_symbols_is_on_by_default_and_kept() {
@@ -2573,6 +2573,10 @@ fn show_map_symbols_is_on_by_default_and_kept() {
     h.run_steps(3);
     assert_eq!(toggled(&h), egui::accesskit::Toggled::True, "on by default");
     assert!(h.query_by_label(HINT).is_some(), "its hint");
+    // In the Map section, above the download: under its heading, before its button.
+    let y = |h: &AppHarness, label: &str| h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect().center().y;
+    let (heading, show, download) = (y(&h, "Map"), y(&h, SHOW), y(&h, crate::ui::settings::DOWNLOAD_MAP));
+    assert!(heading < show && show < download, "under Map, above the download: {heading} < {show} < {download}");
     press_label(&mut h, SHOW);
     h.run_steps(2);
     assert_eq!(toggled(&h), egui::accesskit::Toggled::False);

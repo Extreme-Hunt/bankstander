@@ -329,7 +329,7 @@ it doesn't, write what you saw under the item.
     - (f) *Zoom out fully.* Zoom out fully: about 6 × 12 regions on a phone; pan across and
       zoom in elsewhere; a fresh area fills in within a few seconds.
     - (g) *Map symbols setting.* By default symbols show (zoomed in past 4 px a tile).
-      Settings › Show map symbols off: they disappear without the map flashing; on again:
+      Settings › Map › Show map symbols off: they disappear without the map flashing; on again:
       they return.
     - (h) *No flashing strips.* Pan quickly across new areas: no message flashes; regions
       fill in. With airplane mode on in an unseen area, Offline appears after about a

@@ -157,7 +157,7 @@ How the app works, in detail. What it is and how to install it is in the
   the position of the tile under the pointer shows at the bottom left. Zoomed fully out a
   tile is a point (about 6 × 12 regions on a phone; a larger window stops a little closer),
   to get across the world and zoom in elsewhere. The map's symbols (trees, rocks, ladders
-  and other small drawings; Settings › Display › **Show map symbols**, on by default, can
+  and other small drawings; Settings › Map › **Show map symbols**, on by default, can
   switch them off) are drawn only where the screen shows more than 4 pixels a
   tile (they would be specks), walls and doors only
   where it shows more than 1; a marker is never drawn smaller than 4 points a side. Lines
@@ -486,15 +486,14 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   is shown at the largest step offered under it and kept for later), **Item labels** (herb
   labels on item slots and their length), **Bank: / Swaps: hold before dragging (ms)**
   (touch screens): how long a touch is held still before it drags instead of scrolling,
-  0 to 1000 ms (default 250; 0 drags at once), and **Show map symbols**. On the desktop,
+  0 to 1000 ms (default 250; 0 drags at once). On the desktop,
   until a size is picked, the default Interface size comes from the monitor's width in
   points at the system's scale (its pixels over Windows' scale, never over the app's own
   size): 2200 pt or more starts at 125 %, else 100 %. Without a monitor size the window's
   width is used. The default is decided once at start; resizing never changes it.
-  **Show map symbols** (on by default): trees, rocks, ladders and other small drawings on
-  the Highlights map; switching it draws the map again, the old drawing shown until the
-  new one is in.
-- **Map**: **Download the whole map** fetches every region of the game version the map is
+- **Map**: **Show map symbols** (on by default): trees, rocks, ladders and other small
+  drawings on the Highlights map; switching it draws the map again, the old drawing shown
+  until the new one is in. **Download the whole map** fetches every region of the game version the map is
   drawn from (about 12 MB; "About 12 MB. Wi-Fi recommended."), so the whole world draws
   offline at every zoom. It runs in the background while you use the rest of the app: a
   progress bar, how many regions are in ("1 240 of 2 964 regions") and **Stop**. Regions
