@@ -797,10 +797,16 @@ fn map_section(ui: &mut egui::Ui, map: MapInfo, display: DisplaySettings, out: &
     });
 }
 
+/// How often Settings › Map brings a running download's count up to date.
+const DOWNLOAD_REFRESH: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The whole-map download, under Settings › Map.
 fn download(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
     match map.state {
         DownloadState::Running => {
+            // The download's jobs ask for no repaint (no other screen shows them): the
+            // count is brought up to date while it is shown, a few times a second.
+            ui.ctx().request_repaint_after(DOWNLOAD_REFRESH);
             if map.total == 0 {
                 // Nothing to count yet: the map's list of regions is being fetched.
                 ui.horizontal_top(|ui| {

@@ -154,7 +154,7 @@ struct Download {
     reading_on_disk: usize,
     /// The regions the good version refuses, as found.
     refused: BTreeSet<Rx>,
-    /// The frame's context, asked to repaint as jobs end.
+    /// The frame's context, asked to repaint as the plan ends (not as each region does).
     ctx: Option<egui::Context>,
     /// What is on disk is to be counted (at first, and after the versions change).
     count_due: bool,
@@ -735,7 +735,9 @@ impl DrawnMap {
                 return None;
             }
             let ctx = dl.ctx.clone()?;
-            let job = if dl.versions.is_none() {
+            // Only the plan's end asks for a repaint (the map takes the versions it opened):
+            // the region jobs feed no screen, and Settings asks for its own while shown.
+            let (job, ctx) = if dl.versions.is_none() {
                 if dl.planning {
                     return None;
                 }
@@ -744,7 +746,7 @@ impl DrawnMap {
                 {
                     dl.plans += 1;
                 }
-                Job::Plan(dl.run)
+                (Job::Plan(dl.run), Some(ctx))
             } else {
                 let ((rx, ry), on_disk) = dl.todo.pop_front()?;
                 #[cfg(test)]
@@ -752,7 +754,7 @@ impl DrawnMap {
                     dl.jobs += 1;
                 }
                 dl.reading_on_disk += usize::from(on_disk);
-                Job::Download { rx, ry, run: dl.run, on_disk }
+                (Job::Download { rx, ry, run: dl.run, on_disk }, None)
             };
             dl.in_flight += 1;
             Some((job, ctx))
@@ -2749,6 +2751,35 @@ mod tests {
         assert_eq!(p, (7, 7, DownloadState::Done(8)));
         assert_eq!(m.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id), Some(8), "the map took 8");
         assert_eq!(lock(&m.shared.download).plans, 1, "planned once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The download's region jobs ask for no repaint: they feed no screen, and Settings,
+    /// which shows the count, asks for its own while it is shown. Only its plan's end does,
+    /// for the map to take what it opened (PR-1, round 5).
+    #[test]
+    fn the_downloads_region_jobs_ask_for_no_repaint() {
+        static GATE: Gate = Gate::new();
+        let dir = tmp_dir("download-repaints");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let fetch = Arc::new(GatedGroup { inner, gate: &GATE, group: region_id(52, 50) });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        m.download_all(&ctx);
+        wait_until("52_50 at the gate", || {
+            next_frame(&ctx);
+            GATE.reached()
+        });
+        // The plan's repaint (and 51_50's, if any) taken.
+        for _ in 0..3 {
+            next_frame(&ctx);
+        }
+        assert!(!ctx.has_requested_repaint(), "settled");
+        GATE.open();
+        // No frame meanwhile: a repaint asked would still be pending.
+        wait_until("the download done", || matches!(lock(&m.shared.download).state, DownloadState::Done(_)));
+        assert!(!ctx.has_requested_repaint(), "52_50 to 56_50 and 50_50 asked for none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

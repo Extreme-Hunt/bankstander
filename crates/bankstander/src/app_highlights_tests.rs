@@ -2742,6 +2742,31 @@ fn filled_rects(h: &AppHarness, colour: egui::Color32) -> Vec<Rect> {
     out
 }
 
+/// While the download runs, Settings asks for a repaint now and then, so its count moves
+/// though the download's jobs ask for none (they feed no other screen); stopped, it asks
+/// for none (PR-1, round 5). (Other parts of the app may ask meanwhile: only Settings'
+/// own requests are looked at.)
+#[test]
+fn settings_refreshes_the_download_count_while_it_runs() {
+    use crate::ui::settings::DOWNLOAD_MAP;
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let settings_asked = |h: &AppHarness| h.ctx.repaint_causes().iter().any(|c| c.file.replace('\\', "/").ends_with("ui/settings.rs"));
+    let mut h = settings_with_map("map-download-refresh", Watched::new(pictures(), Some(&GATE)));
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    press_download(&mut h);
+    crate::test_support::wait_until("a region at the gate", || {
+        h.run_steps(1);
+        GATE.reached()
+    });
+    h.run_steps(1);
+    assert!(settings_asked(&h), "a refresh asked while it runs: {:?}", h.ctx.repaint_causes());
+    press_label(&mut h, "Stop");
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    h.run_steps(1);
+    assert!(!settings_asked(&h), "none once stopped: {:?}", h.ctx.repaint_causes());
+    GATE.open();
+}
+
 /// The download's progress bar fills in the theme's gold, which stands out from its dark
 /// track (6.9:1), not in the selection fill (1.44:1).
 #[test]

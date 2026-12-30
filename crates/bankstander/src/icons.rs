@@ -129,15 +129,15 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
     }
 
     /// [`Pool::start`], and a worker with no job queued, while another stays idle, asks
-    /// `idle` for one of the background's (run decoded, its context asked to repaint when
-    /// done). `idle` is
+    /// `idle` for one of the background's (run decoded, its context, if it gives one, asked
+    /// to repaint when done: a job no screen shows needs none). `idle` is
     /// called with the queue locked: it may lock what it needs, but nothing that is held
     /// while the pool is asked to do anything (see [`Pool::kick`]).
     pub(crate) fn start_with_idle<R: Send + 'static>(
         workers: usize,
         done: Sender<(K, Done<R>)>,
         job: impl Fn(K, bool) -> R + Send + Sync + 'static,
-        idle: impl Fn() -> Option<(K, egui::Context)> + Send + Sync + 'static,
+        idle: impl Fn() -> Option<(K, Option<egui::Context>)> + Send + Sync + 'static,
     ) -> Pool<K> {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { waiting: HashMap::new(), now: 0, seq: 0, busy: 0, closed: false }), ready: Condvar::new() });
         let (job, idle) = (Arc::new(job), Arc::new(idle));
@@ -155,7 +155,7 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                         }
                         if let Some((key, w)) = q.take(&mut dropped) {
                             q.busy += 1;
-                            break Some((key, w.decode, w.ctx));
+                            break Some((key, w.decode, Some(w.ctx)));
                         }
                         if !dropped.is_empty() {
                             break None;
@@ -202,7 +202,9 @@ impl<K: Copy + Eq + Hash + Send + 'static> Pool<K> {
                 if done_tx.send((key, result)).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
             });
         }
         Pool { shared }
