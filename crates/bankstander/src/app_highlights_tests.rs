@@ -1312,7 +1312,11 @@ fn reopened_map_settles_its_strips_afresh() {
         }
         assert!(!shows(h, OFFLINE_STRIP), "no strip as the map opens again");
         // Offline already known (it is asked again only after 30 s): nothing for a worker
-        // to do, so the strip's second below is the strip's own timing alone.
+        // to do, so the strip's second below is the strip's own timing alone. Those 30 s
+        // are real time (the backoff reads the clock, not the harness's frames): this
+        // holds while less than that passes between the first strip and here, a few dozen
+        // frames, which only a machine stalled for half a minute would miss. A clock of
+        // its own for the backoff would be the fix, for this one check: not worth it.
         assert!(!app(h).drawn_map.busy(), "the map waits on no worker as it opens again");
         now(h)
     }
