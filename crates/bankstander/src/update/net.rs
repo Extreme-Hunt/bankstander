@@ -36,16 +36,33 @@ pub(crate) trait Web: Send + Sync {
     }
 }
 
-/// The real client: https only, 15 s to connect, 30 s per read, rustls with *ring* (as
-/// osrs-items). `agent` follows redirects (downloads); `plain` follows none (the check) and
-/// gives up after [`CHECK_TIMEOUT`] in all, so that an answer trickling in can't hold it.
+/// The real client: https only, 15 s for the name lookup and 15 s to connect, 30 s per
+/// read, rustls with *ring* (as osrs-items). `agent` follows redirects (downloads), each
+/// given [`download_deadline`] in all; `plain` follows none (the check) and gives up after
+/// [`CHECK_TIMEOUT`] in all, so that an answer trickling in can't hold either.
 pub(crate) struct HttpWeb {
     agent: ureq::Agent,
     plain: ureq::Agent,
+    /// The least a download is given in all ([`DOWNLOAD_FLOOR`]; tests shorten it).
+    floor: Duration,
 }
 
 /// The most one check takes, from the name's lookup to the answer's last byte.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The least a download is given in all, however small its cap.
+const DOWNLOAD_FLOOR: Duration = Duration::from_secs(600);
+
+/// The slowest line a download is waited for, in bytes a second (32 KiB/s, about 256
+/// kbit/s): its deadline is its cap at this rate.
+const MIN_RATE: u64 = 32 << 10;
+
+/// The most a download of at most `cap` bytes takes in all, from the name's lookup to the
+/// last byte: `cap` at [`MIN_RATE`], never less than `floor`. A large file on a slow line
+/// gets its time; a server that trickles bytes can't hold it until the app closes.
+fn download_deadline(floor: Duration, cap: u64) -> Duration {
+    floor.max(Duration::from_secs(cap / MIN_RATE))
+}
 
 impl HttpWeb {
     pub(crate) fn new() -> HttpWeb {
@@ -59,14 +76,14 @@ impl HttpWeb {
     }
 
     fn with(https_only: bool) -> HttpWeb {
-        HttpWeb { agent: agent(https_only, true, None), plain: agent(https_only, false, Some(CHECK_TIMEOUT)) }
+        HttpWeb { agent: agent(https_only, true, None), plain: agent(https_only, false, Some(CHECK_TIMEOUT)), floor: DOWNLOAD_FLOOR }
     }
 }
 
 impl Web for HttpWeb {
     fn get(&self, url: &str, cap: u64, follow: bool, to: &mut dyn Write, progress: &dyn Fn(u64)) -> Result<u64, NetError> {
-        let agent = if follow { &self.agent } else { &self.plain };
-        let resp = agent.get(url).call().map_err(|e| NetError::Offline(e.to_string()))?;
+        let resp = if follow { self.agent.get(url).config().timeout_global(Some(download_deadline(self.floor, cap))).build().call() } else { self.plain.get(url).call() };
+        let resp = resp.map_err(|e| NetError::Offline(e.to_string()))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(NetError::Status(status));
@@ -95,12 +112,14 @@ impl Web for HttpWeb {
 }
 
 /// A client as osrs-items' (https only but in tests, its timeouts, rustls with *ring*), that
-/// follows redirects or not, gives a whole request at most `overall`, and hands every status
-/// back rather than as an error.
+/// follows redirects or not, gives a whole request at most `overall` (unless the request
+/// sets its own), and hands every status back rather than as an error.
 fn agent(https_only: bool, follow: bool, overall: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(https_only)
         .timeout_global(overall)
+        // The name lookup has a bound of its own: the connect timeout starts after it.
+        .timeout_resolve(Some(Duration::from_secs(15)))
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(USER_AGENT)
@@ -242,15 +261,45 @@ mod tests {
         assert_eq!(agent.as_deref(), Some(USER_AGENT));
     }
 
-    /// The check gives up after a minute however slowly the bytes come; a download may take longer.
+    /// Every step of a request has a bound: the name lookup its own (the connect timeout
+    /// starts after it), the connect, each read; the check a minute in all, a download as
+    /// long as its cap takes at [`MIN_RATE`], never less than [`DOWNLOAD_FLOOR`].
     #[test]
-    fn the_check_has_an_overall_timeout_and_downloads_have_none() {
+    fn every_step_of_a_request_has_a_bound() {
         let web = HttpWeb::new();
-        let check = web.plain.config();
-        assert_eq!(check.timeouts().global, Some(Duration::from_secs(60)));
-        assert_eq!(check.timeouts().connect, Some(Duration::from_secs(15)));
-        assert_eq!(check.timeout_per_read(), Some(Duration::from_secs(30)));
-        assert_eq!(web.agent.config().timeouts().global, None);
+        for agent in [&web.plain, &web.agent] {
+            let config = agent.config();
+            assert_eq!(config.timeouts().resolve, Some(Duration::from_secs(15)));
+            assert_eq!(config.timeouts().connect, Some(Duration::from_secs(15)));
+            assert_eq!(config.timeout_per_read(), Some(Duration::from_secs(30)));
+        }
+        assert_eq!(web.plain.config().timeouts().global, Some(Duration::from_secs(60)));
+        assert_eq!(download_deadline(DOWNLOAD_FLOOR, 1 << 20), Duration::from_secs(600));
+        assert_eq!(download_deadline(DOWNLOAD_FLOOR, 300 << 20), Duration::from_secs(9600), "300 MiB at 32 KiB/s");
+    }
+
+    /// A download fed a byte at a time, each well within the read timeout, gives up at its
+    /// deadline rather than being held until the app closes.
+    #[test]
+    fn a_trickling_download_gives_up_at_its_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+            // Gives up after 10 s, so a missing deadline fails the test rather than hangs it.
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(200));
+                if s.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        let web = HttpWeb { floor: Duration::from_secs(1), ..HttpWeb::for_local_tests() };
+        let t = std::time::Instant::now();
+        let r = get_vec(&web, &format!("http://127.0.0.1:{port}/"), 1000, true);
+        assert!(matches!(r, Err(NetError::Offline(_))), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
     }
 
     /// The real client refuses plain http before connecting.
