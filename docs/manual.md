@@ -499,12 +499,14 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   until the new one is in. **Download the whole map** fetches every region of the game version the map is
   drawn from (about 12 MB; "About 12 MB. Wi-Fi recommended."), so the whole world draws
   offline at every zoom. It runs in the background while you use the rest of the app: a
-  progress bar, how many regions are in ("1 240 of 2 964 regions") and **Stop**. Regions
+  gold progress bar, how many regions are in ("1 240 of 2 964 regions") and **Stop**
+  (on a device that never showed the map, first "Getting the map's list of regions…"
+  while what lists them is fetched). Regions
   already on the device cost nothing, and the map you look at goes first: the download
   takes one of the map's two fetch workers only while the other is idle, so a region the
   map asks for always finds one free. Nothing is drawn by it, so memory doesn't grow.
   Offline (or when a region's request fails, as offline does) it stops: "Stopped: offline.
-  Downloaded so far is kept"; tapped again, that region is asked for last, so one region
+  Downloaded so far is kept" (just "Stopped: offline" with nothing in yet); tapped again, that region is asked for last, so one region
   OpenRS2 can't serve never holds back the rest. A region whose data comes back broken
   while the network is up is tried once more at the end, then left out: the rest comes
   in, the count stays one short and the map isn't called whole. When a file can't be

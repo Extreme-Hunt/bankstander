@@ -2682,6 +2682,72 @@ fn download_the_whole_map_in_settings() {
     assert!(h.query_by_label(DOWNLOAD_MAP).is_none() && h.query_by_label(DOWNLOAD_HINT).is_none());
 }
 
+/// The last frame's filled rects of `colour`.
+fn filled_rects(h: &AppHarness, colour: egui::Color32) -> Vec<Rect> {
+    fn walk(s: &egui::Shape, colour: egui::Color32, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Rect(r) if r.fill == colour => out.push(r.rect),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, colour, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, colour, &mut out);
+    }
+    out
+}
+
+/// The download's progress bar fills in the theme's gold, which stands out from its dark
+/// track (6.9:1), not in the selection fill (1.44:1).
+#[test]
+fn download_progress_bar_fills_in_gold() {
+    use crate::ui::settings::{regions_text, DOWNLOAD_MAP};
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    let total = PICTURE_RX.count() * PICTURE_RY.count();
+    let mut h = settings_with_map("map-download-bar", Watched::new(pictures(), Some(&GATE)));
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    press_label(&mut h, DOWNLOAD_MAP);
+    step_until_label(&mut h, &regions_text(1, total), true);
+    let count = h.get_by_label(&regions_text(1, total)).rect();
+    let bar: Vec<Rect> = filled_rects(&h, theme::GOLD).into_iter().filter(|r| r.bottom() <= count.top() + 0.5 && r.left() >= count.left() - 0.5 && r.width() > 0.0).collect();
+    assert!(!bar.is_empty(), "a gold fill above the count");
+    GATE.open();
+    press_label(&mut h, "Stop");
+}
+
+/// A fresh install (no map version on disk): while the first download plans (the map's
+/// list of regions is fetched), it says so with a spinner, not "0 of 0 regions"; stopped
+/// offline before anything came in, it says only that it stopped.
+#[test]
+fn download_says_what_it_does_before_its_first_plan() {
+    use crate::ui::settings::{regions_text, DOWNLOAD_MAP, DOWNLOAD_OFFLINE, DOWNLOAD_OFFLINE_NOTHING, DOWNLOAD_PLANNING};
+    static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+    /// The reference tables wait at the gate, then fail as offline.
+    struct HeldTables(&'static crate::test_support::Gate);
+    impl osrs_map::Fetch for HeldTables {
+        fn reference_table(&self, _: u32, _: u32) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            self.0.pass();
+            Err(osrs_js5::Js5Error::Http("no network".into()))
+        }
+        fn group(&self, _: u32, _: u32, _: &osrs_js5::GroupInfo) -> Result<Vec<u8>, osrs_js5::Js5Error> {
+            Err(osrs_js5::Js5Error::Http("no network".into()))
+        }
+    }
+    let tag = "map-download-first";
+    let mut h = harness(tag, DESKTOP);
+    use_tiles_with(&mut h, tag, Arc::new(HeldTables(&GATE)), newest(Some(PICTURES)));
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    step_until_label(&mut h, DOWNLOAD_MAP, true);
+    press_label(&mut h, DOWNLOAD_MAP);
+    step_until_label(&mut h, DOWNLOAD_PLANNING, true);
+    assert!(h.query_by_label(&regions_text(0, 0)).is_none(), "no count before the plan");
+    assert!(h.query_by_label("Stop").is_some());
+    GATE.open();
+    step_until_label(&mut h, DOWNLOAD_OFFLINE_NOTHING, true);
+    assert!(h.query_by_label(DOWNLOAD_OFFLINE).is_none(), "nothing downloaded, so nothing said kept");
+}
+
 /// Offline, the download stops and says so, the button offered again.
 #[test]
 fn download_the_whole_map_offline_says_stopped() {

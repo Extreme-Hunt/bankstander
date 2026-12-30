@@ -753,6 +753,10 @@ pub(crate) const DOWNLOAD_MAP: &str = "Download the whole map";
 pub(crate) const DOWNLOAD_HINT: &str = "About 12 MB. Wi-Fi recommended.";
 /// The download stopped offline (or a region couldn't be fetched).
 pub(crate) const DOWNLOAD_OFFLINE: &str = "Stopped: offline. Downloaded so far is kept";
+/// The download stopped offline with nothing of the map on the device yet.
+pub(crate) const DOWNLOAD_OFFLINE_NOTHING: &str = "Stopped: offline";
+/// While a download with no map version on the device yet fetches what lists the regions.
+pub(crate) const DOWNLOAD_PLANNING: &str = "Getting the map's list of regions\u{2026}";
 /// A map file couldn't be written.
 pub(crate) const DOWNLOAD_SAVE_FAILED: &str = "Stopped: couldn't save the map files";
 /// The whole map of an older game version is on the device.
@@ -770,8 +774,9 @@ pub(crate) fn regions_text(done: usize, total: usize) -> String {
 }
 
 /// "Map": "Show map symbols", then "Download the whole map" and its hint; while it runs, a progress bar, how many
-/// regions are in and Stop; stopped part way, how many are in; offline (or a file that
-/// couldn't be saved), that it stopped;
+/// regions are in and Stop (before the first plan, that the list of regions is fetched);
+/// stopped part way, how many are in; offline (or a file that couldn't be saved), that it
+/// stopped (and, with something in, that it is kept);
 /// the whole map of an older game version, that some regions changed; done, which game
 /// version's whole map is on the device.
 fn map_section(ui: &mut egui::Ui, map: MapInfo, display: DisplaySettings, out: &mut Outcome) {
@@ -795,9 +800,17 @@ fn map_section(ui: &mut egui::Ui, map: MapInfo, display: DisplaySettings, out: &
 fn download(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
     match map.state {
         DownloadState::Running => {
-            let part = if map.total == 0 { 0.0 } else { map.done as f32 / map.total as f32 };
-            ui.add(egui::ProgressBar::new(part));
-            ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+            if map.total == 0 {
+                // Nothing to count yet: the map's list of regions is being fetched.
+                ui.horizontal_top(|ui| {
+                    ui.spinner();
+                    ui.add(egui::Label::new(RichText::new(DOWNLOAD_PLANNING).color(theme::TEXT)).wrap());
+                });
+            } else {
+                // Gold on the dark track (6.9:1): the selection fill egui uses is 1.44:1.
+                ui.add(egui::ProgressBar::new(map.done as f32 / map.total as f32).fill(theme::GOLD));
+                ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
+            }
             if button_if(ui, true, "Stop") {
                 out.stop_download = true;
             }
@@ -808,7 +821,8 @@ fn download(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
         state => {
             match state {
                 DownloadState::Offline => {
-                    ui.label(RichText::new(DOWNLOAD_OFFLINE).color(FAIL));
+                    let text = if map.done == 0 { DOWNLOAD_OFFLINE_NOTHING } else { DOWNLOAD_OFFLINE };
+                    ui.label(RichText::new(text).color(FAIL));
                 }
                 DownloadState::Changed => {
                     ui.label(RichText::new(DOWNLOAD_CHANGED).color(theme::GOLD_INK));
