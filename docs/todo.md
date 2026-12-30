@@ -117,7 +117,10 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
       can't be carried; its folder reads as unreadable and jobs fail on it until it is moved
       out (carrying it would mean a root-side copy that never reads it) (M1).
   - [x] C. The map (I3, MP-1, MP-2, PR-2..4, UI-2..4, the 40 MB cap question) and E. Tests (I4, ST-2, ST-3) (branch review-4, 2026-12-30)
-  - [ ] F. UI, docs and housekeeping (UI-1, UI-5..8, ST-7..9, EL-4)
+  - [x] F. UI, docs and housekeeping (UI-1, UI-5..8, ST-7..9, EL-4, and Settings › Map's
+    Download no longer moved by the region count) (branch review-4, 2026-12-30)
+    - Not done (ST-9): the finished plans (2026-12-21 batches, own map drawing) still show
+      their task boxes unticked; this list is the record of what was done.
   - [ ] Round 5
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
