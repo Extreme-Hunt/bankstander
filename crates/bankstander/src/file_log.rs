@@ -1,8 +1,10 @@
-//! The app's log file, `log.txt`, Info and above, beside the drafts folder: on the
-//! desktop the only trace of a failure (a draft that could not be written, a job that
-//! stopped), since a desktop build has no console; on Android (in `no_backup`, which
-//! Clear cache keeps) next to logcat, so a phone away from adb has one too (Settings ›
-//! Results › "Copy log"). Like every log line of this app it never holds text the user typed.
+//! The app's log file, `log.txt`, beside the drafts folder: on the desktop the only trace
+//! of a failure (a draft that could not be written, a job that stopped), since a desktop
+//! build has no console; on Android (in `no_backup`, which Clear cache keeps) next to
+//! logcat, so a phone away from adb has one too (Settings › Results › "Copy log"). It
+//! takes the app's own crates' lines at Info and above, the other crates' (wgpu, egui)
+//! at Warn and above only. Like every log line of this app it never holds text the user
+//! typed, and the user's home folder in it is written "~" (it names them).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,11 +24,13 @@ pub(crate) struct FileLog {
     write: std::sync::Mutex<()>,
     /// Another logger every record goes to as well (Android: logcat).
     also: Option<Box<dyn log::Log>>,
+    /// The user's home folder ([`home_folder`]), written "~" in each line.
+    home: Option<String>,
 }
 
 impl FileLog {
     fn new(dir: &Path, max_bytes: u64) -> FileLog {
-        FileLog { dir: dir.to_path_buf(), max_bytes, write: std::sync::Mutex::new(()), also: None }
+        FileLog { dir: dir.to_path_buf(), max_bytes, write: std::sync::Mutex::new(()), also: None, home: None }
     }
 
     fn append(&self, line: &str) -> std::io::Result<()> {
@@ -47,9 +51,37 @@ impl FileLog {
     }
 }
 
+/// Is `target` (a log record's, its module path) one of the app's own crates?
+fn own_crate(target: &str) -> bool {
+    let krate = target.split("::").next().unwrap_or(target);
+    krate == "bankstander" || krate.starts_with("osrs_")
+}
+
+/// `text` with each `home` in it (with either slash) written "~": a whole folder name
+/// only, so `/home/al` leaves `/home/alice` alone.
+fn without_home(text: String, home: Option<&str>) -> String {
+    let Some(home) = home else { return text };
+    let mut text = text;
+    for home in [home.to_owned(), home.replace('\\', "/")] {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find(&home) {
+            let after = &rest[i + home.len()..];
+            let whole = after.chars().next().is_none_or(|c| !(c.is_alphanumeric() || "._-".contains(c)));
+            out.push_str(&rest[..i]);
+            out.push_str(if whole { "~" } else { &home });
+            rest = after;
+        }
+        out.push_str(rest);
+        text = out;
+    }
+    text
+}
+
 impl log::Log for FileLog {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= log::Level::Info
+        let least = if own_crate(m.target()) { log::Level::Info } else { log::Level::Warn };
+        m.level() <= least
     }
 
     fn log(&self, record: &log::Record) {
@@ -59,7 +91,8 @@ impl log::Log for FileLog {
         if self.enabled(record.metadata()) {
             // With the offset: the backups' names are UTC.
             let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%:z");
-            let _ = self.append(&format!("{at} {:<5} {}: {}\n", record.level(), record.target(), record.args()));
+            let line = format!("{at} {:<5} {}: {}\n", record.level(), record.target(), record.args());
+            let _ = self.append(&without_home(line, self.home.as_deref()));
         }
     }
 
@@ -70,10 +103,24 @@ impl log::Log for FileLog {
     }
 }
 
+/// The user's home folder on `os`, read with `var`: `%USERPROFILE%` on Windows, `$HOME`
+/// elsewhere, without a trailing slash; none on Android (its folders name no user) or
+/// when it is a bare root ("/", "C:\\"), which every path starts with.
+fn home_folder(os: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let v = match os {
+        "android" => return None,
+        "windows" => var("USERPROFILE")?,
+        _ => var("HOME")?,
+    };
+    let home = v.to_str()?.trim_end_matches(['/', '\\']);
+    (home.len() > 2).then(|| home.to_owned())
+}
+
 /// Makes the file in `dir` the logger of this process, at Info; every record goes to
 /// `also` too. Another logger already installed is left alone.
 pub(crate) fn install(dir: &Path, also: Option<Box<dyn log::Log>>) {
-    let file = FileLog { also, ..FileLog::new(dir, MAX_BYTES) };
+    let home = home_folder(std::env::consts::OS, |k| std::env::var_os(k));
+    let file = FileLog { also, home, ..FileLog::new(dir, MAX_BYTES) };
     if log::set_boxed_logger(Box::new(file)).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -147,7 +194,74 @@ mod tests {
     }
 
     fn write(l: &FileLog, level: log::Level, text: &str) {
-        l.log(&log::Record::builder().level(level).target("t").args(format_args!("{text}")).build());
+        write_from(l, "bankstander::t", level, text);
+    }
+
+    fn write_from(l: &FileLog, target: &str, level: log::Level, text: &str) {
+        l.log(&log::Record::builder().level(level).target(target).args(format_args!("{text}")).build());
+    }
+
+    /// The app's own crates log Info and above; the others (wgpu naming the GPU and its
+    /// driver at each start, say) only Warn and above, so the app's own lines aren't
+    /// buried (ST-7).
+    #[test]
+    fn other_crates_log_warnings_only() {
+        use log::Level::{Info, Warn};
+        let dir = scratch("targets");
+        let l = FileLog::new(&dir, MAX_BYTES);
+        let lines = [
+            ("wgpu_hal::vulkan::adapter", Info, "the GPU and its driver"),
+            ("egui_wgpu", Info, "cooperative matrix configurations"),
+            ("egui_wgpu", Warn, "a warning of another crate"),
+            ("osrs_map::store", Info, "a map line"),
+            ("osrs_sync::backup", Info, "a sync line"),
+            ("bankstander::drafts", Info, "draft written"),
+            ("bankstanderish", Info, "not the app's"),
+        ];
+        for (target, level, text) in lines {
+            write_from(&l, target, level, text);
+        }
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        for kept in ["a warning of another crate", "a map line", "a sync line", "draft written"] {
+            assert!(text.contains(kept), "{kept:?} kept: {text}");
+        }
+        for dropped in ["the GPU and its driver", "cooperative matrix", "not the app's"] {
+            assert!(!text.contains(dropped), "{dropped:?} dropped: {text}");
+        }
+    }
+
+    /// The user's home folder (which names them) is never in a line: it is written "~",
+    /// with either slash (ST-7).
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde() {
+        let dir = scratch("home");
+        let l = FileLog { home: home_folder("windows", |k| (k == "USERPROFILE").then(|| r"C:\Users\Someone".into())), ..FileLog::new(&dir, MAX_BYTES) };
+        write_from(&l, "osrs_map::store", log::Level::Warn, r"map: writing C:\Users\Someone\AppData\Local\bankstander\cache\map\x: denied");
+        write(&l, log::Level::Warn, "could not read C:/Users/Someone/.runelite/profiles2/a.properties");
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        assert!(!text.contains("Someone"), "{text}");
+        assert!(text.contains(r"map: writing ~\AppData\Local\bankstander\cache\map\x: denied"), "{text}");
+        assert!(text.contains("could not read ~/.runelite/profiles2/a.properties"), "{text}");
+        // A whole folder name only.
+        assert_eq!(without_home("/home/al/x and /home/alice/y /home/al".into(), Some("/home/al")), "~/x and /home/alice/y ~");
+    }
+
+    /// The home folder is %USERPROFILE% on Windows and $HOME elsewhere; none on Android,
+    /// whose folders name no user, or when it is a bare root ("/", "C:\\").
+    #[test]
+    fn home_folder_per_platform() {
+        let vars = |k: &str| match k {
+            "USERPROFILE" => Some(r"C:\Users\Someone\".into()),
+            "HOME" => Some("/home/someone".into()),
+            _ => None,
+        };
+        assert_eq!(home_folder("windows", vars).as_deref(), Some(r"C:\Users\Someone"));
+        assert_eq!(home_folder("linux", vars).as_deref(), Some("/home/someone"));
+        assert_eq!(home_folder("macos", vars).as_deref(), Some("/home/someone"));
+        assert_eq!(home_folder("android", vars), None);
+        assert_eq!(home_folder("linux", |_| Some("/".into())), None);
+        assert_eq!(home_folder("windows", |_| Some(r"C:\".into())), None);
+        assert_eq!(home_folder("linux", |_| None), None);
     }
 
     #[test]
@@ -161,8 +275,8 @@ mod tests {
         assert!(!text.contains("quiet"), "{text}");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
-        assert!(lines[0].ends_with("INFO  t: hello"), "{}", lines[0]);
-        assert!(lines[1].ends_with("ERROR t: broken"), "{}", lines[1]);
+        assert!(lines[0].ends_with("INFO  bankstander::t: hello"), "{}", lines[0]);
+        assert!(lines[1].ends_with("ERROR bankstander::t: broken"), "{}", lines[1]);
     }
 
     /// Each line starts with its local time and UTC offset, so it lines up with the

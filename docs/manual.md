@@ -773,7 +773,9 @@ the cache, and left out of Auto Backup and device transfer.
 
 ## The log
 
-The app writes its log (Info and above, never text you typed) to `log.txt`: on the
+The app writes its log (its own lines at Info and above, the libraries' only warnings and
+errors; never text you typed, account ids cut to their last 4 digits and your home folder
+written `~`) to `log.txt`: on the
 desktop in the app's own folder (Windows `%LOCALAPPDATA%\bankstander\log.txt`), on the phone beside the drafts
 (`/data/user/0/dev.bankstander.app/no_backup/log.txt`, which Clear cache keeps). At 1 MB it becomes `log.old.txt` and
 a new file starts. **Copy log** (Settings › Results) puts the log's last 200 lines on the
