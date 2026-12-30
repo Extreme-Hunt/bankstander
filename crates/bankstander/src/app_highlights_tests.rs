@@ -2781,6 +2781,10 @@ fn settings_refreshes_the_download_count_while_it_runs() {
     step_until_label(&mut h, DOWNLOAD_MAP, true);
     press_download(&mut h);
     step_until_held(&mut h, &GATE, &regions_text(0, total));
+    // repaint_causes() tells the frame before the last: with a fast worker the last may be
+    // the first Running frame, after the click frame that asked for nothing. One more
+    // frame, the gate holding the state, so a Running frame's requests are the ones read.
+    h.run_steps(1);
     assert!(settings_asked(&h), "a refresh asked while it runs: {:?}", h.ctx.repaint_causes());
     press_label(&mut h, "Stop");
     step_until_label(&mut h, DOWNLOAD_MAP, true);
