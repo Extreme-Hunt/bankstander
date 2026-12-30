@@ -717,8 +717,13 @@ impl DrawnMap {
             }
             // The download opened the versions: the map takes them (other versions than
             // its own plan the download again), unless it took newer ones meanwhile.
-            (Job::Plan(_), Done::Ran(Fetched::Versions(Ok(vs), _))) => {
+            (Job::Plan(_), Done::Ran(Fetched::Versions(Ok(mut vs), _))) => {
                 let id = |v: &Versions| v.good.as_ref().map(|g| g.cache_id);
+                // The same versions, opened maybe before the newest was refused: what the
+                // map knows of that refusal stays.
+                if let Some(own) = self.versions.as_ref().filter(|own| id(own) == id(&vs)) {
+                    vs.newest_refused |= own.newest_refused;
+                }
                 if self.versions.as_ref().is_none_or(|own| id(&vs) >= id(own)) {
                     self.versions_failed = None;
                     self.adopt(vs);
@@ -2231,6 +2236,27 @@ mod tests {
         assert_eq!(good(&m), Some(8));
         m.fetched(Job::Plan(0), Done::Ran(Fetched::Versions(Ok(old), 0)));
         assert_eq!(good(&m), Some(8), "not stepped back to 7");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plan's versions with the same ids, opened before the newest was refused, don't
+    /// hide that the map is from an older game version.
+    #[test]
+    fn an_equal_plan_result_keeps_the_newest_refused() {
+        let dir = tmp_dir("plan-equal");
+        let fetch = cache_7(&[plain(50, 50)]);
+        let before = Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        assert!(!before.newest_refused);
+        let mut odd = def_groups();
+        odd.config.groups[1].files = vec![0];
+        odd.overlays = vec![9, 0];
+        fetch.add_cache(8, &odd, &[plain(50, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(8)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50))).is_some());
+        assert!(m.older(), "the newest refused");
+        m.fetched(Job::Plan(0), Done::Ran(Fetched::Versions(Ok(before), 0)));
+        assert!(m.older(), "still said");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

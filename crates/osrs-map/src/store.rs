@@ -344,8 +344,9 @@ impl Store {
         }
         osrs_sync::write_atomic(&self.dir.join("whole.txt"), text.as_bytes()).map_err(|e| DropError::Disk(format!("writing whole.txt: {e}")))?;
         // A newest version refused this run keeps its files for the next try: the prune
-        // cleans up once it is no longer refused.
-        if !vs.newest_refused {
+        // cleans up once it is no longer refused. The store's own refusals count too, as
+        // `vs` may have been taken before a newer version was tried.
+        if !vs.newest_refused && !self.newer_refused(good.cache_id) {
             self.clean_up(good, previous_id, refused)?;
         }
         Ok(true)
@@ -392,7 +393,10 @@ impl Store {
         let _files = lock(&self.files);
         let (good_id, previous_id) = self.read_version_file();
         let previous_id = previous_id.filter(|&p| Some(p) != good_id);
-        let current = good_id == vs.good.as_ref().map(|g| g.cache_id) && previous_id == vs.previous_id && !vs.newest_refused;
+        let current = good_id == vs.good.as_ref().map(|g| g.cache_id)
+            && previous_id == vs.previous_id
+            && !vs.newest_refused
+            && !vs.good.as_ref().is_some_and(|g| self.newer_refused(g.cache_id));
         if let (Some(good), true) = (&vs.good, current) {
             match self.whole().filter(|w| w.cache_id == good.cache_id) {
                 Some(w) => {
@@ -425,6 +429,12 @@ impl Store {
             }
         }
         prune_files(&self.dir, None, cap)
+    }
+
+    /// Whether a version newer than `good` was refused this run (its files wait for the
+    /// next run's try).
+    fn newer_refused(&self, good: u32) -> bool {
+        lock(&self.refused).iter().any(|&id| id > good)
     }
 
     /// Keeps the versions `vs` holds built; lets others go.
@@ -1461,6 +1471,26 @@ mod tests {
         let after = map_files(&dir);
         assert!(!after.iter().any(|f| f.starts_with("ref/7-") || f.starts_with("ref/9-")), "{after:?}");
         assert_eq!(version_file(&dir), "good 8\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The newest version refused after the download's versions were taken (they say
+    /// nothing of it): the store's own refusals keep `drop_old` from deleting its files.
+    #[test]
+    fn drop_old_keeps_files_of_a_newest_version_refused_after_the_plan() {
+        let dir = tmp_dir("drop-old-refused-later");
+        let (s, fetch, vs, _) = seven_then_eight_all_read(&dir);
+        assert!(download_all(&s, &vs).is_empty());
+        let mut odd = def_groups();
+        odd.overlays = osrs_js5::testutil::group(&[&overlay_file(0x2050C0, None, None), &[9, 0]], 1);
+        fetch.add_cache(9, &odd, &[plain(50, 50, 0), plain(51, 50, 1)]);
+        assert!(s.versions(Some(9)).unwrap().newest_refused);
+        assert!(!vs.newest_refused, "taken before");
+        let before = map_files(&dir);
+        assert!(before.contains("ref/9-2.dat"));
+        assert!(s.drop_old(&vs, &BTreeSet::new()).unwrap());
+        assert_eq!(map_files(&dir), before, "nothing deleted");
+        assert_eq!(s.whole().map(|w| w.cache_id), Some(8), "recorded");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
