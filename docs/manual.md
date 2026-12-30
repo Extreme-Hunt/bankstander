@@ -320,6 +320,9 @@ a dialog end in "…", as the same buttons beside the cards do on a wide window.
 which game files are missing, but not `entryswapsalt.dat`: an account without Shift-click
 swaps has none. On the phone without root, only **Check again** is offered (no
 **Refresh**). With no account open the bar's chip has no arrow: it goes to Accounts.
+Opening another account or folder, from the chip, a card or Back to the live game, starts
+Bank and Highlights afresh (the first tag, no search, the map showing the markers);
+Discard or a re-read of the same account keeps what is open there.
 Whatever is refused because the game runs says so one way, in its toast and in Results:
 "Not saved: the game is running" ("Not copied", "Not backed up", "Not restored", "Not
 deleted"), on the phone with **Force close game…**, and **Retry** for a save.

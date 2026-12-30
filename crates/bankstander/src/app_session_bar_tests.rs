@@ -157,6 +157,56 @@ fn account_menu_switch_clears_bank_state() {
     assert_eq!(app(&h).bank.stale_for_test(), (None, 0, String::new()));
 }
 
+/// The chip's switch starts Highlights afresh too: no tab, search, Mark mode, picked tile,
+/// selected marker or refusal of the old account's.
+#[test]
+fn account_menu_switch_clears_highlights_state() {
+    let mut h = chip_menu("chip-clear-hl");
+    h.state_mut().as_mut().unwrap().highlights.set_stale_for_test();
+    press_button(&mut h, "Test Alt · Work");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Alt · Work");
+    assert!(!app(&h).highlights.stale_for_test());
+}
+
+/// Opening another account from its card (not only from the chip) starts Bank and
+/// Highlights afresh: the old account's open tag, find text and map state don't carry
+/// over.
+#[test]
+fn card_open_of_another_account_clears_bank_and_highlights_state() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("card-clear", fs, l);
+    open_main_game(&mut h);
+    show(&mut h, Screen::Bank);
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        a.bank.set_stale_for_test();
+        a.highlights.set_stale_for_test();
+    }
+    show(&mut h, Screen::Accounts);
+    press_label(&mut h, "Open Test Alt · Work");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Alt · Work");
+    assert_eq!(app(&h).bank.stale_for_test(), (None, 0, String::new()));
+    assert!(!app(&h).highlights.stale_for_test());
+}
+
+/// A re-read of the same account (Discard) is no switch: Highlights keeps what is under
+/// way.
+#[test]
+fn discard_keeps_highlights_state() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("discard-keeps-hl", fs, l);
+    open_main_game(&mut h);
+    show(&mut h, Screen::Bank);
+    h.state_mut().as_mut().unwrap().highlights.set_stale_for_test();
+    edit(&mut h);
+    discard_changes(&mut h);
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "discarded");
+    assert!(app(&h).highlights.stale_for_test(), "kept");
+}
+
 /// A card's tap on the Accounts screen still lands on Swaps, and a stale wish to keep the
 /// screen (the menu's question was cancelled) does not leak into it.
 #[test]

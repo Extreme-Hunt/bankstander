@@ -353,6 +353,24 @@ impl HighlightsView {
         self.mode.clone()
     }
 
+    /// Puts what only makes sense in one account in place: the Markers tab, a search, Mark
+    /// mode with a picked tile, a selected marker, a refusal (tests).
+    #[cfg(test)]
+    pub(crate) fn set_stale_for_test(&mut self) {
+        self.tab = Tab::Markers;
+        self.filter = "cow".into();
+        self.mode = MapMode::Mark;
+        self.picked = Some(Tile { x: 3200, y: 3200 });
+        self.selected = Some("12850_thl.json|0".into());
+        self.error = Some("refused".into());
+    }
+
+    /// Whether anything [`Self::set_stale_for_test`] puts in place is still there (tests).
+    #[cfg(test)]
+    pub(crate) fn stale_for_test(&self) -> bool {
+        self.tab != Tab::Tags || !self.filter.is_empty() || self.mode != MapMode::View || self.picked.is_some() || self.selected.is_some() || self.error.is_some()
+    }
+
     /// The places' cache (tests).
     #[cfg(test)]
     pub(crate) fn places_for_test(&self) -> &PlaceCache {

@@ -336,6 +336,9 @@ pub struct App {
     bank: BankView,
     /// The account menu asked to open an account: the screen to stay on once it is open.
     stay_on: Option<Screen>,
+    /// What the views were last opened on (an account's game files or a folder): another
+    /// one opened starts the per-account views afresh.
+    shown_source: Option<osrs_sync::SaveTarget>,
     ground: GroundView,
     highlights: HighlightsView,
     ws: Option<Workspace>,
@@ -441,6 +444,7 @@ impl App {
             swaps_view: SwapsView::default(),
             bank: BankView::default(),
             stay_on: None,
+            shown_source: None,
             ground: GroundView::default(),
             highlights: HighlightsView::default(),
             ws: None,
@@ -834,10 +838,16 @@ impl App {
         }
         let stay = if out.opened { self.stay_on.take() } else { None };
         if out.opened {
-            if stay.is_some() {
-                // Another account: nothing of the old one's bank (selection, open tag, find
-                // text) may point into the new one's.
+            // Another account or folder, however it was opened (the chip, a card, Back to
+            // the live game): nothing of the old one's bank (selection, open tag, find
+            // text) or Highlights (tab, search, Mark mode, picked tile, selected marker)
+            // may point into the new one's. A re-read of the same one (Discard, a draft)
+            // keeps what still fits.
+            let source = self.ws.as_ref().map(|w| w.session.source.clone());
+            if source != self.shown_source {
                 self.bank = BankView::default();
+                self.highlights = HighlightsView::default();
+                self.shown_source = source;
             }
             self.session_changed();
         } else {
