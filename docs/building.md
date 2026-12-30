@@ -297,10 +297,14 @@ benchmarks, a check against a real file, the screenshot and video tests (see "Sc
 dump of the root scripts for the device checklist (`dump_root_scripts`, into
 `target/root-scripts/`), and the eight `live_` tests that download real data (the game's
 cache from archive.openrs2.org, the item list from the OSRS Wiki, the latest release from
-GitHub). `.github/workflows/live.yml` runs those weekly (Thursdays, after the game's
-Wednesday update) and by hand (`gh workflow run live.yml`). The whole-map download test
-(`whole_map_download_by_hand`, about 3,000 requests to OpenRS2) is named apart so no
-`live_` filter picks it up; run it only by its name:
+GitHub). `scripts/live-tests.sh` runs those, one at a time and picked by a name that
+starts with `live_` (libtest's own filter would take any name containing it; `--list` only
+names them); `.github/workflows/live.yml` runs it weekly (Thursdays, after the game's
+Wednesday update) and by hand (`gh workflow run live.yml`). The GitHub test asks without a
+token (the app's updater has none): one request, well inside the 60 an hour GitHub allows
+an address. The whole-map download test (`whole_map_download_by_hand`, about 3,000
+requests to OpenRS2) is named apart so the live tests never include it; run it only by its
+name:
 
 ```sh
 scripts/check.sh --strict
@@ -308,7 +312,7 @@ cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash
 OSRS_TEST_SHELLS='sh dash mksh' cargo test -p osrs-sync -- --ignored sh_   # as CI: mksh is Android's sh
 cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
-cargo test --workspace -- --ignored live_                    # downloads real data, as live.yml
+bash scripts/live-tests.sh                                   # downloads real data, as live.yml
 cargo test -p osrs-map -- --ignored whole_map_download_by_hand --nocapture   # the whole map, by hand only
 cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root-scripts/*.sh
 ```
