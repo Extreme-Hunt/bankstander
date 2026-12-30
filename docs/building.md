@@ -316,10 +316,11 @@ starts with `live_` (libtest's own filter would take any name containing it; `--
 names them); `.github/workflows/live.yml` runs it weekly (Thursdays, after the game's
 Wednesday update) and by hand (`gh workflow run live.yml`). The GitHub test asks without a
 token (the app's updater has none): one request. GitHub allows 60 an hour an address, and
-CI's runners share addresses, so a rate-limit answer (403 or 429) is asked again once a
+CI's runners share addresses, so a rate-limit answer (a 429, or a 403 while GitHub's
+`/rate_limit` says none are left; any other 403 is a real failure) is asked again once a
 minute later; if it is still there the test passes without checking anything and the run
-shows a warning annotation saying so (any other failure still fails it). The whole-map download test (`whole_map_download_by_hand`, about 3,000
-requests to OpenRS2) is named apart so the live tests never include it; run it only by its
+shows a warning annotation saying so (any other failure still fails it). The whole-map
+download test (`whole_map_download_by_hand`, about 3,000 requests to OpenRS2) is named apart so the live tests never include it; run it only by its
 name:
 
 ```sh

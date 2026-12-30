@@ -413,28 +413,47 @@ mod tests {
         }
     }
 
+    /// What is left of this address's GitHub requests (asking it counts against none).
+    const RATE_LIMIT_URL: &str = "https://api.github.com/rate_limit";
+
     /// The newest release's version, for the live test: GitHub's rate limit for asking
     /// without a token (60 an hour an address, and CI's runners share addresses) is not the
-    /// app's fault, so a 403 or 429 is asked again once after `wait`, and if it is still
-    /// there it is `None` (not checked). Any other failure is the test's.
+    /// app's fault, so a rate limit ([`rate_limited`]) is asked again once after `wait`, and
+    /// if it is still there it is `None` (not checked). Any other failure is the test's.
     fn latest_unless_rate_limited(web: &dyn Web, wait: impl FnOnce()) -> Result<Option<Version>, CheckError> {
         match fetch_latest(web) {
-            Err(CheckError::Refused(403 | 429)) => wait(),
+            Err(CheckError::Refused(code)) if rate_limited(web, code) => wait(),
             other => return other.map(Some),
         }
         match fetch_latest(web) {
-            Err(CheckError::Refused(403 | 429)) => Ok(None),
+            Err(CheckError::Refused(code)) if rate_limited(web, code) => Ok(None),
             other => other.map(Some),
         }
     }
 
-    /// The live test's view of GitHub: a rate limit (403 or 429) is asked again once after
-    /// a wait, then is no answer at all (`None`); any other failure stays a failure (FD-1,
-    /// round 5).
+    /// Whether GitHub's refusal `code` is its rate limit: a 429 is; a 403 only while
+    /// `/rate_limit` says no request is left (GitHub also answers 403 for what a client
+    /// does wrong, a missing User-Agent say, which must fail the test).
+    fn rate_limited(web: &dyn Web, code: u16) -> bool {
+        code == 429
+            || get_vec(web, RATE_LIMIT_URL, 64 * 1024, false)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.pointer("/resources/core/remaining").and_then(serde_json::Value::as_u64))
+                == Some(0)
+    }
+
+    /// The live test's view of GitHub: a rate limit (a 429, or a 403 while
+    /// `/rate_limit` says none are left) is asked again once after a wait, then is no
+    /// answer at all (`None`); any other failure, a 403 with requests left included (a
+    /// refusal the app caused), stays a failure (FD-1, round 5, and its review's Minor 3).
     #[test]
     fn the_live_test_waits_out_one_rate_limit_then_skips() {
         let web = FakeWeb::default();
         let waits = std::cell::Cell::new(0);
+        let none_left = br#"{"resources":{"core":{"limit":60,"remaining":0,"reset":1}},"rate":{"limit":60,"remaining":0}}"#;
+        let some_left = br#"{"resources":{"core":{"limit":60,"remaining":12,"reset":1}},"rate":{"limit":60,"remaining":12}}"#;
+        web.answer(RATE_LIMIT_URL, Ok(none_left.to_vec()));
         for code in [403, 429] {
             web.answer(check::LATEST_URL, Err(code));
             waits.set(0);
@@ -445,6 +464,18 @@ mod tests {
             web.answer(check::LATEST_URL, Err(code));
             assert_eq!(latest_unless_rate_limited(&web, ok).unwrap(), Some(Version::parse("9.9.9").unwrap()), "{code}");
         }
+        // A 403 with requests left, or with /rate_limit not answering: GitHub refused for
+        // another reason, a failure at once.
+        for limit in [Ok(some_left.to_vec()), Err(500)] {
+            web.answer(RATE_LIMIT_URL, limit);
+            web.answer(check::LATEST_URL, Err(403));
+            assert!(matches!(latest_unless_rate_limited(&web, || panic!("no wait")), Err(CheckError::Refused(403))));
+        }
+        // Still a 429, but now with requests left: the second ask's 403 is a failure.
+        web.answer(RATE_LIMIT_URL, Ok(none_left.to_vec()));
+        web.answer(check::LATEST_URL, Err(403));
+        let some = || web.answer(RATE_LIMIT_URL, Ok(some_left.to_vec()));
+        assert!(matches!(latest_unless_rate_limited(&web, some), Err(CheckError::Refused(403))));
         for code in [404, 500] {
             web.answer(check::LATEST_URL, Err(code));
             waits.set(0);

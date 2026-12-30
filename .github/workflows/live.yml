@@ -4,9 +4,10 @@
 # app reads is caught the same week. They are ignored in every other run.
 # scripts/live-tests.sh picks them by a name starting with live_ and runs them one at a
 # time. The GitHub test goes without a token (the app's updater sends none, and that is
-# what it checks): one request; a rate limit on the runner's shared address is asked again a
-# minute later, then left with a warning annotation, not a failure. The whole-map download
-# (about 3,000 requests) is not named live_ and never runs here.
+# what it checks): one request; a rate limit on the runner's shared address (a 429, or a 403
+# with /rate_limit saying none are left) is asked again a minute later, then left with a
+# warning annotation, not a failure. The whole-map download (about 3,000 requests) is not
+# named live_ and never runs here.
 name: Live data
 
 on:
