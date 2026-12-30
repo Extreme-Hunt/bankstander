@@ -9,8 +9,8 @@
 //! account opened last). A bad value is its owner's default and changes nothing else.
 //!
 //! Writes go through the `Fs` the sync folder uses (root on the phone), whole and
-//! atomically, after a strict read ([`update`]): a file that can't be read is never
-//! written over.
+//! atomically, after a strict read ([`update`]): a file that can't be read, or isn't
+//! UTF-8 text (its lines couldn't be kept as they are), is never written over.
 
 use std::io;
 use std::path::Path;
@@ -132,14 +132,20 @@ pub fn read(fs: &dyn Fs, l: &Layout) -> io::Result<Doc> {
 
 /// Changes the settings in `dir` with `f` and writes the file, whole and atomically
 /// (`Fs::write`); returns them as written. The file is read strictly first, afresh: if it
-/// can't be read nothing is written. A file that didn't change is not written again, and
-/// none is made for nothing at all.
+/// can't be read, or isn't UTF-8 text, nothing is written. A file that didn't change is
+/// not written again, and none is made for nothing at all.
 pub fn update_in(fs: &dyn Fs, dir: &Path, f: impl FnOnce(&mut Doc)) -> io::Result<Doc> {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     // Another writer may have changed it since this job read it.
     fs.forget(&path);
-    let mut doc = read_file(fs, dir)?.unwrap_or_default();
+    // Its lines are kept as they are only if they are text: a file that isn't UTF-8 (an
+    // ANSI editor's) would lose its other bytes, so it is not written over.
+    let mut doc = match fs.read(&path) {
+        Ok(bytes) => Doc::parse(std::str::from_utf8(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "it isn't UTF-8 text"))?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Doc::default(),
+        Err(e) => return Err(e),
+    };
     let before = doc.clone();
     f(&mut doc);
     if doc != before {
@@ -208,6 +214,20 @@ mod tests {
         assert!(update(&fs, &l, |d| d.set("pc.font", &["runescape"])).is_err());
         assert!(crate::retention::write(&fs, &l, Keep::Last(9)).is_err());
         assert_eq!(fs.get(&at(&l, FILE)).unwrap(), b"pc.font=noto_sans\n");
+    }
+
+    /// A file that isn't UTF-8 text (a comment saved by an ANSI editor) is never written
+    /// over either: its lines couldn't be kept byte for byte. It still reads.
+    #[test]
+    fn nothing_is_written_over_a_file_that_is_not_utf8() {
+        let fs = MemFs::new();
+        let l = layout();
+        let ansi = b"# caf\xe9\npc.font=noto_sans\n";
+        fs.put(&at(&l, FILE), ansi);
+        let e = update(&fs, &l, |d| d.set("pc.font", &["runescape"])).unwrap_err();
+        assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, "it isn't UTF-8 text".to_string()));
+        assert_eq!(fs.get(&at(&l, FILE)).unwrap(), ansi);
+        assert_eq!(read(&fs, &l).unwrap().get("pc.font"), Some("noto_sans"));
     }
 
     /// Nothing to keep: no file is made.

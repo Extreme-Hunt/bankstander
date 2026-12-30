@@ -705,7 +705,8 @@ pc.ui_scale=125
 - A line the app doesn't read (a newer build's, a comment) is kept when it writes the
   file; a value it can't read counts as that setting's default and changes nothing else.
   The app writes the whole file at once (never half of it), a second after your last
-  change, and never over a file it couldn't read.
+  change, and never over a file it couldn't read or that isn't UTF-8 text (an editor's
+  ANSI save): save it as UTF-8 and the next change is written.
 - On the phone the file is read with the first account read, and saved, through root,
   as every other file in the backups folder: without root a change is kept only until
   the app closes. So that the first frame already has your font and interface size, the
