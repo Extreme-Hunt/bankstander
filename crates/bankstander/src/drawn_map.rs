@@ -1100,6 +1100,13 @@ impl DrawnMap {
         self.fetching.len()
     }
 
+    /// Tests: what is on disk counted (none due or going on).
+    #[cfg(test)]
+    pub(crate) fn counted_for_test(&self) -> bool {
+        let dl = lock(&self.shared.download);
+        !dl.count_due && !dl.counting
+    }
+
     #[cfg(test)]
     fn regions_kept(&self) -> usize {
         lock(&self.shared.regions).len()

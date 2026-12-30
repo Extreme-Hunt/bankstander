@@ -2669,6 +2669,17 @@ fn settings_with_map(tag: &str, fetch: Arc<dyn osrs_map::Fetch>) -> AppHarness {
     h
 }
 
+/// Presses "Download the whole map" once what is on disk is counted: the count's line,
+/// shown above the button as it lands, would move the button from under the press.
+fn press_download(h: &mut AppHarness) {
+    crate::test_support::wait_until("what is on disk counted", || {
+        h.run_steps(1);
+        app(h).drawn_map.counted_for_test()
+    });
+    h.run_steps(1);
+    press_label(h, crate::ui::settings::DOWNLOAD_MAP);
+}
+
 /// Steps until `label` is (or, with `shown` false, isn't) in the tree.
 fn step_until_label(h: &mut AppHarness, label: &str, shown: bool) {
     crate::test_support::wait_until(&format!("{label:?} shown: {shown}"), || {
@@ -2688,7 +2699,7 @@ fn download_the_whole_map_in_settings() {
     let mut h = settings_with_map("map-download", Watched::new(pictures(), Some(&GATE)));
     step_until_label(&mut h, DOWNLOAD_HINT, true);
     assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some());
-    press_label(&mut h, DOWNLOAD_MAP);
+    press_download(&mut h);
     // The probe (50_50) is on disk; the first region asked for waits at the gate.
     step_until_label(&mut h, &regions_text(1, total), true);
     assert!(h.query_by_label(DOWNLOAD_MAP).is_none(), "no button while it runs");
@@ -2727,7 +2738,7 @@ fn download_progress_bar_fills_in_gold() {
     let total = PICTURE_RX.count() * PICTURE_RY.count();
     let mut h = settings_with_map("map-download-bar", Watched::new(pictures(), Some(&GATE)));
     step_until_label(&mut h, DOWNLOAD_MAP, true);
-    press_label(&mut h, DOWNLOAD_MAP);
+    press_download(&mut h);
     step_until_label(&mut h, &regions_text(1, total), true);
     let count = h.get_by_label(&regions_text(1, total)).rect();
     let bar: Vec<Rect> = filled_rects(&h, theme::GOLD).into_iter().filter(|r| r.bottom() <= count.top() + 0.5 && r.left() >= count.left() - 0.5 && r.width() > 0.0).collect();
@@ -2759,7 +2770,7 @@ fn download_says_what_it_does_before_its_first_plan() {
     use_tiles_with(&mut h, tag, Arc::new(HeldTables(&GATE)), newest(Some(PICTURES)));
     h.state_mut().as_mut().unwrap().screen = Screen::Settings;
     step_until_label(&mut h, DOWNLOAD_MAP, true);
-    press_label(&mut h, DOWNLOAD_MAP);
+    press_download(&mut h);
     step_until_label(&mut h, DOWNLOAD_PLANNING, true);
     assert!(h.query_by_label(&regions_text(0, 0)).is_none(), "no count before the plan");
     assert!(h.query_by_label("Stop").is_some());
@@ -2776,7 +2787,7 @@ fn download_the_whole_map_offline_says_stopped() {
     fetch.set_offline_to(5, true);
     let mut h = settings_with_map("map-download-offline", fetch);
     step_until_label(&mut h, DOWNLOAD_MAP, true);
-    press_label(&mut h, DOWNLOAD_MAP);
+    press_download(&mut h);
     step_until_label(&mut h, DOWNLOAD_OFFLINE, true);
     assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some(), "tap again to go on");
 }
@@ -2790,7 +2801,7 @@ fn download_the_whole_map_that_cant_be_saved_says_stopped() {
     std::fs::remove_dir_all(&groups).unwrap();
     std::fs::write(&groups, b"not a folder").unwrap();
     step_until_label(&mut h, DOWNLOAD_MAP, true);
-    press_label(&mut h, DOWNLOAD_MAP);
+    press_download(&mut h);
     step_until_label(&mut h, DOWNLOAD_SAVE_FAILED, true);
     assert!(h.query_all_by_role_and_label(Role::Button, DOWNLOAD_MAP).next().is_some(), "tap again to try again");
 }
