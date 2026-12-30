@@ -406,12 +406,17 @@ fn missing_check(p: &str) -> String {
 }
 
 /// Prints file `p`; if it doesn't exist, says so with [`NOT_FOUND`] and fails, so a
-/// missing file can be told from `su` failing (see `missing_check`). A file over
-/// [`MAX_READ`] is not printed: [`TOO_LARGE`] and its size, and it fails (exit 4).
+/// missing file can be told from `su` failing (as `missing_check`, whose one `stat` here
+/// gives the size too). A file over [`MAX_READ`] is not printed: [`TOO_LARGE`] and its
+/// size, and it fails (exit 4).
 fn read_script(p: &Path) -> String {
     let g = guard(p);
     let p = q(p);
-    format!("{g}{}s=$(stat -c %s -- {p}) || exit 1; if {}; then echo \"{TOO_LARGE} $s\" >&2; exit 4; fi; cat -- {p}", missing_check(&p), over_max_read())
+    format!(
+        "{g}e=$(LC_ALL=C stat -c '%F|%s' -- {p} 2>&1) || {{ case \"$e\" in *'No such file or directory'*) echo {NOT_FOUND} >&2; exit 3;; esac; \
+         echo \"$e\" >&2; exit 1; }}; s=${{e##*\\|}}; if {}; then echo \"{TOO_LARGE} $s\" >&2; exit 4; fi; cat -- {p}",
+        over_max_read()
+    )
 }
 
 /// The result of running `read_script`: the file, `NotFound` only when the script said
@@ -4150,10 +4155,12 @@ mod tests {
     #[test]
     fn rootfs_read_not_found_only_when_missing() {
         let s = read_script("/a b/it's.txt".as_ref());
-        // Only "No such file or directory" is a missing file; any other stat failure is an error.
-        let miss = r#"e=$(stat -c %F -- '/a b/it'\''s.txt' 2>&1 >/dev/null) || { case "$e" in *'No such file or directory'*) echo OSRS_NOT_FOUND >&2; exit 3;; esac; echo "$e" >&2; exit 1; }; "#;
-        let size = r#"s=$(stat -c %s -- '/a b/it'\''s.txt') || exit 1; if [ ${#s} -gt 8 ] || [ "$s" -gt 16777216 ]; then echo "OSRS_TOO_LARGE $s" >&2; exit 4; fi; "#;
+        // Only "No such file or directory" is a missing file; any other stat failure is an
+        // error. One `stat` gives the size too (PR-3, round 5).
+        let miss = r#"e=$(LC_ALL=C stat -c '%F|%s' -- '/a b/it'\''s.txt' 2>&1) || { case "$e" in *'No such file or directory'*) echo OSRS_NOT_FOUND >&2; exit 3;; esac; echo "$e" >&2; exit 1; }; "#;
+        let size = r#"s=${e##*\|}; if [ ${#s} -gt 8 ] || [ "$s" -gt 16777216 ]; then echo "OSRS_TOO_LARGE $s" >&2; exit 4; fi; "#;
         assert_eq!(s, format!(r"{miss}{size}cat -- '/a b/it'\''s.txt'"));
+        assert_eq!(s.matches("stat ").count(), 1, "{s}");
         assert_eq!(interpret_read(true, b"k\n".to_vec(), "").unwrap(), b"k\n");
         // The file isn't there: the script says so.
         let e = interpret_read(false, Vec::new(), "OSRS_NOT_FOUND\n").unwrap_err();
