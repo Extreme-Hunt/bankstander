@@ -486,9 +486,12 @@ each version only once it is 7 days old (`cooldown`: a hijacked release is usual
 by then; security updates don't wait). `cargo deny check advisories` also runs every Monday on its own
 (`.github/workflows/advisories.yml`, or by hand: `gh workflow run advisories.yml`), so a new
 RustSec advisory against the unchanged `Cargo.lock` shows up the same week.
-Patch updates, and minor ones at 1.0 or later, merge themselves once CI's required checks
+Crate patch updates, and minor ones at 1.0 or later, merge themselves once CI's required checks
 pass (Linux's strict gate, which also checks that the notices are current, and Windows'
 tests; `dependabot-automerge.yml`). The notices list crates by name, so an update leaves them as
 they are; one that adds a crate fails the check until `bash scripts/notices.sh` is run on
 its branch. Majors and 0.x minors (0.21 to 0.22: breaking in Rust's semver) wait for a
-person; skrifa only gets patches (its minor follows egui's).
+person; skrifa only gets patches (its minor follows egui's). GitHub Actions updates always
+wait for a person, whatever their kind: an action runs in the release jobs beside the
+signing keys (`download-artifact` in `android-sign`, `checkout` in `release`), so read what
+the new SHA brings before merging.

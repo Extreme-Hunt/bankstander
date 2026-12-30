@@ -1,8 +1,11 @@
-# Dependabot's safe updates merge themselves once the required checks pass (main requires
-# CI's Linux strict gate and Windows tests). Safe means every dependency in the pull request
-# moves by a patch, or by a minor at 1.0 or later. A 0.x minor (0.21 -> 0.22) is a breaking
-# change in Rust's semver, and a major is one everywhere: those wait for a person. The merge
-# is GitHub's auto-merge, so nothing merges before CI.
+# Dependabot's safe crate updates merge themselves once the required checks pass (main
+# requires CI's Linux strict gate and Windows tests). Safe means every dependency in the pull
+# request moves by a patch, or by a minor at 1.0 or later. A 0.x minor (0.21 -> 0.22) is a
+# breaking change in Rust's semver, and a major is one everywhere: those wait for a person.
+# GitHub Actions updates always wait for a person: an action runs in the release jobs
+# beside the signing keys (download-artifact in android-sign, checkout in release), so its
+# new SHA is read before it merges. The merge is GitHub's auto-merge, so nothing merges
+# before CI.
 name: Dependabot auto-merge
 
 on: pull_request
@@ -25,7 +28,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           UPDATES: ${{ steps.meta.outputs.updated-dependencies-json }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
         run: |
+          if [ "$ECOSYSTEM" != cargo ]; then
+            echo "::notice::left for a person: an update of ${ECOSYSTEM:-an unknown ecosystem} (only crate updates merge themselves)"
+            exit 0
+          fi
           # Each update: its name, the version it leaves, the one it takes, and its kind.
           unsafe="$(jq -r '.[] | select(
               (.updateType == "version-update:semver-patch") or

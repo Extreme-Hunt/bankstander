@@ -2,9 +2,11 @@
 # Actions (their SHAs in .github/workflows/). Minor and patch updates come grouped, one pull
 # request per ecosystem; a major update gets its own; egui's crates always come together.
 # A version is proposed only once it is 7 days old (cooldown): a hijacked release is usually
-# found and yanked within days, before it could merge itself. Security updates don't wait.
-# CI checks each (cargo deny, and that THIRD-PARTY-NOTICES.txt is current); patch updates,
-# and minor ones at 1.0 or later, merge themselves once it passes (dependabot-automerge.yml).
+# found and yanked within days, before it could merge itself (or be merged). Security updates don't wait.
+# CI checks each (cargo deny, and that THIRD-PARTY-NOTICES.txt is current); crate patch
+# updates, and minor ones at 1.0 or later, merge themselves once it passes
+# (dependabot-automerge.yml). Actions updates always wait for a person (they run beside the
+# release keys).
 # One that adds a crate fails the notices check until they are regenerated (docs/building.md,
 # "Notices and dependencies"); majors and 0.x minors (breaking in Rust's semver) wait for a person. Not covered: the Rust toolchain
 # (rust-toolchain.toml), cargo-apk, cargo-deny and the packaging tools pinned in the
