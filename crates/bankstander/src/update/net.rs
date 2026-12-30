@@ -413,10 +413,56 @@ mod tests {
         }
     }
 
+    /// The newest release's version, for the live test: GitHub's rate limit for asking
+    /// without a token (60 an hour an address, and CI's runners share addresses) is not the
+    /// app's fault, so a 403 or 429 is asked again once after `wait`, and if it is still
+    /// there it is `None` (not checked). Any other failure is the test's.
+    fn latest_unless_rate_limited(web: &dyn Web, wait: impl FnOnce()) -> Result<Option<Version>, CheckError> {
+        match fetch_latest(web) {
+            Err(CheckError::Refused(403 | 429)) => wait(),
+            other => return other.map(Some),
+        }
+        match fetch_latest(web) {
+            Err(CheckError::Refused(403 | 429)) => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    /// The live test's view of GitHub: a rate limit (403 or 429) is asked again once after
+    /// a wait, then is no answer at all (`None`); any other failure stays a failure (FD-1,
+    /// round 5).
+    #[test]
+    fn the_live_test_waits_out_one_rate_limit_then_skips() {
+        let web = FakeWeb::default();
+        let waits = std::cell::Cell::new(0);
+        for code in [403, 429] {
+            web.answer(check::LATEST_URL, Err(code));
+            waits.set(0);
+            assert!(matches!(latest_unless_rate_limited(&web, || waits.set(waits.get() + 1)), Ok(None)), "{code}");
+            assert_eq!(waits.get(), 1, "{code}: one wait, one more ask");
+            // Let go by the second ask.
+            let ok = || web.answer(check::LATEST_URL, Ok(br#"{"tag_name":"v9.9.9"}"#.to_vec()));
+            web.answer(check::LATEST_URL, Err(code));
+            assert_eq!(latest_unless_rate_limited(&web, ok).unwrap(), Some(Version::parse("9.9.9").unwrap()), "{code}");
+        }
+        for code in [404, 500] {
+            web.answer(check::LATEST_URL, Err(code));
+            waits.set(0);
+            assert!(matches!(latest_unless_rate_limited(&web, || waits.set(waits.get() + 1)), Err(CheckError::Answer(_) | CheckError::Refused(_))), "{code}");
+            assert_eq!(waits.get(), 0, "{code}: no wait");
+        }
+        web.answer(check::LATEST_URL, Ok(b"<html>".to_vec()));
+        assert!(latest_unless_rate_limited(&web, || panic!("no wait")).is_err());
+    }
+
     #[test]
     #[ignore = "downloads from api.github.com"]
     fn live_github_latest_tag_parses() {
-        let v = fetch_latest(&HttpWeb::new()).unwrap();
+        let Some(v) = latest_unless_rate_limited(&HttpWeb::new(), || std::thread::sleep(Duration::from_secs(60))).unwrap() else {
+            // Straight to stdout, past the test's capture, as an annotation on the run.
+            let _ = std::io::stdout().write_all(b"\n::warning::GitHub rate-limited this runner's address twice; the update check was not exercised\n");
+            return;
+        };
         assert!(v >= Version::parse("0.1.0").unwrap(), "{v}");
     }
 }
