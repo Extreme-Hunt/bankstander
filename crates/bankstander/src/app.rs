@@ -1161,7 +1161,10 @@ impl App {
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
         // The map's housekeeping in a frame it wasn't drawn in (another screen, the list on
-        // a phone), and as the phone app goes to the background with it shown.
+        // a phone), and as the phone app goes to the background with it shown. Going away
+        // is read from focus, lost as another app takes the screen: freeing the pictures
+        // needs a frame drawn anyway (egui frees textures as it paints), so the activity's
+        // pause (AndroidUi's lifecycle calls, which come later) would do no better.
         let away = cfg!(target_os = "android") && !ui.ctx().input(|i| i.focused);
         self.drawn_map.off_screen(ui.ctx(), away);
         // The navigation's colour runs on under the system bar below it, to the screen's

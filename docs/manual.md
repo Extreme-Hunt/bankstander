@@ -186,7 +186,10 @@ How the app works, in detail. What it is and how to install it is in the
   drawn. Tapping the map of a marker changes nothing. Left (for the list or another
   screen, or on the phone for the game), the map drops what it had queued to fetch and
   draw, and keeps only about a screenful of its pictures (16 MB) and the regions around
-  them, so coming back shows the last view at once.
+  them, so coming back shows the last view at once. On the phone that is done as the app
+  loses focus to another app, in the frame it draws then (the log says "the app went to
+  the background"); if Android takes the screen before that frame, the pictures stay
+  until the app's process is ended.
   What the folder has that isn't shown is listed muted under the lists, with why: a file
   the app doesn't read, one it can't (not JSON, say), one over 1 MiB, or lines of another
   shape ("2 lines not shown"); all of it is carried as it is. When a tab's own file holds

@@ -638,6 +638,9 @@ impl DrawnMap {
             self.drawing.remove(&k);
         }
         self.evict(OFF_SCREEN_TEXTURE_BYTES, OFF_SCREEN_REGIONS, false);
+        if went_away {
+            log::info!("map: the app went to the background; kept {} MB of map pictures", self.texture_bytes() >> 20);
+        }
     }
 
     /// Whether the map scene sprites are drawn (see [`DrawnMap::set_symbols`]).

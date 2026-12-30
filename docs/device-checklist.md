@@ -334,6 +334,11 @@ it doesn't, write what you saw under the item.
     - (h) *No flashing strips.* Pan quickly across new areas: no message flashes; regions
       fill in. With airplane mode on in an unseen area, Offline appears after about a
       second and stays steady.
+    - (i) *Trimmed in the background.* With the map shown after panning across many
+      regions, switch to the game (Recents, or the home button and the game), come back
+      and go to Settings › Results › Copy log. *Expected:* the log has "map: the app went
+      to the background; kept N MB of map pictures" with N at most 16, and the map shows
+      the last view at once on coming back.
     - [ ] (a) Thick walls, sharp symbols at 48 pt: ________
     - [ ] (b) Pinch and pan smooth, no flash: ________
     - [ ] (c) Floor 1 over a darkened ground floor: ________
@@ -342,6 +347,7 @@ it doesn't, write what you saw under the item.
     - [ ] (f) Zoomed fully out, panned and zoomed in elsewhere: ________
     - [ ] (g) Symbols by default; Show map symbols off and on, no flash: ________
     - [ ] (h) Panning flashes no strip; Offline steady after about a second: ________
+    - [ ] (i) Trim logged on switching to the game, N at most 16: ________
 
 18e. **Download the whole map on the phone.** On Wi-Fi, Settings › Map › **Download the
     whole map**.
