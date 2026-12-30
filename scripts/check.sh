@@ -3,14 +3,19 @@
 # (scripts/install-hooks.sh). CI (.github/workflows/ci.yml) runs --strict on Linux.
 #
 #   the scripts' own tests (test-check.sh, test-android-env.sh, test-sign-update.sh; the last
-#   needs OpenSSL 3) -> clippy (warnings are errors) -> tests
+#   needs OpenSSL 3) -> clippy (warnings are errors) -> tests (both --locked, as the
+#   packaging builds: a Cargo.lock that doesn't match Cargo.toml fails here)
 #   -> the root-script tests (with --strict or --full, or when the staged change touches
-#   rootfs.rs or rootshell.rs; they need a POSIX sh) -> cargo deny -> cargo apk check
+#   rootfs.rs or rootshell.rs; they need a POSIX sh) -> cargo deny -> the notices check
+#   (scripts/notices.sh --check, as CI) -> clippy of the Android build (cargo apk -- clippy:
+#   the Android-only code, cfg(target_os = "android"), which the host clippy never sees)
 #
 #   --strict   the root-script tests always run, and a skipped check (no POSIX sh,
-#              cargo-deny not installed, no Android NDK, no OpenSSL 3) fails the run. Required before
-#              each fast-forward of main and each APK build.
-#   --quick    no cargo deny or cargo apk check (the pre-commit hook); never says all passed
+#              cargo-deny or cargo-about not installed, no Android NDK, no OpenSSL 3) fails
+#              the run: a green strict run is CI's Linux gate. Required before each
+#              fast-forward of main and each APK build.
+#   --quick    no cargo deny, notices check or Android clippy (the pre-commit hook); never
+#              says all passed
 #   --full     the root-script tests always run (about 3 minutes)
 #
 # CARGO_DENY=false skips cargo deny. The Android env comes from scripts/android-env.sh when
@@ -54,11 +59,11 @@ else
     skip "update signing tests" "openssl is missing or older than 3"
 fi
 
-step "cargo clippy --workspace --all-targets -- -D warnings"
-cargo clippy --workspace --all-targets -- -D warnings
+step "cargo clippy --workspace --all-targets --locked -- -D warnings"
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
-step "cargo test --workspace"
-cargo test --workspace
+step "cargo test --workspace --locked"
+cargo test --workspace --locked
 
 # The shells the root-script tests run in (as rootfs.rs's test_shells picks them).
 has_test_shell() {
@@ -84,7 +89,7 @@ fi
 
 if [ "$quick" = 1 ]; then
     list=$( (IFS=,; echo "${skipped[*]:-}") | sed 's/,/, /g')
-    printf '\nQuick checks passed (not run: %scargo deny, cargo apk check).\n' "${list:+$list, }"
+    printf '\nQuick checks passed (not run: %scargo deny, notices check, Android clippy).\n' "${list:+$list, }"
     printf 'Run scripts/check.sh --strict before each fast-forward of main and each APK build.\n'
     exit 0
 fi
@@ -98,15 +103,24 @@ else
     skip "cargo deny" "cargo-deny is not installed; cargo install cargo-deny"
 fi
 
+if command -v cargo-about >/dev/null 2>&1; then
+    step "scripts/notices.sh --check"
+    bash scripts/notices.sh --check
+else
+    skip "notices check" "cargo-about is not installed; cargo install cargo-about --version 0.9.3 --locked --features cli"
+fi
+
 if [ -z "${ANDROID_NDK_ROOT:-}" ]; then
     # shellcheck source=android-env.sh
     source scripts/android-env.sh 2>/dev/null || true
 fi
+# cargo apk -- runs cargo under the NDK's environment, for the APK's target: a cargo check
+# of the Android build (what cargo apk check was), with clippy's lints.
 if [ -n "${ANDROID_NDK_ROOT:-}" ]; then
-    step "cargo apk check -p bankstander-android"
-    cargo apk check -p bankstander-android
+    step "cargo apk -- clippy -p bankstander-android --locked -- -D warnings"
+    cargo apk -- clippy -p bankstander-android --locked -- -D warnings
 else
-    skip "cargo apk check" "no Android NDK; see docs/building.md, Android > Build"
+    skip "Android clippy" "no Android NDK; see docs/building.md, Android > Build"
 fi
 
 if [ ${#skipped[@]} -eq 0 ]; then

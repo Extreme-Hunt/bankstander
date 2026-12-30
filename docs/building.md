@@ -258,33 +258,40 @@ APK built before `dist/` existed is not there: check out its commit and rebuild 
 
 ### Not covered by the tests
 
-- The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
-  only by the APK build; desktop tests cover its pure parts (scripts, parsing).
+- The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is never run
+  by a test: the gate lints its Rust code for the phone's target (`cargo apk -- clippy`),
+  and desktop tests cover its pure parts (scripts, parsing).
 - Device checks: not yet recorded (see [`device-checklist.md`](device-checklist.md)).
 
 ## The gate
 
 `scripts/check.sh` is the gate, locally and in CI (`.github/workflows/ci.yml` runs
-`--strict` on Linux, with the Android NDK, cargo-apk and cargo-deny, and clippy and the
+`--strict` on Linux, with the Android NDK, cargo-apk, cargo-deny and cargo-about, and clippy and the
 tests on Windows, with the GNU host, for every push to `main` and every pull request; `main`
 requires both). On macOS, clippy and the tests run for a release (`release.yml`) and by hand
 (`gh workflow run ci-macos.yml --ref <branch>`), because GitHub often has no macOS runner
 free; the job is then cancelled (rerun it with `gh run rerun <id> --failed`). The gate runs its own
 test first (`scripts/test-check.sh`: which steps run and what the summary says, with a
 stand-in cargo), the update signing scripts' test (`scripts/test-sign-update.sh`, with
-throwaway keys; needs OpenSSL 3), then clippy (warnings are errors), the tests, the root-script tests (with
+throwaway keys; needs OpenSSL 3), then clippy (warnings are errors) and the tests, both
+with `--locked` as the packaging builds (a `Cargo.lock` that doesn't match `Cargo.toml`
+fails), the root-script tests (with
 `--strict` or `--full`, or when the staged change touches `rootfs.rs` or `rootshell.rs`;
-they need a POSIX sh, `sh` or `dash`, which Git Bash has), `cargo deny check` and
-`cargo apk check` (the Android env comes from `scripts/android-env.sh`, see "Android › Build"). A
-check it can't run (no OpenSSL 3, no POSIX sh, cargo-deny not installed, no NDK) or doesn't run (the
+they need a POSIX sh, `sh` or `dash`, which Git Bash has), `cargo deny check`, the notices
+check (`scripts/notices.sh --check`, needs cargo-about: see "Notices and dependencies") and
+clippy of the Android build, `cargo apk -- clippy -p bankstander-android`: cargo under the
+NDK's environment for the phone's target, so the `cfg(target_os = "android")` code the
+desktop clippy never sees is linted too (the Android env comes from
+`scripts/android-env.sh`, see "Android › Build"). A
+check it can't run (no OpenSSL 3, no POSIX sh, cargo-deny or cargo-about not installed, no NDK) or doesn't run (the
 root-script tests with nothing of theirs staged) is skipped and named in the summary at
 the end ("Checks passed (skipped: …)"); only "All checks passed." means every check ran.
 
 - `--quick`: clippy and the tests, plus the root-script tests when the staged change
-  touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny or cargo apk
-  check. Its summary names what it did not run.
+  touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny, notices
+  check or Android clippy. Its summary names what it did not run.
 - `--strict`: the root-script tests always run (about 3 minutes more), and a skipped check
-  fails the run. **Run `scripts/check.sh --strict` before each fast-forward of `main` and
+  fails the run, so a green strict run is the whole of CI's Linux gate. **Run `scripts/check.sh --strict` before each fast-forward of `main` and
   each APK build** (`scripts/build-apk.sh` runs it itself).
 - `--full`: the root-script tests run whatever is staged (with no POSIX sh they are
   skipped, and the summary says so, not failed), without failing on other skipped checks.
@@ -461,7 +468,7 @@ dependency change, regenerate it from the repo root (cargo-about 0.9;
 part):
 
 ```sh
-bash scripts/notices.sh        # cargo about generate, LF only, each crate once; --check in CI
+bash scripts/notices.sh        # cargo about generate, LF only, each crate once; --check: check.sh and CI
 cargo deny check    # deny.toml: licences mirror about.toml; the advisories it accepts are listed there, each with its reason
 ```
 

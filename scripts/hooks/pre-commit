@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The quick gate before each commit (scripts/install-hooks.sh turns it on): clippy and the
 # tests (and the root-script tests when rootfs.rs or rootshell.rs is staged). It checks the
-# working tree, not only what is staged. cargo deny and cargo apk check are not run here:
+# working tree, not only what is staged. cargo deny, the notices check and the Android
+# clippy are not run here:
 # scripts/check.sh --strict is required before each fast-forward of main and each APK build.
 exec "$(git rev-parse --show-toplevel)/scripts/check.sh" --quick

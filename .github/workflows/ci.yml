@@ -2,7 +2,8 @@
 #
 # Linux runs the whole local gate, scripts/check.sh --strict: the scripts' own tests,
 # clippy, the tests, the root-script tests (in sh, dash and mksh, Android's own sh), cargo
-# deny and cargo apk check, with the Android NDK, platform and build tools docs/building.md
+# deny, the notices check and clippy of the Android build (cargo apk -- clippy), with the
+# Android NDK, platform and build tools docs/building.md
 # names (the runner image has the SDK and a JDK 17; the pinned packages are installed on
 # top). Windows (the GNU host, as the app is built there; the runner image's MinGW-w64 links
 # and runs windres for the exe's icon) runs clippy and the tests. macOS has its own workflow
@@ -69,17 +70,14 @@ jobs:
       - name: mksh
         run: sudo apt-get install -y --no-install-recommends mksh > /dev/null
 
+      # It also checks that the notices are current (scripts/notices.sh --check): they name
+      # every crate that ships (not their versions, so an update of a crate leaves them as
+      # they are); a pull request that adds or drops one, or changes a licence, must
+      # regenerate them (docs/building.md, "Notices and dependencies").
       - name: scripts/check.sh --strict
         env:
           OSRS_TEST_SHELLS: sh dash mksh
         run: bash scripts/check.sh --strict
-
-      # The notices name every crate that ships (not their versions, so an update of a
-      # crate leaves them as they are); a pull request that adds or drops one, or changes
-      # a licence, must regenerate them (docs/building.md, "Notices and
-      # dependencies").
-      - name: Third-party notices are current
-        run: bash scripts/notices.sh --check
 
   test:
     name: clippy and tests (windows-gnu)
@@ -107,8 +105,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # --locked, as check.sh and the packaging: a Cargo.lock that doesn't match Cargo.toml
+      # fails here, not first in a release.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
