@@ -775,7 +775,8 @@ pub(crate) fn regions_text(done: usize, total: usize) -> String {
 
 /// "Map": "Show map symbols", then "Download the whole map" and its hint; while it runs, a progress bar, how many
 /// regions are in and Stop (before the first plan, that the list of regions is fetched);
-/// stopped part way, how many are in; offline (or a file that couldn't be saved), that it
+/// stopped part way, how many are in (its line kept when none is, so the button never
+/// moves); offline (or a file that couldn't be saved), that it
 /// stopped (and, with something in, that it is kept);
 /// the whole map of an older game version, that some regions changed; done, which game
 /// version's whole map is on the device.
@@ -832,9 +833,15 @@ fn download(ui: &mut egui::Ui, map: MapInfo, out: &mut Outcome) {
                 }
                 _ => {}
             }
-            if map.done > 0 && map.done < map.total {
-                ui.label(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT));
-            }
+            // The count's line keeps its room while what is on disk is counted and with
+            // nothing part-downloaded, so the count arriving never moves the button.
+            let h = ui.text_style_height(&egui::TextStyle::Body);
+            ui.allocate_ui(egui::vec2(ui.available_width(), h), |ui| {
+                ui.set_min_height(h);
+                if map.done > 0 && map.done < map.total {
+                    ui.add(egui::Label::new(RichText::new(regions_text(map.done, map.total)).color(theme::TEXT)).truncate());
+                }
+            });
             if button_if(ui, true, DOWNLOAD_MAP) {
                 out.download_map = true;
             }
@@ -907,6 +914,37 @@ mod tests {
             assert!(m.ends_with('.'), "{m:?}");
         }
         assert_eq!(DOWNLOAD_OFFLINE, "Stopped: offline. What was downloaded so far is kept.");
+    }
+
+    /// What is on disk is counted a moment after Settings opens: the count arriving
+    /// (part of the map in, or none) never moves the Download button, so a tap aimed at it
+    /// can't land beside it (X1).
+    #[test]
+    fn download_button_stays_put_when_the_count_arrives() {
+        use egui_kittest::kittest::Queryable;
+        let map = std::rc::Rc::new(std::cell::Cell::new(MapInfo { done: 0, total: 0, state: DownloadState::Counting }));
+        let shown = map.clone();
+        // The first frame runs before the fonts are in: nothing is drawn until they are.
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(412.0, 600.0)).build_ui(move |ui| {
+            if ui.style().text_styles.contains_key(&theme::game_style()) {
+                download(ui, shown.get(), &mut Outcome::default());
+                ui.label("Below");
+            }
+        });
+        theme::apply(&h.ctx);
+        theme::install_fonts(&h.ctx, &RsFonts::default(), FontChoice::NotoSans);
+        h.run();
+        let at = |h: &egui_kittest::Harness| (h.get_by_role_and_label(egui::accesskit::Role::Button, DOWNLOAD_MAP).rect(), h.get_by_label("Below").rect());
+        let counting = at(&h);
+        for (done, total) in [(1240, 2964), (0, 2964), (0, 0)] {
+            map.set(MapInfo { done, total, state: DownloadState::Idle });
+            h.run();
+            assert_eq!(at(&h), counting, "{done} of {total}: the button and what is under it stay put");
+        }
+        assert!(h.query_by_label(&regions_text(1240, 2964)).is_none());
+        map.set(MapInfo { done: 1240, total: 2964, state: DownloadState::Idle });
+        h.run();
+        assert!(h.query_by_label(&regions_text(1240, 2964)).is_some(), "the count shows in its room");
     }
 
     #[test]
