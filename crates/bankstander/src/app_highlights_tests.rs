@@ -622,6 +622,19 @@ fn tapping_a_marker_selects_it_and_back_lets_go() {
     assert_eq!(app(&h).highlights.selected_for_test(), None);
 }
 
+/// UI-1: the selected marker's second line (its floor) reads at AA on the selected fill.
+#[test]
+fn selected_marker_row_reads_at_aa() {
+    let mut h = on_highlights("hl-select-ink", DESKTOP, sample());
+    to_markers(&mut h);
+    press_label(&mut h, "3210, 3200");
+    h.remove_cursor();
+    h.run_steps(2);
+    assert!(toggled(&h, "3210, 3200"));
+    let area = h.get_by_label("3210, 3200").rect();
+    super::visual_tests::assert_text_reads_on(&h, area, crate::ui::theme::SELECTED_FILL, "the selected marker");
+}
+
 /// The grouping is made once for a read and kept while the list shows; another read
 /// (the folder read again) is grouped again.
 #[test]

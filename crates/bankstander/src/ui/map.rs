@@ -683,16 +683,17 @@ pub fn floors(ui: &mut Ui, plane: &mut u8, counts: [usize; FLOORS]) -> bool {
             p.vline(cell.left(), cell.y_range().shrink(theme::SPACE_S), Stroke::new(1.0, theme::BORDER));
         }
         let ink = if on { theme::HEADING } else { theme::TEXT };
+        let muted = theme::muted_on(on || resp.hovered());
         let top = p.layout_no_wrap(name.clone(), small.clone(), ink);
-        let mut below = p.layout_no_wrap(sub, small.clone(), if n == 0 { theme::MUTED } else { theme::GOLD_INK });
+        let mut below = p.layout_no_wrap(sub, small.clone(), if n == 0 { muted } else { theme::GOLD_INK });
         // Too narrow for "none here" (a phone in large text): "none" (read out whole).
         if n == 0 && below.size().x > w - 2.0 * theme::SPACE_XS {
-            below = p.layout_no_wrap("none".to_string(), small.clone(), theme::MUTED);
+            below = p.layout_no_wrap("none".to_string(), small.clone(), muted);
         }
         let y = cell.center().y - (top.size().y + below.size().y) / 2.0;
         let top_h = top.size().y;
         p.galley(pos2(cell.center().x - top.size().x / 2.0, y), top, ink);
-        p.galley(pos2(cell.center().x - below.size().x / 2.0, y + top_h), below, theme::MUTED);
+        p.galley(pos2(cell.center().x - below.size().x / 2.0, y + top_h), below, muted);
         widgets::focus_ring(ui, &resp, cell.shrink(1.0));
     }
     changed

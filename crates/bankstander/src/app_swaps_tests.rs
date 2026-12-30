@@ -1706,6 +1706,19 @@ fn mixed_bank_line_reads_as_both() {
     assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
 }
 
+/// UI-1: the open line's dense row (the desktop) keeps its options and context at AA on
+/// the selected fill.
+#[test]
+fn selected_dense_row_reads_at_aa() {
+    let mut h = bird_nest_harness("swaps-selected-ink", vec2(1280.0, 800.0));
+    let row = |h: &AppHarness| h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, "Bird nest"))).next().expect("the dense row").rect();
+    let at = row(&h).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    super::visual_tests::assert_text_reads_on(&h, row(&h), theme::SELECTED_FILL, "the open line");
+}
+
 #[test]
 fn zero_results_offers_clear_and_new_swap() {
     const NONE: &str = "No lines match \"zzzz\".";

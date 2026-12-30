@@ -398,7 +398,7 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense,
     let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - note_h));
     picker::paint_row_text(ui, line, text_x, &r.label, &right, r.ticked, hovered);
     let mut y = line.bottom() - theme::SPACE_XS;
-    for (text, ink) in [(&r.detail, theme::MUTED), (&r.note, theme::WARNING)] {
+    for (text, ink) in [(&r.detail, theme::muted_on(hovered)), (&r.note, theme::WARNING)] {
         let Some(text) = text else { continue };
         let small = egui::TextStyle::Small.resolve(ui.style());
         let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(small, ink));

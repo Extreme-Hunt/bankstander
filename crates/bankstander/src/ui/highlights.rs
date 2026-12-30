@@ -1288,11 +1288,13 @@ fn two_line_row(ui: &mut Ui, id: egui::Id, h: f32, main: &str, second: &str, loo
     if !ui.is_rect_visible(rect) {
         return out;
     }
+    let hovered = look.tap && resp.hovered();
     if look.selected {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::SELECTED_FILL);
-    } else if look.tap && resp.hovered() {
+    } else if hovered {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
+    let muted = theme::muted_on(look.selected || hovered);
     if look.tap {
         widgets::focus_ring(ui, &resp, rect);
     }
@@ -1305,12 +1307,12 @@ fn two_line_row(ui: &mut Ui, id: egui::Id, h: f32, main: &str, second: &str, loo
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);
     let top = painter.layout_no_wrap(main.to_owned(), TextStyle::Body.resolve(ui.style()), look.ink);
-    let below = painter.layout_no_wrap(second.to_owned(), TextStyle::Small.resolve(ui.style()), theme::MUTED);
+    let below = painter.layout_no_wrap(second.to_owned(), TextStyle::Small.resolve(ui.style()), muted);
     let y = rect.center().y - (top.size().y + below.size().y) / 2.0;
     let x = rect.left() + theme::SPACE_S;
     let top_h = top.size().y;
     painter.galley(egui::pos2(x, y), top, look.ink);
-    painter.galley(egui::pos2(x, y + top_h), below, theme::MUTED);
+    painter.galley(egui::pos2(x, y + top_h), below, muted);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     out
 }

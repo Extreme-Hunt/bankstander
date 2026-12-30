@@ -1941,12 +1941,13 @@ impl LineEditor {
         if let Some(s) = sprites {
             s.paint(ui, slot, &l.name, st::names_item(l, menus));
         }
+        let muted = theme::muted_on(selected || resp.hovered());
         let small = egui::TextStyle::Small.resolve(ui.style());
-        let context = ui.painter().layout_no_wrap(context.to_owned(), small, theme::MUTED);
+        let context = ui.painter().layout_no_wrap(context.to_owned(), small, muted);
         let context_x = rect.right() - pad - context.size().x;
         let left = slot.right() + widgets::ROW_ICON_GAP;
         let room = (context_x - theme::SPACE_M - left).max(0.0);
-        let job = options_job(ui, &l.options, theme::MUTED);
+        let job = options_job(ui, &l.options, muted);
         let body = egui::TextStyle::Body.resolve(ui.style());
         let name_whole = ui.painter().layout_no_wrap(l.name.clone(), body.clone(), theme::HEADING).size().x;
         let options_whole = ui.painter().layout_job(job.clone()).size().x;
@@ -1958,8 +1959,8 @@ impl LineEditor {
         let mid = |g: &std::sync::Arc<egui::Galley>| rect.center().y - g.size().y / 2.0;
         let cut = name_cut || options_cut;
         p.galley(egui::pos2(left, mid(&name)), name.clone(), theme::HEADING);
-        p.galley(egui::pos2(left + name.size().x + theme::SPACE_M, mid(&options)), options.clone(), theme::MUTED);
-        p.galley(egui::pos2(context_x, mid(&context)), context, theme::MUTED);
+        p.galley(egui::pos2(left + name.size().x + theme::SPACE_M, mid(&options)), options.clone(), muted);
+        p.galley(egui::pos2(context_x, mid(&context)), context, muted);
         p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
         // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
         let resp = if cut {

@@ -366,7 +366,7 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
 }
 
 /// A full-width header that opens and closes `add`; when open the title and
-/// chevron are gold.
+/// chevron are gold (the title's ink [`theme::gold_on`] the hover).
 pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui)) -> Response {
     let id = ui.make_persistent_id(id_salt);
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
@@ -381,7 +381,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
     let hovered = resp.hovered();
     focus_ring(ui, &resp, rect);
     let (chevron, ink) = match (open, hovered) {
-        (true, _) => (theme::GOLD, theme::GOLD),
+        (true, _) => (theme::GOLD, theme::gold_on(hovered)),
         (false, true) => (theme::LABEL, theme::GOLD_INK),
         (false, false) => (theme::MUTED, theme::LABEL),
     };

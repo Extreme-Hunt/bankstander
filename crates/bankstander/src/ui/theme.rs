@@ -76,6 +76,16 @@ pub fn muted_on(hot: bool) -> Color32 {
         MUTED
     }
 }
+/// Gold ink for text on a row that may be hovered (an open section's title): GOLD reads at
+/// 4.5:1 or better on the plain surfaces and the selected fill, but not on HOVER_FILL,
+/// where GOLD_INK, the selected chips' and tabs' ink, does.
+pub fn gold_on(hovered: bool) -> Color32 {
+    if hovered {
+        GOLD_INK
+    } else {
+        GOLD
+    }
+}
 /// Grimy herb labels (a leafy green that reads on the dark slots; RuneLite has none).
 pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
 /// Watered tree seedling labels (a water blue; RuneLite has none).
@@ -562,6 +572,19 @@ mod tests {
         for fill in [HOVER_FILL, SELECTED_FILL] {
             assert!(contrast(MUTED, fill) < 4.5, "why muted_on exists");
             assert!(contrast(muted_on(true), fill) >= 4.5, "{fill:?}");
+        }
+    }
+
+    /// Gold text (an open section's title) reads at AA on every surface: GOLD on the plain
+    /// ones and the selected fill, GOLD_INK on a hovered one, where GOLD doesn't (UI-7).
+    #[test]
+    fn gold_text_reads_at_aa_on_every_fill() {
+        for fill in [BG, PANEL, BAR, INSET, SELECTED_FILL] {
+            assert!(contrast(gold_on(false), fill) >= 4.5, "{fill:?}");
+        }
+        assert!(contrast(GOLD, HOVER_FILL) < 4.5, "why gold_on exists");
+        for fill in [HOVER_FILL, SELECTED_FILL] {
+            assert!(contrast(gold_on(true), fill) >= 4.5, "{fill:?}");
         }
     }
 

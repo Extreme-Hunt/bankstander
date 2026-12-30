@@ -749,3 +749,86 @@ fn long_account_keeps_its_arrow_at_360() {
         assert!(right <= undo.left() + 0.5, "{case}: the chip stops short of Undo: {right} vs {}", undo.left());
     }
 }
+
+// ---- Text on a hot row reads at AA (round 4, UI-1 and UI-7) ----
+
+/// The inks of the texts painted with their centre in `area`: each section's colour,
+/// with its text (a section left to the shape takes the shape's colour).
+pub(super) fn inks_in<S>(h: &Harness<'_, S>, area: egui::Rect) -> Vec<(String, Color32)> {
+    let mut out = Vec::new();
+    for t in texts(h, |t| !t.trim().is_empty()) {
+        if !area.contains(t.visual_bounding_rect().center()) {
+            continue;
+        }
+        for s in &t.galley.job.sections {
+            let own = if s.format.color == Color32::PLACEHOLDER { t.fallback_color } else { s.format.color };
+            out.push((t.galley.text().to_owned(), t.override_text_color.unwrap_or(own)));
+        }
+    }
+    out
+}
+
+/// `fill` is painted under `area`, and every text in it reads at 4.5:1 on it (the
+/// theme's rule for text on a hovered or selected row).
+pub(super) fn assert_text_reads_on<S>(h: &Harness<'_, S>, area: egui::Rect, fill: Color32, what: &str) {
+    assert!(rects(h).iter().any(|r| r.fill == fill && r.rect.contains(area.center())), "{what}: {fill:?} painted under it");
+    let inks = inks_in(h, area);
+    assert!(!inks.is_empty(), "{what}: no text in {area:?}");
+    for (text, ink) in inks {
+        let c = contrast(ink, fill);
+        assert!(c >= 4.5, "{what}: {text:?} reads at {c:.2}:1 on {fill:?}");
+    }
+}
+
+/// UI-7: an open section's title reads at AA under the mouse too, as a closed one's does.
+#[test]
+fn section_headers_read_when_hovered() {
+    for (case, rs) in both() {
+        for open in [true, false] {
+            let mut h = themed(&rs, move |ui| {
+                widgets::collapsible(ui, "sec", "Display", open, |ui| {
+                    ui.label("Inside");
+                });
+            });
+            h.get_by_label("Display").hover();
+            h.run_steps(3);
+            let area = h.get_by_label("Display").rect();
+            assert_text_reads_on(&h, area, theme::HOVER_FILL, &format!("{case}: open {open}"));
+        }
+    }
+}
+
+/// UI-1: the floor switch's "none here" reads at AA on the selected floor and on a
+/// hovered one.
+#[test]
+fn floor_cells_read_when_selected_or_hovered() {
+    use egui::accesskit::Role;
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            let mut plane = 0;
+            crate::ui::map::floors(ui, &mut plane, [0; crate::ui::map::FLOORS]);
+        });
+        let cells: Vec<egui::Rect> = h.get_all_by_role(Role::RadioButton).map(|n| n.rect()).collect();
+        assert_text_reads_on(&h, cells[0], theme::SELECTED_FILL, &format!("{case}: the floor shown"));
+        h.get_all_by_role(Role::RadioButton).nth(1).unwrap().hover();
+        h.run_steps(3);
+        assert_text_reads_on(&h, cells[1], theme::HOVER_FILL, &format!("{case}: a hovered floor"));
+    }
+}
+
+/// UI-1: an add dialog row's detail line (Tag all's NPC options) reads at AA when hovered.
+#[test]
+fn add_row_detail_reads_when_hovered() {
+    let row = crate::add_dialog::AddRow { label: "Guard".into(), id: None, icon: None, ticked: false, note: None, detail: Some("Talk-to \u{b7} Attack".into()) };
+    for (case, rs) in both() {
+        let row = row.clone();
+        let mut h = themed(&rs, move |ui| {
+            crate::add_dialog::result_row(ui, &mut |_| None, &row, egui::Sense::click(), false);
+        });
+        let label = "Guard. Talk-to \u{b7} Attack";
+        h.get_by_label(label).hover();
+        h.run_steps(3);
+        let area = h.get_by_label(label).rect();
+        assert_text_reads_on(&h, area, theme::HOVER_FILL, case);
+    }
+}
