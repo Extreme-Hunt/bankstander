@@ -752,19 +752,19 @@ pub(crate) const DOWNLOAD_MAP: &str = "Download the whole map";
 /// Under "Download the whole map".
 pub(crate) const DOWNLOAD_HINT: &str = "About 12 MB. Wi-Fi recommended.";
 /// The download stopped offline (or a region couldn't be fetched).
-pub(crate) const DOWNLOAD_OFFLINE: &str = "Stopped: offline. Downloaded so far is kept";
+pub(crate) const DOWNLOAD_OFFLINE: &str = "Stopped: offline. What was downloaded so far is kept.";
 /// The download stopped offline with nothing of the map on the device yet.
-pub(crate) const DOWNLOAD_OFFLINE_NOTHING: &str = "Stopped: offline";
+pub(crate) const DOWNLOAD_OFFLINE_NOTHING: &str = "Stopped: offline.";
 /// While a download with no map version on the device yet fetches what lists the regions.
 pub(crate) const DOWNLOAD_PLANNING: &str = "Getting the map's list of regions\u{2026}";
 /// A map file couldn't be written.
-pub(crate) const DOWNLOAD_SAVE_FAILED: &str = "Stopped: couldn't save the map files";
+pub(crate) const DOWNLOAD_SAVE_FAILED: &str = "Stopped: couldn't save the map files.";
 /// The whole map of an older game version is on the device.
-pub(crate) const DOWNLOAD_CHANGED: &str = "Some regions changed: download again";
+pub(crate) const DOWNLOAD_CHANGED: &str = "Some regions changed: download again.";
 
-/// The download is done: "The whole map is on this device (game version 2807)".
+/// The download is done: "The whole map is on this device (game version 2807).".
 pub(crate) fn download_done(cache_id: u32) -> String {
-    format!("The whole map is on this device (game version {cache_id})")
+    format!("The whole map is on this device (game version {cache_id}).")
 }
 
 /// "1 240 of 2 964 regions", the thousands set off as the app's other counts are
@@ -899,6 +899,16 @@ mod tests {
 
     /// The fonts line says what the text is in: the RuneScape faces only while they are
     /// used (chosen and usable), counting the three the text uses.
+    /// The download's messages are sentences, each with its full stop (UI-8).
+    #[test]
+    fn download_messages_end_with_a_full_stop() {
+        let done = download_done(2807);
+        for m in [DOWNLOAD_OFFLINE, DOWNLOAD_OFFLINE_NOTHING, DOWNLOAD_SAVE_FAILED, DOWNLOAD_CHANGED, &done] {
+            assert!(m.ends_with('.'), "{m:?}");
+        }
+        assert_eq!(DOWNLOAD_OFFLINE, "Stopped: offline. What was downloaded so far is kept.");
+    }
+
     #[test]
     fn regions_text_sets_off_thousands() {
         assert_eq!(regions_text(1240, 2964), "1\u{a0}240 of 2\u{a0}964\u{a0}regions");

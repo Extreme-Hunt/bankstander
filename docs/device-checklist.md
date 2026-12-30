@@ -354,9 +354,9 @@ it doesn't, write what you saw under the item.
     - (a) *Runs in the background.* The bar and "N of M regions" count up; switch to Bank
       and back: it went on. Write down how long the whole download takes.
     - (b) *Stop and offline.* Tap **Stop**: the button returns with the count. Tap again,
-      then turn on airplane mode: "Stopped: offline. Downloaded so far is kept". Airplane
+      then turn on airplane mode: "Stopped: offline. What was downloaded so far is kept." Airplane
       mode off, tap again: it goes on from that count, to "The whole map is on this device
-      (game version N)".
+      (game version N)."
     - (c) *Everything draws offline.* Airplane mode on, close and reopen the app, open a
       map and pan anywhere in the world at every zoom. *Expected:* everything draws, no
       Offline strip, no "Loading map…".

@@ -541,7 +541,7 @@ fn shop_filter_tab_lists_shop_lines() {
     assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
     pick_filter(&mut h, "Buy");
     h.run_steps(2);
-    let count = format!("{} of {} lines", shop.len(), f.lines.len());
+    let count = format!("{} of {}", crate::app::group_thousands(shop.len()), crate::app::count_label(f.lines.len(), "line"));
     assert!(h.query_by_label(&count).is_some(), "{count}");
     assert!(row_label(&h, "Battlestaff").contains("Shop \u{b7} Buy: Buy 50 first"), "the shop line's row");
 }
@@ -656,10 +656,10 @@ fn swaps_names_use_plain_font() {
 
 /// The header's "N of M lines" count, shown while the list is narrowed.
 fn shown_count(h: &AppHarness) -> Option<String> {
-    let n = h.query_all_by_label_contains(" lines").next()?;
+    let n = h.query_all_by_label_contains("\u{a0}line").next()?;
     let a = n.accesskit_node();
     let text = a.label().or(a.value()).expect("its text");
-    Some(text.strip_suffix(" lines").expect("only the count").to_owned())
+    Some(text.strip_suffix("\u{a0}lines").or(text.strip_suffix("\u{a0}line")).expect("only the count").to_owned())
 }
 
 /// Whether a line `name` is in the swaps list.
@@ -782,7 +782,7 @@ fn hiding_keeps_the_context() {
     assert!(row_label(&h, "Coal").starts_with("Coal, Bank \u{b7} Withdraw: "), "still a withdraw line");
     pick_filter(&mut h, "Withdraw");
     h.run_steps(2);
-    assert!(h.query_by_label_contains("1 of 1 lines").is_some(), "still under the Withdraw filter");
+    assert!(h.query_by_label_contains("1 of 1\u{a0}line").is_some(), "still under the Withdraw filter");
 }
 
 /// With "+ New swap…" open no two segments or tabs share an accessible name.
@@ -1319,7 +1319,7 @@ fn phone_filters_fold_behind_one_button() {
     assert!(!pills_shown(&h), "picking one folds them");
     assert_eq!(filter_button(&h, "Filter: Withdraw").expect("named by the filter").1, Some(false));
     assert!(!super::visual_tests::texts(&h, |t| t == "Withdraw \u{23f7}").is_empty());
-    assert!(h.query_by_label_contains("1 of 4 lines").is_some(), "applied");
+    assert!(h.query_by_label_contains("1 of 4\u{a0}lines").is_some(), "applied");
     tap_on(&mut h, "Filter: Withdraw", PointerButton::Primary);
     h.run_steps(2);
     assert!(pills_shown(&h));
@@ -1383,11 +1383,12 @@ fn hint_shows_only_the_count_while_narrowed() {
     let mut h = card_harness("swaps-hint-count", vec2(412.0, 915.0));
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines.truncate(1));
     h.run_steps(2);
-    assert!(h.query_by_label_contains("lines").is_none(), "no count with nothing narrowing the list");
+    assert!(h.query_by_label_contains("\u{a0}line").is_none(), "no count with nothing narrowing the list");
     pick_filter(&mut h, "Withdraw");
     h.run_steps(2);
-    let count = h.get_by_label_contains("lines").accesskit_node();
-    assert_eq!(count.label().or(count.value()).as_deref(), Some("1 of 1 lines"));
+    let count = h.get_by_label_contains("\u{a0}line").accesskit_node();
+    // One line: "line", in the app's count form (UI-8).
+    assert_eq!(count.label().or(count.value()).as_deref(), Some("1 of 1\u{a0}line"));
     assert!(h.query_by_label_contains("Tap a swap").is_none() && h.query_by_label_contains("Click a line").is_none());
 }
 

@@ -521,15 +521,16 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   takes one of the map's two fetch workers only while the other is idle, so a region the
   map asks for always finds one free. Nothing is drawn by it, so memory doesn't grow.
   Offline (or when a region's request fails, as offline does) it stops: "Stopped: offline.
-  Downloaded so far is kept" (just "Stopped: offline" with nothing in yet); tapped again, that region is asked for last, so one region
+  What was downloaded so far is kept." (just "Stopped: offline." with nothing in yet);
+  tapped again, that region is asked for last, so one region
   OpenRS2 can't serve never holds back the rest. A region whose data comes back broken
   while the network is up is tried once more at the end, then left out: the rest comes
   in, the count stays short by the regions left out and the map isn't called whole. When a file can't be
-  written (the storage full), "Stopped: couldn't save the map files". Tapping again goes
+  written (the storage full), "Stopped: couldn't save the map files." Tapping again goes
   on from what is on the device, as after Stop, without reading again the regions it
   already read since the app started. How much is in is counted from what is on the device, so it is
   right after a restart too. Done, the line says "The whole map is on this device (game
-  version 2807)" and everything that version doesn't use is deleted: the older game
+  version 2807)." and everything that version doesn't use is deleted: the older game
   versions' reference tables and the region files they alone used (a region unchanged
   between versions is one file). A region the new version can't read yet keeps the old
   version's file and is drawn from it, offline too, with the "older game version" strip.

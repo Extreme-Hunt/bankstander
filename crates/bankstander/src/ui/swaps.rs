@@ -913,7 +913,7 @@ impl SwapsView {
             self.settle(f, visible);
         }
         if !self.state.filter.trim().is_empty() || self.state.category.is_some() {
-            widgets::muted(ui, format!("{} of {} lines", visible.len(), f.lines.len()));
+            widgets::muted(ui, format!("{} of {}", crate::app::group_thousands(visible.len()), crate::app::count_label(f.lines.len(), "line")));
         }
         ui.separator();
     }
