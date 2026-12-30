@@ -173,6 +173,9 @@ struct Download {
     /// Tests: the region jobs handed out.
     #[cfg(test)]
     jobs: usize,
+    /// Tests: the plans handed out.
+    #[cfg(test)]
+    plans: usize,
 }
 
 impl Default for Download {
@@ -197,6 +200,8 @@ impl Default for Download {
             stuck: BTreeSet::new(),
             #[cfg(test)]
             jobs: 0,
+            #[cfg(test)]
+            plans: 0,
         }
     }
 }
@@ -735,6 +740,10 @@ impl DrawnMap {
                     return None;
                 }
                 dl.planning = true;
+                #[cfg(test)]
+                {
+                    dl.plans += 1;
+                }
                 Job::Plan(dl.run)
             } else {
                 let ((rx, ry), on_disk) = dl.todo.pop_front()?;
@@ -919,17 +928,18 @@ impl DrawnMap {
         shared.1 = vs.clone();
         drop(shared);
         if changed && self.versions.is_some() {
-            // Other versions: a download running plans again with them; what is on disk
-            // is counted again.
+            // Other versions: a download running plans again with them, unless it planned
+            // with them (its own plan opened them); what is on disk is counted again.
             let mut dl = lock(&self.shared.download);
-            if dl.state == DownloadState::Running {
+            let planned_with_these = dl.versions.as_ref().is_some_and(|v| ids(v) == ids(&vs));
+            if dl.state != DownloadState::Running {
+                dl.count_due = true;
+            } else if !planned_with_these {
                 dl.restart(DownloadState::Running);
                 drop(dl);
                 if let Some(running) = &self.running {
                     running.fetches.kick();
                 }
-            } else {
-                dl.count_due = true;
             }
         }
         if !self.pruned {
@@ -2707,6 +2717,38 @@ mod tests {
         });
         GATE.open();
         assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(8)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The download's own plan opens a newer version than the map draws: the map takes it
+    /// from the plan without planning the download again (MP-3, round 5).
+    #[test]
+    fn the_downloads_own_plan_is_kept_when_the_map_takes_its_versions() {
+        let dir = tmp_dir("download-own-plan");
+        let inner = seven_regions();
+        Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let known = Arc::new(std::sync::atomic::AtomicU32::new(7));
+        let n = Arc::clone(&known);
+        let mut m = DrawnMap::new(&dir, inner.clone(), Arc::new(move || Some(n.load(Ordering::SeqCst))));
+        let ctx = egui::Context::default();
+        show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50));
+        let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        regions.push(plain(57, 50));
+        inner.add_cache(8, &def_groups(), &regions);
+        // Cache 8 is out, and the map doesn't know yet: the download's plan opens it.
+        known.store(8, Ordering::SeqCst);
+        m.download_all(&ctx);
+        // The map shown meanwhile, so it takes in what the plan sends back.
+        let mut p = (0, 0, DownloadState::Running);
+        wait_until("the download running", || {
+            next_frame(&ctx);
+            m.get(&ctx, key(50, 50), 4.0, whole(50, 50));
+            p = m.download_progress(&ctx);
+            p.2 != DownloadState::Running
+        });
+        assert_eq!(p, (7, 7, DownloadState::Done(8)));
+        assert_eq!(m.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id), Some(8), "the map took 8");
+        assert_eq!(lock(&m.shared.download).plans, 1, "planned once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
