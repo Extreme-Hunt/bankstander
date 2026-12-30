@@ -14,11 +14,17 @@
 # `release` (docs/building.md, Release signing), for the app to check an update against. A dry run signs with a
 # throwaway key.
 #
-# The APK is built by scripts/build-apk.sh and signed with the release key, from the secrets
+# The APK is built by scripts/build-apk.sh in a job with no secrets (signed with a throwaway
+# key: cargo-apk always signs), as the build runs every crate's build script and proc macros.
+# A second job, which runs nothing of the repo or its crates (only apksigner and zipalign from
+# Google's build tools), then signs it with the release key, from the secrets
 # ANDROID_KEYSTORE (the keystore, base64) and ANDROID_KEYSTORE_PASSWORD of the environment
 # `release`, which only the `release` branch can use (docs/building.md, Release signing). It
 # must be signed by the certificate pinned below, the one every installed copy has: a phone
 # only takes an update signed by it. A dry run has no secrets and signs with a throwaway key.
+#
+# Each package job runs the tests first (--locked, as the packaging builds); the APK is signed
+# only once the Linux job's have passed.
 # Actions are pinned to commit SHAs (the tag they had is in the comment).
 name: Release
 
@@ -46,7 +52,7 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +65,9 @@ jobs:
           rustup toolchain install
           dotnet tool install --global wix --version 5.0.2
           (Get-Command gcc, windres, wix).Source
+
+      - name: Tests
+        run: cargo test --workspace --locked
 
       - name: Package
         shell: pwsh
@@ -74,7 +83,7 @@ jobs:
     name: Linux x86_64
     # The oldest supported image: the binary needs a glibc at least the build's.
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +91,9 @@ jobs:
 
       - name: Toolchain
         run: rustup toolchain install
+
+      - name: Tests
+        run: cargo test --workspace --locked
 
       - name: Package
         run: bash packaging/linux/package.sh
@@ -112,10 +124,10 @@ jobs:
 
       # The same as ci-macos.yml, which only runs by hand.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Package
         run: bash packaging/macos/package.sh
@@ -126,12 +138,11 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  # The build: no environment, so no secret, and no keystore but a throwaway one made here.
   android:
-    name: Android arm64
+    name: Android arm64 (build)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # The secrets exist only in this environment, and only a run on `release` gets it.
-    environment: ${{ github.ref == 'refs/heads/release' && 'release' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,47 +162,105 @@ jobs:
       - name: cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
 
-      - name: Build and sign
+      # cargo-apk always signs: with a throwaway key, which android-sign replaces.
+      - name: Build (throwaway key)
+        run: |
+          keystore="$RUNNER_TEMP/throwaway.keystore"
+          password="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
+          keytool -genkeypair -keystore "$keystore" -storepass "$password" -keypass "$password" \
+            -alias throwaway -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Bankstander build" 2>/dev/null
+          export CARGO_APK_RELEASE_KEYSTORE="$keystore" CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
+          bash scripts/build-apk.sh --skip-check
+          rm -f "$keystore"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p dist/unsigned
+          mv "$(ls dist/bankstander-*.apk)" "dist/unsigned/bankstander-$version-android-arm64.apk"
+
+      # Not one of the release's files (the draft takes only the four package artifacts).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: dist/unsigned/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # The signing: the release key is in this job alone, which checks out nothing and builds
+  # nothing. It runs only apksigner and zipalign (build-tools 34.0.0, from Google's
+  # sdkmanager) on the built APK, and only once the tests passed (in the Linux job).
+  android-sign:
+    name: Android arm64 (sign)
+    needs: [android, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The secrets exist only in this environment, and only a run on `release` gets it.
+    environment: ${{ github.ref == 'refs/heads/release' && 'release' || '' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+
+      - name: Build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;34.0.0" > /dev/null
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0" >> "$GITHUB_ENV"
+
+      # apksigner replaces the throwaway signature (one signer after, checked below). No v4
+      # signature: its .idsig file beside the APK would become a release file. The secrets
+      # may have been set from Windows: no CR is part of the password.
+      - name: Sign
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ON_RELEASE: ${{ github.ref == 'refs/heads/release' }}
         run: |
+          apk="$(ls unsigned/bankstander-*-android-arm64.apk)"
           keystore="$RUNNER_TEMP/release.keystore"
           if [ "$ON_RELEASE" = true ]; then
             if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
               echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (docs/building.md, Release signing)"
               exit 1
             fi
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore"
+            (umask 077; printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore")
             password="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
           else
             password="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
             keytool -genkeypair -keystore "$keystore" -storepass "$password" -keypass "$password" \
               -alias dryrun -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Bankstander dry run" 2>/dev/null
+            # The dry run's own certificate stands in for the pinned one below.
+            cert="$(keytool -exportcert -keystore "$keystore" -storepass "$password" -alias dryrun | sha256sum | cut -d' ' -f1)"
+            echo "DRY_RUN_CERT=$cert" >> "$GITHUB_ENV"
           fi
           echo "::add-mask::$password"
-          export CARGO_APK_RELEASE_KEYSTORE="$keystore" CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
-          bash scripts/build-apk.sh --skip-check
+          export APK_KEY_PASSWORD="$password"
+          mkdir -p dist/release
+          out="dist/release/$(basename "$apk")"
+          "$BUILD_TOOLS/apksigner" sign --ks "$keystore" --ks-pass env:APK_KEY_PASSWORD \
+            --key-pass env:APK_KEY_PASSWORD --v4-signing-enabled false --in "$apk" --out "$out"
           rm -f "$keystore"
+          "$BUILD_TOOLS/zipalign" -c 4 "$out"
 
-      # On `release`, the APK must be signed by the pinned certificate.
+      # On `release`, the APK must be signed by the pinned certificate alone; a dry run by its
+      # own throwaway key alone.
       - name: Check the signature
         env:
           ON_RELEASE: ${{ github.ref == 'refs/heads/release' }}
         run: |
-          apk="$(ls dist/bankstander-*.apk)"
-          certs="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk")"
+          apk="$(ls dist/release/bankstander-*-android-arm64.apk)"
+          certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$apk")"
           got="$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
           signers="$(printf '%s\n' "$certs" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:' || true)"
           echo "signed by $got ($signers signer)"
-          if [ "$ON_RELEASE" = true ] && { [ "$signers" != 1 ] || [ "$got" != "$ANDROID_CERT_SHA256" ]; }; then
-            echo "::error::the APK is not signed by the release certificate $ANDROID_CERT_SHA256 alone: no phone would take it as an update"
+          if [ "$ON_RELEASE" = true ]; then want="$ANDROID_CERT_SHA256"; else want="${DRY_RUN_CERT:-}"; fi
+          if [ -z "$want" ] || [ "$signers" != 1 ] || [ "$got" != "$want" ]; then
+            echo "::error::the APK is not signed by the certificate $want alone: no phone would take it as an update"
             exit 1
           fi
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          mkdir -p dist/release
-          mv "$apk" "dist/release/bankstander-$version-android-arm64.apk"
+          ls dist/release
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -201,11 +270,11 @@ jobs:
 
   release:
     name: Draft release
-    needs: [windows, linux, macos, android]
+    needs: [windows, linux, macos, android-sign]
     # macOS is skipped in a pull request's dry run, which would skip this job with it.
     if: >-
       !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' &&
-      needs.android.result == 'success' && (needs.macos.result == 'success' ||
+      needs.android-sign.result == 'success' && (needs.macos.result == 'success' ||
       (github.event_name == 'pull_request' && needs.macos.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -220,8 +289,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The four package artifacts, not android-unsigned (sign-update.sh would refuse its file).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: "{windows,linux,macos,android}"
           path: dist
           merge-multiple: true
 

@@ -394,7 +394,8 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 `.github/workflows/release.yml` runs all three on GitHub's runners (Linux on Ubuntu 22.04,
 so the binary runs on any distro with glibc 2.35 or newer), and builds the APK with
 `scripts/build-apk.sh`, signed with the release key from the repository's secrets
-([Release signing](#release-signing)). To release: bump `version` in `Cargo.toml`, then push that commit to the
+([Release signing](#release-signing)). Each package job runs the tests first (`--locked`;
+macOS clippy too), and the APK is signed only once the Linux job's tests passed. To release: bump `version` in `Cargo.toml`, then push that commit to the
 `release` branch (`git push origin main:release`); the workflow makes a draft release
 `v<version>` with the packages, `bankstander-<version>-android-arm64.apk`,
 `bankstander-<version>-update.txt` (the signed list of those files with their sizes and
@@ -417,9 +418,15 @@ two-factor sign-in on, and look at what goes to `release`.
 ### The APK key
 
 The workflow signs the APK with the same key as the build PC: `ANDROID_KEYSTORE` (the
-keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. It refuses an APK whose certificate is
-not the pinned one (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
-update. Set them once (the second asks for the password; paste it from the password
+keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. The key never meets the build: the job
+`android` builds the APK with no secrets and no environment (cargo-apk signs it with a
+throwaway key), as the build runs every crate's build script and proc macros; the job
+`android-sign`, the only one with the key, checks out nothing and compiles nothing. It
+downloads the built APK and runs only `apksigner` (which replaces the throwaway signature)
+and `zipalign -c` from build-tools 34.0.0. It refuses an APK whose certificate is not the
+pinned one alone (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
+update. The update key, below, is likewise only in the job `release`, which compiles
+nothing either. Set them once (the second asks for the password; paste it from the password
 manager):
 
 ```powershell
