@@ -518,7 +518,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   gold progress bar, how many regions are in ("1 240 of 2 964 regions") and **Stop**
   (on a device that never showed the map, first "Getting the map's list of regions…"
   while what lists them is fetched). Regions
-  already on the device cost nothing, and the map you look at goes first: the download
+  already on the device cost no download: they are read last, to check the game version
+  reads them, and the count takes each in as it is read. The map you look at goes first: the download
   takes one of the map's two fetch workers only while the other is idle, so a region the
   map asks for always finds one free. Nothing is drawn by it, so memory doesn't grow.
   Offline (or when a region's request fails, as offline does) it stops: "Stopped: offline.

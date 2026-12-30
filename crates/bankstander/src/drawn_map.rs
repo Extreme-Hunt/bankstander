@@ -134,7 +134,9 @@ pub enum DownloadState {
 /// The whole-map download, shared by the UI and the fetch workers.
 struct Download {
     state: DownloadState,
-    /// Regions on disk (or known refused) and regions in the good version.
+    /// Regions in (on disk, or known refused) and regions in the good version. While a run
+    /// goes, a region on disk is in once the run has read it (or needed not to); stopped,
+    /// the rest on disk is counted in again.
     done: usize,
     total: usize,
     /// One more at each start, stop and new plan: a job of another run counts nothing.
@@ -148,6 +150,8 @@ struct Download {
     todo: VecDeque<(Rx, bool)>,
     /// Jobs of the download running (of this run or an earlier one).
     in_flight: usize,
+    /// Of those, the ones reading a region that was on disk when planned.
+    reading_on_disk: usize,
     /// The regions the good version refuses, as found.
     refused: BTreeSet<Rx>,
     /// The frame's context, asked to repaint as jobs end.
@@ -186,6 +190,7 @@ impl Default for Download {
             planning: false,
             todo: VecDeque::new(),
             in_flight: 0,
+            reading_on_disk: 0,
             refused: BTreeSet::new(),
             ctx: None,
             count_due: true,
@@ -203,6 +208,13 @@ impl Default for Download {
 
 impl Download {
     /// A new run, or none: what a job of the run before finds counts nothing.
+    /// The run stops short (`state`): the regions on disk it hadn't read yet are counted
+    /// in again, so the count is what is on disk, as before the run.
+    fn stop(&mut self, state: DownloadState) {
+        self.done += self.todo.iter().filter(|(_, on_disk)| *on_disk).count() + self.reading_on_disk;
+        self.state = state;
+    }
+
     fn restart(&mut self, state: DownloadState) {
         self.run = self.run.wrapping_add(1);
         self.state = state;
@@ -580,6 +592,7 @@ impl DrawnMap {
     pub fn stop_download(&mut self) {
         let mut dl = lock(&self.shared.download);
         if dl.state == DownloadState::Running {
+            dl.stop(DownloadState::Idle);
             dl.restart(DownloadState::Idle);
         }
     }
@@ -735,6 +748,7 @@ impl DrawnMap {
                 {
                     dl.jobs += 1;
                 }
+                dl.reading_on_disk += usize::from(on_disk);
                 Job::Download { rx, ry, run: dl.run, on_disk }
             };
             dl.in_flight += 1;
@@ -1193,7 +1207,9 @@ fn plan(shared: &Shared, store: &Store, run: u32, vs: Result<Versions, MapError>
                 missing.push_back((r, false));
             }
         }
-        let done = total - missing.len() - last.len();
+        // In: the regions needing no job (known refused, or read already). One on disk
+        // counts once read, so the count moves while those are read too.
+        let done = total - missing.len() - there.len() - last.len();
         missing.extend(there);
         missing.extend(last);
         Ok((vs, missing, known, done, total))
@@ -1240,11 +1256,12 @@ struct Got {
 fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, got: Option<Got>) {
     let mut dl = lock(&shared.download);
     dl.in_flight -= 1;
+    dl.reading_on_disk -= usize::from(on_disk);
     let Some(Got { found, saved, spell }) = got.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
     if !saved {
         log::warn!("map: the whole-map download stopped: region {}_{} couldn't be saved", r.0, r.1);
         dl.todo.push_front((r, on_disk));
-        dl.state = DownloadState::SaveFailed;
+        dl.stop(DownloadState::SaveFailed);
         return;
     }
     let refused = match found {
@@ -1257,7 +1274,7 @@ fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, go
             log::info!("map: the whole-map download stopped at region {}_{}: {e}", r.0, r.1);
             dl.stuck.insert(r);
             dl.todo.push_front((r, on_disk));
-            dl.state = DownloadState::Offline;
+            dl.stop(DownloadState::Offline);
             return;
         }
         Err(MapError::Offline(e)) => {
@@ -1283,7 +1300,7 @@ fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, go
             read => *read = Some((id, HashMap::from([(r, refused)]))),
         }
     }
-    if !on_disk && !dl.left_out.contains(&r) {
+    if !dl.left_out.contains(&r) {
         dl.done += 1;
     }
     if dl.todo.is_empty() && dl.in_flight == 0 {
@@ -2321,6 +2338,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A region on disk counts as in only once the download has read it: while the missing
+    /// ones come in, the count doesn't already read whole (MP-2, round 5).
+    #[test]
+    fn regions_on_disk_count_once_read() {
+        static GATE: Gate = Gate::new();
+        static HELD: AtomicBool = AtomicBool::new(false);
+        let dir = tmp_dir("download-count-read");
+        let inner = seven_regions();
+        let s = Store::new(&dir, inner.clone());
+        let vs = s.versions(Some(7)).unwrap();
+        for rx in 50..56 {
+            s.find_region(&vs, rx, 50).unwrap();
+        }
+        // 56_50, which doesn't decode, is never kept: the one region to fetch, first.
+        let fetch = Arc::new(HeldAt { inner: inner.clone(), gate: &GATE, held: &HELD, group: region_id(56, 50), asked: Default::default() });
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
+        let ctx = egui::Context::default();
+        assert_eq!(settle_download(&mut m, &ctx), (6, 7, DownloadState::Idle), "counted from disk");
+        m.download_all(&ctx);
+        wait_until("56_50's request held", || {
+            next_frame(&ctx);
+            m.download_progress(&ctx);
+            HELD.load(Ordering::SeqCst)
+        });
+        assert_eq!(m.download_progress(&ctx), (0, 7, DownloadState::Running), "none read yet");
+        GATE.open();
+        assert_eq!(settle_download(&mut m, &ctx), (7, 7, DownloadState::Done(7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The whole map: each region not on disk is fetched once, those on disk not at all,
     /// one that doesn't decode counted in; tapped again, nothing is fetched.
     #[test]
@@ -2356,13 +2403,14 @@ mod tests {
         let base = inner.requests_to(5);
         m.download_all(&ctx);
         // 51_50 in, 52_50 held at the gate (asked for: Stop before that would leave it
-        // never asked, rightly, and the count below would wait for it in vain).
+        // never asked, rightly, and the count below would wait for it in vain). 50_50, on
+        // disk, is read last: not counted in until then, or until the run stops.
         wait_until("51_50 downloaded and 52_50 at the gate", || {
             next_frame(&ctx);
-            m.download_progress(&ctx).0 == 2 && GATE.reached()
+            m.download_progress(&ctx).0 == 1 && GATE.reached()
         });
         m.stop_download();
-        assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle));
+        assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle), "what is on disk");
         GATE.open();
         wait_until("52_50's request ended", || inner.requests_to(5) - base == 2);
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -2628,9 +2676,10 @@ mod tests {
         let mut m = DrawnMap::new(&dir, fetch, newest(Some(7)));
         let ctx = egui::Context::default();
         m.download_all(&ctx);
+        // (50_50, on disk, is read last: counted in then.)
         wait_until("51_50 downloaded", || {
             next_frame(&ctx);
-            m.download_progress(&ctx).0 == 2
+            m.download_progress(&ctx).0 == 1
         });
         let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
         regions.push(plain(57, 50));
