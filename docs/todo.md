@@ -1,7 +1,7 @@
 # Todo
 
-Active: the whole-codebase review's round 5 (round 4's [report](reviews/2026-12-30-full-review-4.md)
-is fixed, under Open below), and [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md),
+Active: the whole-codebase review's round 5 is fixed ([report](reviews/2026-12-30-full-review-5.md),
+under Open below), and [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md),
 whose phone check is left (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)).
 The last finished plan: [Own map drawing (2026-12-29)](plans/2026-12-29-own-map-drawing.md).
 Plans from 2026-12-27 on are in `plans/`, the earlier ones in `superpowers/plans/`; the
@@ -127,7 +127,9 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
     Download no longer moved by the region count) (branch review-4, 2026-12-30)
     - Not done (ST-9): the finished plans (2026-12-21 batches, own map drawing) still show
       their task boxes unticked; this list is the record of what was done.
-  - [ ] Round 5
+  - [x] Round 5 ([report](reviews/2026-12-30-full-review-5.md)): 0 Critical, 0 Important,
+    10 Minor, 8 nits; all but ST-1 and ST-2 (done on GitHub, and a GitHub setting for the
+    maintainer) fixed in one batch (branch review-4, 2026-12-30).
 - [ ] Self-updater ([plan](plans/2026-12-27-updater.md)), approved 2026-12-27:
   - [x] Phase 1: signing in the release workflow; the daily check, the banner, Settings ›
     Updates, Download everywhere (PR #13, main 175ba7b, 2026-12-27; reviewed, 7 findings

@@ -42,3 +42,29 @@ ST-4 building.md's crate list leaves out osrs-mutate.
 One batch, all minors and nits (below, once done). ST-1: the macOS job was rerun and live.yml
 and advisories.yml dispatched on 2026-12-30. ST-2's ruleset change is a GitHub setting for the
 maintainer.
+
+Result (branch review-4, 2026-12-30), each with a test watched failing first unless said:
+- AS-1 fixed: the keystore secret loses CRs, line ends and spaces before `base64 -d`, and a
+  secret that isn't base64 says so (workflow only: no dry run takes the real-key path).
+- AS-2 fixed: `scripts/android-env.sh` and `crates/bankstander-android/**` start a dry run.
+- FD-1 fixed: the GitHub live test asks again once a minute after a 403/429, then passes
+  with a warning annotation; any other failure still fails.
+- MP-1 fixed: a caller waits at most `FETCH_PATIENCE` (4 s) for another's fetch of a file,
+  then is offline without touching it (the map view asks again later); fetched once still.
+- MP-2 fixed: a region on disk counts once read; a stopped run counts the rest on disk in.
+- PR-1 fixed: the download's region jobs ask for no repaint (its plan's end still does);
+  Settings asks every 250 ms while it shows a running download.
+- PR-2 fixed: what a download read is kept in `map/read.txt` (per good version, appended a
+  line a region), so a restart doesn't read and decode it again.
+- UI-1 fixed: the open card's context is `muted_on(open)`.
+- UI-2 fixed: a hovered danger menu verb is HEADING (`theme::danger_on`).
+- ST-1, ST-2 ruled: handled on GitHub (above).
+- SC-1 fixed (refactor, no test can fail first): the closure is gone, the batch's answers
+  asked by path.
+- EL-1 fixed: an option of nothing but dashes is refused, with `An option can't be just "-".`
+- MP-3 fixed: the map taking the versions the download's own plan opened plans nothing again.
+- MP-4 fixed (doc comment only).
+- PR-3 fixed: one `stat -c '%F|%s'` per single root read.
+- ST-3 fixed (test change; shown to fail against a filter narrowed to the names the old
+  comment gave).
+- ST-4 fixed (docs only).
