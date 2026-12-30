@@ -50,8 +50,10 @@ pub(crate) const FLOORS: usize = 4;
 const ZOOM_STEP: f32 = 1.5;
 /// How far an arrow key pans, in points.
 const PAN_STEP: f32 = 64.0;
-/// The ± buttons' side.
-const ZOOM_BUTTON: f32 = 44.0;
+/// The ± buttons' side: 44 pt, and on the phone a whole touch target ([`theme::TOUCH`]).
+fn zoom_button() -> f32 {
+    widgets::min_touch().max(44.0)
+}
 /// A map less high than this has no legend.
 const LEGEND_FROM_H: f32 = 220.0;
 
@@ -550,9 +552,10 @@ fn draw_marks(painter: &egui::Painter, view: &MapView, rect: Rect, marks: &MapMa
 fn overlays(ui: &mut Ui, view: &mut MapView, rect: Rect, id: egui::Id, marks: &MapMarks, shown: &Waiting, out: &mut MapOut, bounds: Rect) {
     let inner = rect.shrink(theme::SPACE_S);
     // The ± buttons, over the map's own sense (registered after it, so they win).
-    let size = vec2(ZOOM_BUTTON, ZOOM_BUTTON);
+    let side = zoom_button();
+    let size = vec2(side, side);
     let out_rect = Rect::from_min_size(inner.right_bottom() - size, size);
-    let in_rect = out_rect.translate(vec2(0.0, -(ZOOM_BUTTON + theme::SPACE_XS)));
+    let in_rect = out_rect.translate(vec2(0.0, -(side + theme::SPACE_XS)));
     for (r, name, plus, factor) in [(in_rect, "Zoom in", true, ZOOM_STEP), (out_rect, "Zoom out", false, 1.0 / ZOOM_STEP)] {
         let b = ui.interact(r, id.with(name), Sense::click());
         b.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));

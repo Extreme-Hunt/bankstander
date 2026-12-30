@@ -950,6 +950,22 @@ fn wheel_zooms_drag_pans_hover_shows_position() {
     assert!(h.get_by_role_and_label(Role::Button, "Zoom in").rect().width() >= 44.0);
 }
 
+/// On the phone the ± buttons are full touch targets (48 dp), apart; on the desktop
+/// they stay 44 pt.
+#[test]
+fn zoom_buttons_are_touch_sized_on_the_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = on_pictures("hl-map-zoom-touch", PHONE, sample());
+    press_label(&mut h, "3203, 3205");
+    h.run_steps(2);
+    let (zin, zout) = (h.get_by_role_and_label(Role::Button, "Zoom in").rect(), h.get_by_role_and_label(Role::Button, "Zoom out").rect());
+    for r in [zin, zout] {
+        assert!(r.width() >= theme::TOUCH && r.height() >= theme::TOUCH, "{r:?}");
+    }
+    assert!(!zin.intersects(zout.shrink(0.5)), "apart: {zin:?} {zout:?}");
+    assert!(map_rect(&h).contains_rect(zin) && map_rect(&h).contains_rect(zout), "inside the map");
+}
+
 /// The map drawn from the game's data: no strip, the pictures over the plain fill, the
 /// markers over them.
 #[test]

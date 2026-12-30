@@ -153,7 +153,7 @@ How the app works, in detail. What it is and how to install it is in the
   markers are on it ("2 here", "none here"); a floor switch keeps the map where it is.
   Markers on the floor shown are filled cyan, those on other floors dashed, the one tapped
   outlined in gold. The wheel or a pinch zooms about the pointer, a drag pans, **+** and
-  **−** zoom (as do + and - and the arrow keys once the map has the keyboard); with a mouse
+  **−** zoom (48 pt buttons on the phone, a full tap target each; as do + and - and the arrow keys once the map has the keyboard); with a mouse
   the position of the tile under the pointer shows at the bottom left. Zoomed fully out a
   tile is a point (about 6 × 12 regions on a phone; a larger window stops a little closer),
   to get across the world and zoom in elsewhere. The map's symbols (trees, rocks, ladders
