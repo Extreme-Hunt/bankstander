@@ -411,7 +411,8 @@ with "Access is denied"): rerun the failed job (`gh run rerun <id> --failed`). T
 SHA-256, for the app to check an update against before installing it) and
 `SHA256SUMS.txt`, each with a build provenance attestation
 (`gh attestation verify <file> --repo Extreme-Hunt/bankstander`). Then publish the draft
-(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows,
+(`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/`, the workflow, `scripts/sign-update.sh` or what the APK build uses
+(`scripts/build-apk.sh`, `scripts/android-env.sh`, `crates/bankstander-android/`) runs it as a dry run for Windows,
 Linux and Android, signed with throwaway keys (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
 busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
 branch: `gh workflow run release.yml --ref <branch>`).
@@ -438,8 +439,9 @@ update. The update key, below, is likewise only in the job `release`, which comp
 nothing either. The split protects the key, not what is signed: a compromised crate in
 the build could still change the APK, which then gets the real signature. Against that
 there is only the review of what goes into `main` (Actions updates by hand, crates after
-a 7-day cooldown). Set them once (the second asks for the password; paste it from the password
-manager):
+a 7-day cooldown). The workflow takes CRs and line ends out of both secrets, so the line end
+PowerShell adds is harmless. Set them once (the second asks for the password; paste it from
+the password manager):
 
 ```powershell
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\bankstander\signing\release.keystore")) |

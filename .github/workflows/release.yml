@@ -33,7 +33,7 @@ on:
     branches: [release]
   # A dry run of any change to the packaging.
   pull_request:
-    paths: [packaging/**, .github/workflows/release.yml, scripts/sign-update.sh, scripts/build-apk.sh]
+    paths: [packaging/**, .github/workflows/release.yml, scripts/sign-update.sh, scripts/build-apk.sh, scripts/android-env.sh, crates/bankstander-android/**]
   workflow_dispatch:
 
 permissions:
@@ -207,7 +207,8 @@ jobs:
 
       # apksigner replaces the throwaway signature (one signer after, checked below). No v4
       # signature: its .idsig file beside the APK would become a release file. The secrets
-      # may have been set from Windows: no CR is part of the password.
+      # may have been set from Windows: no CR or line end is part of the password, nor of the
+      # keystore's base64 (which base64 -d would refuse).
       - name: Sign
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
@@ -221,7 +222,10 @@ jobs:
               echo "::error::ANDROID_KEYSTORE or ANDROID_KEYSTORE_PASSWORD is empty in the environment release (docs/building.md, Release signing)"
               exit 1
             fi
-            (umask 077; printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore")
+            if ! (umask 077; printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$keystore"); then
+              echo "::error::ANDROID_KEYSTORE in the environment release is not base64 (docs/building.md, Release signing)"
+              exit 1
+            fi
             password="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
           else
             password="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
