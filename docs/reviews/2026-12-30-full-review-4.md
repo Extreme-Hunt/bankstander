@@ -82,3 +82,25 @@ gathered in one place).
   store passes 40 MB. The cap then deleted the oldest files first, and those are the
   drawn version's unchanged regions. Fixed (batch C): the cap never deletes a file the good
   or previous version needs, only unneeded ones, and logs when the needed alone pass it.
+- AS-2/M1 (a file over 16 MiB in a Highlights folder): it is never read, so it can't be
+  carried like the 1–16 MiB files, and leaving it out of the folder's set could lose it in a
+  Copy or exact restore. The strict refusal stays; the message names the file and says to
+  move it out, and the manual says which operations it blocks.
+- FD-2/M3 follow-up: a refused icon (403, 5xx, oversized) waits alone for 30 s; if RuneLite
+  refused every icon, each shown icon is asked again every 30 s without a shared slowdown.
+  Accepted: only the icons in view, a handful of small requests.
+- SC-3 (an empty Highlights-only set) and EL-2 (the change sheet shows two same-named tags
+  as one): accepted as Known notes in docs/todo.md.
+- MP/M3 (the background trim on the phone): kept on the focus loss, since egui frees textures
+  only when it paints and the activity's pause comes later; checked on the device (18d(i)).
+- ST-7 follow-up: a home folder followed by a space or a dot, `{:?}` paths with doubled
+  backslashes and 8.3 short names stay unmasked in log.txt. Accepted: rare in the app's lines.
+- ST-4 and I1 follow-ups left to the maintainer: the ruleset on the `release` branch (a GitHub
+  setting; both release jobs use the `release` environment, so a required reviewer would mean
+  two approvals per release) and build-apk.sh signing after the build (docs/todo.md).
+
+## Result
+
+Every finding was fixed or ruled on, in batches C+E, B+D, A and F, each reviewed and its
+follow-ups reviewed again (no Critical or Important left). The new release flow had its first
+dry run on GitHub. Round 5 reviews the result.

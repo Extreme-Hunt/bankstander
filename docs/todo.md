@@ -1,7 +1,7 @@
 # Todo
 
-Active: the round 4 review's fixes ([report](reviews/2026-12-30-full-review-4.md), under
-Open below), and [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md),
+Active: the whole-codebase review's round 5 (round 4's [report](reviews/2026-12-30-full-review-4.md)
+is fixed, under Open below), and [Download the whole map (2026-12-29)](plans/2026-12-29-download-whole-map.md),
 whose phone check is left (the updater's phases 2–3 wait: [plan](plans/2026-12-27-updater.md)).
 The last finished plan: [Own map drawing (2026-12-29)](plans/2026-12-29-own-map-drawing.md).
 Plans from 2026-12-27 on are in `plans/`, the earlier ones in `superpowers/plans/`; the
@@ -100,7 +100,7 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
   - [x] Version-aware pruning (files no version in use needs go first)
   - [ ] Phone check: download, airplane mode, pan anywhere (device checklist 18e)
     - Known: after a whole download, adopting a game update fetches every changed region inside one versions job (holding the map files' lock), with no Stop or progress, on mobile data too.
-- [ ] Whole-codebase review, round 4 ([report](reviews/2026-12-30-full-review-4.md)): 0 Critical, 4 Important, 33 Minor; rounds repeat until one finds no Critical or Important and every Minor is fixed or ruled on
+- [x] Whole-codebase review, round 4 ([report](reviews/2026-12-30-full-review-4.md)): 0 Critical, 4 Important, 33 Minor; rounds repeat until one finds no Critical or Important and every Minor is fixed or ruled on
   - [x] A. Release, CI and supply chain (I1, FD-5, ST-4, ST-5, ST-6) (branch review-4, 2026-12-30)
     - [ ] Run the new release flow once as a dry run before the next release (it runs only
       on GitHub): `gh workflow run release.yml --ref <branch>`; android-sign must report one
