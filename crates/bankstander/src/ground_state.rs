@@ -160,6 +160,9 @@ mod tests {
         let e = add_ground_item(&mut p, List::Hidden, "Bone \u{1f356}").unwrap_err();
         assert_eq!(Some(e), crate::swaps_state::unencodable_note("Bone \u{1f356}"), "the same words as Swaps");
         assert!(add_ground_item(&mut p, List::Hidden, "a\0b").is_err());
+        for name in ["Bones\nx", "Bones\tx"] {
+            assert_eq!(add_ground_item(&mut p, List::Hidden, name), Err(crate::swaps_state::CONTROL_NOTE.to_owned()), "{name:?}");
+        }
         assert_eq!(p, before, "refused: unchanged");
         assert!(add_ground_item(&mut p, List::Hidden, "Caf\u{e9} *").is_ok(), "cp1252 letters and wildcards are fine");
         assert_eq!(Prefs::parse(&p.to_bytes().unwrap()).unwrap().hidden_ground_items().last().unwrap(), "Caf\u{e9} *");

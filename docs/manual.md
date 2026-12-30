@@ -93,7 +93,9 @@ How the app works, in detail. What it is and how to install it is in the
 - **New swap: why Add swap is off.** A name with a comma (the file's separator) says `A
   name can't contain ",".`; a second withdraw (or deposit) line for a name says "Ranarr
   weed already has a deposit swap:" with **edit it**, which opens that line in place of
-  the form.
+  the form. A line break or tab (pasted with a name, say) says "A line break, tab or other
+  control character can't be used.", as it does in a bank tag's or a ground item's name
+  (Highlights refuses them too).
 - **Names the game doesn't know.** With the game menus built (Settings), New swap warns
   under a name that is no item, NPC or object ("Not a known item, NPC or object: check
   the spelling."); Add swap stays available. Without the menus nothing is flagged, as

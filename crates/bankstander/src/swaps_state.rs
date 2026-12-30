@@ -512,10 +512,18 @@ pub fn toggle_dash(f: &mut SwapFile, line: usize, opt: usize) {
     drop_duplicate(f, line);
 }
 
+/// Why text with a control character can't be used (see [`unencodable_note`]).
+pub const CONTROL_NOTE: &str = "A line break, tab or other control character can't be used.";
+
 /// Why `text` can't be a swap's name or option, a bank tag or a hidden ground item: it
-/// has a character the game's files can't hold (they are Windows-1252, which the user
-/// needn't know). `None` if it can.
+/// has a line break, a tab or another control character (refused everywhere, as
+/// Highlights refuses them: they would split a swaps line, and the game's own text has
+/// none), or a character the game's files can't hold (they are Windows-1252, which the
+/// user needn't know). `None` if it can.
 pub fn unencodable_note(text: &str) -> Option<String> {
+    if text.contains(char::is_control) {
+        return Some(CONTROL_NOTE.to_owned());
+    }
     let c = osrs_formats::first_unencodable(text)?;
     Some(format!("\u{201c}{c}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only)."))
 }
@@ -524,7 +532,7 @@ pub fn unencodable_note(text: &str) -> Option<String> {
 /// line already has (with or without a `-`).
 pub fn add_option(f: &mut SwapFile, line: usize, opt: String) {
     let opt = opt.trim().to_owned();
-    if opt.is_empty() || opt.contains(',') || !osrs_formats::encodable(&opt) {
+    if opt.is_empty() || opt.contains(',') || unencodable_note(&opt).is_some() {
         return;
     }
     let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
@@ -558,7 +566,7 @@ pub fn delete_line(f: &mut SwapFile, line: usize) {
 pub fn add_short_line(f: &mut SwapFile, name: &str, options: Vec<String>) {
     let name = name.trim();
     let options: Vec<String> = options.into_iter().map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect();
-    let bad = |s: &str| s.contains(',') || !osrs_formats::encodable(s);
+    let bad = |s: &str| s.contains(',') || unencodable_note(s).is_some();
     if name.is_empty() || bad(name) || options.is_empty() || options.iter().any(|o| bad(o)) {
         return;
     }
@@ -788,6 +796,22 @@ mod tests {
         assert_eq!(csv(&f), "1\nZaff,Trade\n");
         assert!(unencodable_note("Wield\u{2192}").is_some());
         assert_eq!(unencodable_note("Caf\u{e9}"), None, "Windows-1252 letters are fine");
+    }
+
+    /// A line break, a tab or another control character is refused wherever text is typed
+    /// (swaps, bank tags, ground items), as Highlights refuses it: said in one way, never
+    /// added, so it can't block a save or reach the game's files.
+    #[test]
+    fn control_characters_are_refused() {
+        for text in ["Rune\npouch", "Rune\tpouch", "a\rb", "x\u{7}", "x\u{85}"] {
+            assert_eq!(unencodable_note(text).as_deref(), Some(CONTROL_NOTE), "{text:?}");
+        }
+        assert_eq!(CONTROL_NOTE, "A line break, tab or other control character can't be used.");
+        let mut f = file("Zaff,Trade\n");
+        add_option(&mut f, 0, "Wield\tit".into());
+        add_short_line(&mut f, "Rune\npouch", vec!["Empty".into()]);
+        add_short_line(&mut f, "Zaff", vec!["Tra\u{7}de".into()]);
+        assert_eq!(csv(&f), "1\nZaff,Trade\n");
     }
 
     /// The refusal says what can be typed, in words, without naming a code page.

@@ -993,6 +993,14 @@ mod tests {
         assert!(s.dirty().is_empty(), "unencodable name");
         assert_eq!(v.error, crate::swaps_state::unencodable_note("farm \u{1f331}").map(Refusal::Other), "the same words as Swaps");
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
+        // A line break or tab, as Swaps and Highlights refuse it.
+        for name in ["farm\ning", "farm\ting"] {
+            v.commit(&mut s, Op::Rename(0, name.into()), &label);
+            assert!(s.dirty().is_empty(), "{name:?}");
+            assert_eq!(v.error, Some(Refusal::Other(crate::swaps_state::CONTROL_NOTE.into())), "{name:?}");
+            v.commit(&mut s, Op::AddTag(name.into(), 1), &label);
+            assert!(s.dirty().is_empty(), "{name:?}");
+        }
         v.commit(&mut s, Op::Rename(0, "farming  ".into()), &label);
         assert_eq!(s.dirty(), [osrs_sync::Kind::File(FileKind::Preferences2)]);
         assert!(v.error.is_none());
