@@ -53,7 +53,8 @@ impl FileLog {
 }
 
 /// Is `target` (a log record's, its module path) one of the app's own crates
-/// (`bankstander`, `bankstander_android`, `osrs_*`)?
+/// (`bankstander_app`, the library nearly every app line comes from; `bankstander`, the
+/// desktop binary; `bankstander_android`; `osrs_*`)?
 fn own_crate(target: &str) -> bool {
     let krate = target.split("::").next().unwrap_or(target);
     krate == "bankstander" || krate.starts_with("bankstander_") || krate.starts_with("osrs_")
@@ -237,7 +238,8 @@ mod tests {
             ("egui_wgpu", Warn, "a warning of another crate"),
             ("osrs_map::store", Info, "a map line"),
             ("osrs_sync::backup", Info, "a sync line"),
-            ("bankstander::drafts", Info, "draft written"),
+            ("bankstander_app::drafts", Info, "draft written"),
+            ("bankstander", Info, "a binary line"),
             ("bankstander_android", Info, "an android line"),
             ("bankstanderish", Info, "not the app's"),
         ];
@@ -245,7 +247,7 @@ mod tests {
             write_from(&l, target, level, text);
         }
         let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
-        for kept in ["a warning of another crate", "a map line", "a sync line", "draft written", "an android line"] {
+        for kept in ["a warning of another crate", "a map line", "a sync line", "draft written", "a binary line", "an android line"] {
             assert!(text.contains(kept), "{kept:?} kept: {text}");
         }
         for dropped in ["the GPU and its driver", "cooperative matrix", "not the app's"] {

@@ -262,8 +262,8 @@ enum Loaded {
     /// A file-only job: the file is cached.
     Cached,
     Failed(IconError),
-    /// Its request failed (offline, or an error answer): the [`Backoff`] logs the first of
-    /// a spell, so this one isn't.
+    /// Its request got no answer (offline, a timeout, a broken read): the [`Backoff`] logs
+    /// the first of a spell, so this one isn't. An error answer is [`Loaded::Failed`].
     Offline(String),
     /// Its request was held back: offline, another icon's will find out when it is over.
     Held,

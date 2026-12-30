@@ -23,7 +23,10 @@ the [README](../README.md); how it works is in the [manual](manual.md).
 - `osrs-menus`: the game menus (item, NPC and object options) built from that cache.
 - `osrs-fonts`: the RuneScape fonts built from that cache, as TTFs.
 - `osrs-map`: the Highlights map drawn from that cache (no egui).
-- `bankstander`: the egui app (the desktop binary, and the library the phone app runs).
+- `osrs-mutate`: seeded mutations of valid inputs for the parsers' never-panic tests (a
+  dev-dependency only, never shipped).
+- `bankstander`: the egui app (the desktop binary, and the library `bankstander_app` the
+  phone app runs).
 - `bankstander-android`: the Android native library (`cdylib`) and the APK's settings;
   empty on other targets, so desktop builds never link the app as a DLL.
 
