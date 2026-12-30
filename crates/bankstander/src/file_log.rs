@@ -4,7 +4,8 @@
 //! logcat, so a phone away from adb has one too (Settings › Results › "Copy log"). It
 //! takes the app's own crates' lines at Info and above, the other crates' (wgpu, egui)
 //! at Warn and above only. Like every log line of this app it never holds text the user
-//! typed, and the user's home folder in it is written "~" (it names them).
+//! typed, account ids are cut to their last 4 digits and the user's home folder in it is
+//! written "~" (it names them).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,28 +52,47 @@ impl FileLog {
     }
 }
 
-/// Is `target` (a log record's, its module path) one of the app's own crates?
+/// Is `target` (a log record's, its module path) one of the app's own crates
+/// (`bankstander`, `bankstander_android`, `osrs_*`)?
 fn own_crate(target: &str) -> bool {
     let krate = target.split("::").next().unwrap_or(target);
-    krate == "bankstander" || krate.starts_with("osrs_")
+    krate == "bankstander" || krate.starts_with("bankstander_") || krate.starts_with("osrs_")
 }
 
-/// `text` with each `home` in it (with either slash) written "~": a whole folder name
-/// only, so `/home/al` leaves `/home/alice` alone.
+/// Where `needle` is in `hay` from byte `from` on, ASCII case ignored when `fold`.
+fn find_at(hay: &str, needle: &str, from: usize, fold: bool) -> Option<usize> {
+    if !fold {
+        return hay[from..].find(needle).map(|i| from + i);
+    }
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    // A byte match of a whole UTF-8 needle starts and ends on char boundaries.
+    (from..=h.len().checked_sub(n.len())?).find(|&i| hay.is_char_boundary(i) && h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+/// `text` with each `home` in it (with either slash) written "~": a whole path
+/// component on both sides, so `/home/al` leaves `/home/alice` and `C:\Users\Al`
+/// leaves `C:\Users\Al Smith` alone. A Windows home (a drive's) is matched whatever
+/// the case, as Windows names it.
 fn without_home(text: String, home: Option<&str>) -> String {
     let Some(home) = home else { return text };
+    let fold = home.as_bytes().get(1) == Some(&b':');
+    let starts = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || "._-".contains(c)));
+    let ends = |c: Option<char>| c.is_none_or(|c| "/\\:\"'),;]".contains(c) || (c.is_whitespace() && c != ' '));
     let mut text = text;
     for home in [home.to_owned(), home.replace('\\', "/")] {
         let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(i) = rest.find(&home) {
-            let after = &rest[i + home.len()..];
-            let whole = after.chars().next().is_none_or(|c| !(c.is_alphanumeric() || "._-".contains(c)));
-            out.push_str(&rest[..i]);
-            out.push_str(if whole { "~" } else { &home });
-            rest = after;
+        let mut copied = 0;
+        let mut at = 0;
+        while let Some(i) = find_at(&text, &home, at, fold) {
+            let end = i + home.len();
+            if starts(text[..i].chars().next_back()) && ends(text[end..].chars().next()) {
+                out.push_str(&text[copied..i]);
+                out.push('~');
+                copied = end;
+            }
+            at = end;
         }
-        out.push_str(rest);
+        out.push_str(&text[copied..]);
         text = out;
     }
     text
@@ -92,7 +112,9 @@ impl log::Log for FileLog {
             // With the offset: the backups' names are UTC.
             let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%:z");
             let line = format!("{at} {:<5} {}: {}\n", record.level(), record.target(), record.args());
-            let _ = self.append(&without_home(line, self.home.as_deref()));
+            // Account ids cut to their last 4 digits, whichever crate wrote the line (a
+            // backup folder's path names its account's).
+            let _ = self.append(&osrs_sync::log_safe(&without_home(line, self.home.as_deref())));
         }
     }
 
@@ -216,13 +238,14 @@ mod tests {
             ("osrs_map::store", Info, "a map line"),
             ("osrs_sync::backup", Info, "a sync line"),
             ("bankstander::drafts", Info, "draft written"),
+            ("bankstander_android", Info, "an android line"),
             ("bankstanderish", Info, "not the app's"),
         ];
         for (target, level, text) in lines {
             write_from(&l, target, level, text);
         }
         let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
-        for kept in ["a warning of another crate", "a map line", "a sync line", "draft written"] {
+        for kept in ["a warning of another crate", "a map line", "a sync line", "draft written", "an android line"] {
             assert!(text.contains(kept), "{kept:?} kept: {text}");
         }
         for dropped in ["the GPU and its driver", "cooperative matrix", "not the app's"] {
@@ -244,6 +267,32 @@ mod tests {
         assert!(text.contains("could not read ~/.runelite/profiles2/a.properties"), "{text}");
         // A whole folder name only.
         assert_eq!(without_home("/home/al/x and /home/alice/y /home/al".into(), Some("/home/al")), "~/x and /home/alice/y ~");
+    }
+
+    /// The home folder is a whole path component on both sides: `C:\Users\Al` leaves
+    /// `C:\Users\Al Smith` alone (and a longer path that merely contains it); on Windows
+    /// it is matched whatever the case, as Windows names it (ST-7 follow-up).
+    #[test]
+    fn the_home_folder_is_a_whole_component_and_windows_ignores_case() {
+        let al = Some(r"C:\Users\Al");
+        assert_eq!(without_home(r"C:\Users\Al Smith\x".into(), al), r"C:\Users\Al Smith\x");
+        assert_eq!(without_home(r"read C:\Users\Al\x: denied; C:\Users\Al".into(), al), r"read ~\x: denied; ~");
+        assert_eq!(without_home(r"c:\users\al\x and C:/USERS/AL/y".into(), al), r"~\x and ~/y");
+        assert_eq!(without_home(r"XC:\Users\Al\x".into(), al), r"XC:\Users\Al\x", "not a component start");
+        // Elsewhere case counts: /home/Al is another folder than /home/al.
+        assert_eq!(without_home("/home/Al/x".into(), Some("/home/al")), "/home/Al/x");
+    }
+
+    /// Account ids are cut to their last 4 digits in every line, whatever crate logs it:
+    /// a leftover backup folder's path names its account's folder (ST-7 follow-up).
+    #[test]
+    fn account_ids_are_cut_in_every_line() {
+        let dir = scratch("ids");
+        let l = FileLog::new(&dir, MAX_BYTES);
+        write_from(&l, "osrs_sync::backup", log::Level::Info, "removed the leftover temporary folder D:/sync/osrs_backups/u0-123456789/.2026-12-30_10-00-00Z.osrs-tmp");
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        assert!(!text.contains("123456789"), "{text}");
+        assert!(text.contains("osrs_backups/u0-\u{2026}6789/"), "{text}");
     }
 
     /// The home folder is %USERPROFILE% on Windows and $HOME elsewhere; none on Android,
