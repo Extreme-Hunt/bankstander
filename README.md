@@ -1,7 +1,8 @@
 # Bankstander
 
 Edit Old School RuneScape's own settings files from your phone: menu entry swaps,
-shift-click swaps, bank tags and hidden ground items, for every Jagex account on the phone.
+shift-click swaps, bank tags, hidden and highlighted ground items, NPC highlights and tile
+markers, for every Jagex account on the phone.
 The phone app is the main one (Android, with root: the game keeps these files in its
 private folder). A desktop app does the same for the PC client on Windows, Linux and macOS.
 
@@ -36,7 +37,10 @@ What it does:
   is the left-click), and the shift-click option of items.
 - **Bank**: bank tags with their tab icons, and each tag's layout as the bank shows it;
   drag items around, add or remove them, and set an item's bank swaps.
-- **Ground**: the list of hidden ground items.
+- **Ground**: the lists of hidden and highlighted ground items.
+- **Highlights**: NPC highlights and tile markers, the markers shown and placed on a world
+  map the app draws from the game's own data (fetched from OpenRS2; Settings › Map can
+  download all of it, about 12 MB, for use offline).
 - **Accounts**: every account on the phone (or the PC), with an unsaved change shown as
   such; copy one account's settings to others.
 - **Safe saves**: nothing is written until Save, and every save backs up the files it
@@ -80,6 +84,11 @@ built and tested automatically, and have not been run on a real Linux desktop or
 - **Backups stay on the device**, as plain files in `Documents/bankstander/` on the phone or
   the folder you choose on the PC. For a copy elsewhere, point a folder-sync app at it.
 - **No screen reader on the phone** beyond the text fields and the add dialog.
+- **The network is used for public files only**, never anything about you or your
+  accounts: the item list from the OSRS Wiki, item icons from RuneLite, the game's menus,
+  fonts and map from OpenRS2, and a daily update check on GitHub that Settings can turn
+  off. Every request is in the manual's
+  [network section](https://github.com/Extreme-Hunt/bankstander/blob/main/docs/manual.md#what-the-app-sends-over-the-network).
 
 The rest is in the manual's [known limits](https://github.com/Extreme-Hunt/bankstander/blob/main/docs/manual.md#known-limits).
 
