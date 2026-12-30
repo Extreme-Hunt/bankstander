@@ -716,10 +716,13 @@ impl DrawnMap {
                 }
             }
             // The download opened the versions: the map takes them (other versions than
-            // its own plan the download again).
+            // its own plan the download again), unless it took newer ones meanwhile.
             (Job::Plan(_), Done::Ran(Fetched::Versions(Ok(vs), _))) => {
-                self.versions_failed = None;
-                self.adopt(vs);
+                let id = |v: &Versions| v.good.as_ref().map(|g| g.cache_id);
+                if self.versions.as_ref().is_none_or(|own| id(&vs) >= id(own)) {
+                    self.versions_failed = None;
+                    self.adopt(vs);
+                }
             }
             (Job::Plan(_) | Job::Download { .. }, _) => {}
             (Job::Region(rx, ry), done) => {
@@ -2212,5 +2215,22 @@ mod tests {
         assert_eq!(settle_download(&mut m, &ctx).2, DownloadState::SaveFailed);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// A plan's versions that arrive after the map took newer ones don't step it back.
+    #[test]
+    fn an_older_plan_result_does_not_step_the_map_back() {
+        let dir = tmp_dir("plan-older");
+        let fetch = cache_7(&[plain(50, 50)]);
+        let old = Store::new(&dir, fetch.clone()).versions(Some(7)).unwrap();
+        fetch.add_cache(8, &def_groups(), &[plain(50, 50)]);
+        let mut m = DrawnMap::new(&dir, fetch, newest(Some(8)));
+        let ctx = egui::Context::default();
+        assert!(pieces(&show(&mut m, &ctx, key(50, 50), 4.0, whole(50, 50))).is_some());
+        let good = |m: &DrawnMap| m.versions.as_ref().and_then(|v| v.good.as_ref()).map(|g| g.cache_id);
+        assert_eq!(good(&m), Some(8));
+        m.fetched(Job::Plan(0), Done::Ran(Fetched::Versions(Ok(old), 0)));
+        assert_eq!(good(&m), Some(8), "not stepped back to 7");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

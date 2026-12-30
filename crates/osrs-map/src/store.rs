@@ -326,7 +326,8 @@ impl Store {
     /// clean-up recorded in `whole.txt`. False, with nothing written or deleted, when a
     /// region of the good version is neither on disk nor in `refused` (the download isn't
     /// whole), or `version.txt` no longer names that good version (a newer one was adopted
-    /// meanwhile).
+    /// meanwhile). With the newest version refused this run, only recorded: nothing is
+    /// deleted until a prune with it no longer refused.
     pub fn drop_old(&self, vs: &Versions, refused: &BTreeSet<(u8, u8)>) -> Result<bool, DropError> {
         let _files = lock(&self.files);
         let Some(good) = vs.good.as_ref() else { return Ok(false) };
@@ -342,7 +343,11 @@ impl Store {
             text += &format!("refused {rx} {ry}\n");
         }
         osrs_sync::write_atomic(&self.dir.join("whole.txt"), text.as_bytes()).map_err(|e| DropError::Disk(format!("writing whole.txt: {e}")))?;
-        self.clean_up(good, previous_id, refused)?;
+        // A newest version refused this run keeps its files for the next try: the prune
+        // cleans up once it is no longer refused.
+        if !vs.newest_refused {
+            self.clean_up(good, previous_id, refused)?;
+        }
         Ok(true)
     }
 
@@ -378,7 +383,8 @@ impl Store {
     ///
     /// What is needed: with the good version's whole map recorded (`whole.txt`), what
     /// [`Store::drop_old`] keeps, so a clean-up cut short is finished; else all the good
-    /// and the previous version use (of a previous version refused, its tables only).
+    /// and the previous version use (a previous version refused is dropped from
+    /// `version.txt` first, then needs nothing).
     /// Only by date when that isn't known: `vs` no longer the versions of `version.txt`,
     /// the previous version not loaded (offline), or the newest version refused this run
     /// (its files are kept for the next run's try).
@@ -403,10 +409,11 @@ impl Store {
                             true
                         }
                         (None, None) => true,
+                        // Refused, it can draw nothing: out of version.txt first, so it
+                        // isn't built (fetched) and refused again every run.
                         (None, Some(id)) if lock(&self.refused).contains(&id) => {
-                            for index in [CONFIG, MAPS, SPRITES, TEXTURES] {
-                                keep.insert(format!("ref/{}", ref_name(id, index)));
-                            }
+                            let text = format!("good {}\n", good.cache_id);
+                            osrs_sync::write_atomic(&self.dir.join("version.txt"), text.as_bytes())?;
                             true
                         }
                         (None, Some(_)) => false,
@@ -1388,9 +1395,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A previous version refused (its definitions don't decode) needs none of its files
-    /// but its tables (so it isn't fetched again only to be refused): the rest no version
-    /// needs is deleted first all the same.
+    /// A previous version refused (its definitions don't decode) can draw nothing: the
+    /// prune drops it from version.txt first (so it isn't built, fetched and refused again
+    /// each run), then deletes its files with the rest no version needs.
     #[test]
     fn the_prune_with_a_refused_previous_version_still_deletes_unneeded_files() {
         let dir = tmp_dir("prune-refused-previous");
@@ -1416,7 +1423,44 @@ mod tests {
         s.prune(&vs, u64::MAX).unwrap();
         let after = map_files(&dir);
         assert!(six.is_disjoint(&after), "6's files gone: {after:?}");
-        assert!(["ref/7-2.dat", "ref/7-5.dat", "ref/7-8.dat", "ref/7-9.dat"].iter().all(|f| after.contains(*f)), "7's tables kept");
+        assert!(!after.iter().any(|f| f.starts_with("ref/7-")), "7's tables gone: {after:?}");
+        assert_eq!(version_file(&dir), "good 8\n");
+        let again = store(&dir, &fetch);
+        let before = fetch.requests();
+        let vs = again.versions(None).unwrap();
+        assert_eq!((good_id(&vs), vs.previous_id), (Some(8), None));
+        assert!(matches!(again.find_region(&vs, 50, 50).unwrap(), Found::Here { older: false, .. }));
+        assert_eq!(fetch.requests(), before, "nothing fetched again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A whole-map download finished while the newest version is refused this run: it is
+    /// recorded, but nothing is deleted, so the refused version's files (fetched to try
+    /// it) wait for its next try; once it is no longer refused, the prune cleans up.
+    #[test]
+    fn drop_old_keeps_a_refused_newest_versions_files() {
+        let dir = tmp_dir("drop-old-refused-newest");
+        let (s, fetch, _, _) = seven_then_eight_all_read(&dir);
+        let mut odd = def_groups();
+        odd.overlays = osrs_js5::testutil::group(&[&overlay_file(0x2050C0, None, None), &[9, 0]], 1);
+        fetch.add_cache(9, &odd, &[plain(50, 50, 0), plain(51, 50, 1)]);
+        let vs = s.versions(Some(9)).unwrap();
+        assert!(vs.newest_refused && good_id(&vs) == Some(8));
+        assert!(download_all(&s, &vs).is_empty());
+        let before = map_files(&dir);
+        assert!(before.contains("ref/9-2.dat") && before.contains("ref/7-2.dat"));
+        assert!(s.drop_old(&vs, &BTreeSet::new()).unwrap());
+        assert_eq!(map_files(&dir), before, "nothing deleted");
+        assert_eq!(s.whole().map(|w| w.cache_id), Some(8), "recorded");
+        // A later run in which 9 is no longer the newest tried (none known): the prune
+        // finishes the clean-up.
+        let again = store(&dir, &fetch);
+        let vs = again.versions(None).unwrap();
+        assert!(!vs.newest_refused);
+        again.prune(&vs, u64::MAX).unwrap();
+        let after = map_files(&dir);
+        assert!(!after.iter().any(|f| f.starts_with("ref/7-") || f.starts_with("ref/9-")), "{after:?}");
+        assert_eq!(version_file(&dir), "good 8\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
