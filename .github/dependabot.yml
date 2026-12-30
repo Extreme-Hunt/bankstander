@@ -1,6 +1,8 @@
 # Dependabot: weekly pull requests for the Rust crates (Cargo.lock) and the pinned GitHub
 # Actions (their SHAs in .github/workflows/). Minor and patch updates come grouped, one pull
 # request per ecosystem; a major update gets its own; egui's crates always come together.
+# A version is proposed only once it is 7 days old (cooldown): a hijacked release is usually
+# found and yanked within days, before it could merge itself. Security updates don't wait.
 # CI checks each (cargo deny, and that THIRD-PARTY-NOTICES.txt is current); patch updates,
 # and minor ones at 1.0 or later, merge themselves once it passes (dependabot-automerge.yml).
 # One that adds a crate fails the notices check until they are regenerated (docs/building.md,
@@ -15,6 +17,11 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 7
+      semver-minor-days: 7
+      semver-patch-days: 7
     groups:
       # egui's crates move together, majors included: egui_kittest or eframe alone pulls a
       # second egui into the graph and can't build.
@@ -36,6 +43,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Actions take only default-days (no per-semver days).
+    cooldown:
+      default-days: 7
     groups:
       actions:
         update-types: [minor, patch]
