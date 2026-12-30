@@ -29,6 +29,9 @@ const BUCKET: u32 = 64;
 #[derive(Debug, Default)]
 pub struct LabelIndex {
     labels: Vec<MapLabel>,
+    /// Each label's name lower-cased, once, for [`LabelIndex::search`] (asked each frame
+    /// while a query is typed).
+    lower: Vec<String>,
     /// Indices into `labels` by region (x / 64, y / 64).
     buckets: HashMap<(u32, u32), Vec<usize>>,
 }
@@ -40,7 +43,8 @@ impl LabelIndex {
         for (i, l) in labels.iter().enumerate() {
             buckets.entry((l.x / BUCKET, l.y / BUCKET)).or_default().push(i);
         }
-        LabelIndex { labels, buckets }
+        let lower = labels.iter().map(|l| l.name.to_lowercase()).collect();
+        LabelIndex { labels, lower, buckets }
     }
 
     /// The label nearest the tile at `x`, `y` within [`LABEL_RADIUS`] (its name names the
@@ -81,9 +85,8 @@ impl LabelIndex {
         if q.is_empty() {
             return Vec::new();
         }
-        let mut found: Vec<(bool, String, &MapLabel)> = self.labels.iter().filter_map(|l| {
-            let lower = l.name.to_lowercase();
-            lower.contains(&q).then(|| (!lower.starts_with(&q), lower, l))
+        let mut found: Vec<(bool, &str, &MapLabel)> = self.labels.iter().zip(&self.lower).filter_map(|(l, lower)| {
+            lower.contains(&q).then(|| (!lower.starts_with(&q), lower.as_str(), l))
         }).collect();
         found.sort_by(|a, b| (a.0, &a.1, &a.2.name, a.2.x, a.2.y, a.2.plane).cmp(&(b.0, &b.1, &b.2.name, b.2.x, b.2.y, b.2.plane)));
         found.dedup_by(|a, b| a.2.name == b.2.name && a.2.x == b.2.x && a.2.y == b.2.y);
