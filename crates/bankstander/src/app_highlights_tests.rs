@@ -1042,21 +1042,24 @@ fn missing_region_says_no_picture() {
 #[test]
 fn loading_while_pending() {
     static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
-    let mut h = on_map_with("hl-map-loading", PHONE, sample(), Watched::new(pictures(), Some(&GATE)), newest(Some(PICTURES)));
+    let fetch = Watched::new(pictures(), Some(&GATE));
+    let mut h = on_map_with("hl-map-loading", PHONE, sample(), fetch.clone(), newest(Some(PICTURES)));
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, LOADING_STRIP, true);
     assert!(!shows(&h, OFFLINE_STRIP) && !shows(&h, NO_PICTURE_STRIP), "loading is neither offline nor no picture");
     assert!(!marker_rects(&h).is_empty(), "the markers are drawn meanwhile");
+    // The versions' first open held at the gate (its probe region asked for): no job can
+    // end, and no region is asked for before the versions are open, so nothing but the
+    // map itself could ask for a frame.
+    crate::test_support::wait_until("the versions' open held at the gate", || !fetch.regions().is_empty());
+    // A repaint a job asked for before they were held is past after two frames.
+    h.run_steps(2);
     // No frame after frame while it waits: the workers ask for a repaint when it is done.
-    // A single frame may still be asked for (a worker dropping a region no longer wanted
-    // after the map centred asks for one), so this checks it doesn't ask every frame.
-    let idle = (0..8)
-        .filter(|_| {
-            h.run_steps(1);
-            h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::ZERO
-        })
-        .count();
-    assert!(idle >= 4, "no continuous repaint while loading ({idle} of 8 frames idle)");
+    for i in 0..8 {
+        h.run_steps(1);
+        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(delay > std::time::Duration::ZERO, "no repaint asked for while loading (frame {i}: {delay:?})");
+    }
     assert!(shows(&h, LOADING_STRIP));
     GATE.open();
     // The workers ask for the repaint themselves: no frame is run until they have.
@@ -1187,8 +1190,12 @@ fn failure_strip_does_not_blink() {
     let sea = egui::pos2(56.0 * 64.0 + 32.0, 3205.0);
     set_view(&mut h, sea, OPEN_PPT);
     step_until_painted(&mut h, NO_PICTURE_STRIP, true);
+    // Every region there known (the workers done, in real time) before anything is timed
+    // in the harness's frames: what follows depends only on the strips' own timing.
+    settle_map(&mut h);
     set_view(&mut h, drawn_at, OPEN_PPT);
     step_until_painted(&mut h, NO_PICTURE_STRIP, false);
+    settle_map(&mut h);
     // Back and forth, half a second at each.
     for _ in 0..4 {
         for at in [sea, drawn_at] {
@@ -1253,12 +1260,14 @@ fn loading_hands_over_to_offline_without_a_gap() {
     step_until_painted(&mut h, LOADING_STRIP, true);
     GATE.open();
     let from = now(&h);
-    while !shows(&h, OFFLINE_STRIP) {
-        assert!(now(&h) - from < 10.0, "offline said once the regions fail");
+    // The failures come from the map's workers, in real time: bounded in real time, not in
+    // the harness's frames (a tenth of a second each, however slow the machine).
+    crate::test_support::wait_until("offline said once the regions fail", || {
         h.run_steps(1);
         let (loading, offline) = (shows(&h, LOADING_STRIP), shows(&h, OFFLINE_STRIP));
         assert!(loading != offline, "one strip at a time, never none (loading {loading}, offline {offline}) at {:.2} s", now(&h) - from);
-    }
+        offline
+    });
     // Steady after.
     for _ in 0..15 {
         h.run_steps(1);
@@ -1273,6 +1282,7 @@ fn reopened_map_settles_its_strips_afresh() {
     let mut h = on_map("hl-map-reopen", PHONE, sample(), no_network());
     press_label(&mut h, "3203, 3205");
     step_until_painted(&mut h, OFFLINE_STRIP, true);
+    settle_map(&mut h);
     // Out and back in: no strip at once.
     fn reopen(h: &mut AppHarness) -> f64 {
         press_button(h, "Back to tile markers");
@@ -1285,6 +1295,9 @@ fn reopened_map_settles_its_strips_afresh() {
             h.run_steps(1);
         }
         assert!(!shows(h, OFFLINE_STRIP), "no strip as the map opens again");
+        // Offline already known (it is asked again only after 30 s): nothing for a worker
+        // to do, so the strip's second below is the strip's own timing alone.
+        assert!(!app(h).drawn_map.busy(), "the map waits on no worker as it opens again");
         now(h)
     }
     // Shown a second after opening, not before.

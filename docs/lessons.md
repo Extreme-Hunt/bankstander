@@ -183,3 +183,11 @@ Patterns learned on this project, to avoid repeating its mistakes.
   the progress count moved, but the next request might not have been asked yet; Stop then
   rightly kept it from ever being asked, and the test waited for it in vain. Wait for the
   gate to be reached (`Gate::reached`) before acting on what is behind it.
+
+## Review round 4 (2026-12-30)
+
+- **A deadline counted in harness frames is not a deadline for a worker thread.** The
+  harness steps egui's clock 0.1 s a frame, so "offline within 10 s" meant "within 100
+  frames", a fraction of a second on a busy CI runner. Bound waits on worker results with
+  `wait_until` (real time); time only what the app itself times (a strip's settle) in
+  frames, and only once the workers are idle or held at a gate.
