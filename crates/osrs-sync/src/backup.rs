@@ -309,8 +309,24 @@ fn back_up_in(fs: &dyn Fs, cat: &Catalog, dir: &Path, files: &[(RelName, &[u8])]
     }
     let listed = listing(fs, cat, dir)?;
     let sets = grouped_in(cat, dir, listed.clone());
-    // Each file's backup already there, if any; one that can't be read is no copy.
-    let same = |p: &Path, name: &RelName, data: &[u8]| fs.read(p).is_ok_and(|d| crate::synced::same_content(name, &d, data));
+    // Each file's backup already there, if any (the newest of a one-file kind's file, or
+    // the file of that name in the newest set holding a folder-shaped kind, when it holds
+    // as many files of it): all read in one batch, and one that can't be read is no copy.
+    let mut checks: Vec<(PathBuf, &RelName, &[u8])> = Vec::new();
+    for (name, data) in files {
+        let Some((kind, shape)) = cat.iter().find(|(_, s)| s.owns(name)) else { continue };
+        let path = match shape {
+            Shape::One(_) => sets.iter().find_map(|s| s.files.iter().find(|f| f.name == *name).map(|f| f.path.clone())),
+            Shape::Folder { .. } => sets
+                .iter()
+                .find(|s| s.recorded.contains(kind))
+                .filter(|s| s.files.iter().filter(|f| f.kind == *kind).count() == files.iter().filter(|(n, _)| shape.owns(n)).count())
+                .and_then(|s| s.files.iter().find(|f| f.kind == *kind && f.name == *name).map(|f| f.path.clone())),
+        };
+        checks.extend(path.map(|p| (p, name, *data)));
+    }
+    let same_at: std::collections::HashSet<PathBuf> = checks.iter().zip(same_in_one_batch(fs, &checks)).filter(|(_, s)| *s).map(|(c, _)| c.0.clone()).collect();
+    let same = |p: &Path, _: &RelName, _: &[u8]| same_at.contains(p);
     let mut out: Vec<Option<Backed>> = vec![None; files.len()];
     for (i, (name, data)) in files.iter().enumerate() {
         let Some((kind, shape)) = cat.iter().find(|(_, s)| s.owns(name)) else { continue };
@@ -403,10 +419,9 @@ fn take_snapshot_in(fs: &dyn Fs, cat: &Catalog, base: &Path, dir: &Path, now: Da
     // same content, `same_content`): one that can't be read is no copy.
     if let Some(set) = grouped_in(cat, dir, listed.clone()).into_iter().next() {
         let held: std::collections::BTreeMap<&RelName, &Path> = set.files.iter().map(|f| (&f.name, f.path.as_path())).collect();
+        let checks: Option<Vec<(PathBuf, &RelName, &[u8])>> = files.iter().map(|(name, data)| held.get(name).map(|p| (p.to_path_buf(), name, data.as_slice()))).collect();
         // Both in `cat`'s order.
-        let same = set.recorded == recorded
-            && held.len() == files.len()
-            && files.iter().all(|(name, data)| held.get(name).is_some_and(|p| fs.read(p).is_ok_and(|d| crate::synced::same_content(name, &d, data))));
+        let same = set.recorded == recorded && held.len() == files.len() && checks.is_some_and(|c| same_in_one_batch(fs, &c).into_iter().all(|s| s));
         if same {
             return Ok(files.iter().map(|(name, _)| Backed { path: held[name].to_path_buf(), made: false }).collect());
         }
@@ -414,6 +429,19 @@ fn take_snapshot_in(fs: &dyn Fs, cat: &Catalog, base: &Path, dir: &Path, now: Da
     let new: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
     let folder = write_set(fs, cat, dir, &listed, &new, &empty, now, origin)?;
     Ok(files.iter().map(|(n, _)| Backed { path: n.path_in(&folder), made: true }).collect())
+}
+
+/// For each `(path, name, data)`, whether the file at `path` holds the same content as
+/// `data` ([`crate::synced::same_content`] of `name`), all read in one batch
+/// ([`Fs::read_many`]: on the phone one root command). One that can't be read, or that the
+/// batch doesn't answer for, is not the same.
+fn same_in_one_batch(fs: &dyn Fs, checks: &[(PathBuf, &RelName, &[u8])]) -> Vec<bool> {
+    if checks.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<PathBuf> = checks.iter().map(|c| c.0.clone()).collect();
+    let mut read = fs.read_many(&paths).into_iter();
+    checks.iter().map(|(_, name, data)| read.next().is_some_and(|r| r.is_ok_and(|d| crate::synced::same_content(name, &d, data)))).collect()
 }
 
 /// How many names `write_set` tries in one second before it gives up (a guard: the
@@ -1745,6 +1773,34 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{files:?}");
         }
         assert_eq!(under_bk(&fs), before);
+    }
+
+    /// Telling a backup is already there reads the newest set's files in one batch (on
+    /// the phone one root command), however many a folder-shaped kind holds: not one
+    /// read each.
+    #[test]
+    fn the_same_set_is_read_in_one_batch() {
+        let cat = tst_catalog();
+        let mem = MemFs::new();
+        tst_game(&mem, Path::new("/game"), "one");
+        for i in 0..20 {
+            mem.put(&format!("/game/Tst/{i}_thl.json"), format!("{{\"{i}\":[]}}").as_bytes());
+        }
+        take_snapshot_in(&mem, &cat, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).unwrap();
+        let fs = crate::fs::counting::Counting::new(mem);
+        let later = now() + chrono::Duration::hours(1);
+        // The calls of method `what` that read in `/bk` (the game's files are read apart).
+        let in_bk = |what: &str| fs.log().iter().filter(|l| l.split_once(' ').is_some_and(|(m, arg)| m == what && arg.contains("bk"))).count();
+        let again = take_snapshot_in(&fs, &cat, "/game".as_ref(), "/bk".as_ref(), later, &Origin::Save).unwrap();
+        assert!(again.iter().all(|b| !b.made), "{again:?}");
+        assert_eq!((in_bk("read"), in_bk("read_many")), (0, 1), "{:?}", fs.log());
+        // Back up of the same files: the same.
+        let files: Vec<(RelName, Vec<u8>)> = crate::kind::read_set(&fs.inner, &cat[1].1, "/game".as_ref()).unwrap().into_iter().chain([(rel("entryswaps.dat"), fs.inner.get("/game/entryswaps.dat").unwrap())]).collect();
+        let given: Vec<(RelName, &[u8])> = files.iter().map(|(n, d)| (n.clone(), d.as_slice())).collect();
+        fs.reset();
+        let backed = back_up_in(&fs, &cat, "/bk".as_ref(), &given, &[], later, &Origin::Save).unwrap();
+        assert!(backed.iter().all(|b| !b.made), "{backed:?}");
+        assert_eq!((in_bk("read"), in_bk("read_many")), (0, 1), "{:?}", fs.log());
     }
 
     /// Whether the newest set holds the same files is told by name: the same names and
