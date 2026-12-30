@@ -350,6 +350,14 @@ fn account_of(l: &Layout, dir: &Path) -> Option<AccountId> {
     (l.backup_dir_for(&a) == dir).then_some(a)
 }
 
+/// The account whose backup `p` is: its set's folder (the one above it, or above its
+/// kind's subfolder) is in `osrs_backups/<key>`.
+fn made_in(l: &Layout, p: &Path) -> Option<AccountId> {
+    let (_, name, ..) = crate::backup::parse_backup_path(p)?;
+    let set = crate::backup::set_folder_of(p, &name)?;
+    account_of(l, set.parent()?)
+}
+
 /// After an operation that reported `rep`: if it made backups and the setting is "The
 /// last N", deletes the oldest sets beyond N of each account it backed up (removed ones
 /// left alone), never a set holding one it made or named, and adds what it deleted to
@@ -390,7 +398,7 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
         }
     };
     let mut touched: Vec<AccountId> = Vec::new();
-    for a in made.iter().filter_map(|p| p.parent().and_then(Path::parent).and_then(|d| account_of(l, d))) {
+    for a in made.iter().filter_map(|p| made_in(l, p)) {
         if !removed.contains(&a) && !touched.contains(&a) {
             touched.push(a);
         }
@@ -863,6 +871,29 @@ mod tests {
         // Missing, or no sync folder: Forever either way.
         assert_eq!(try_read(&MemFs::new(), &l).unwrap(), Keep::Forever);
         assert_eq!(try_read(&fs, &Layout::desktop(PathBuf::new(), None)).unwrap(), Keep::Forever);
+    }
+
+    /// A run whose only backups are Highlights files (in a set's `Highlights/`) still
+    /// prunes their account: it is found through the set's folder.
+    #[test]
+    fn a_run_backing_up_only_highlights_prunes() {
+        let fs = MemFs::new();
+        let l = layout();
+        put_setting(&fs, &l, "last 5");
+        let bk = norm(&l.backup_dir_for(&a()));
+        let mut made = PathBuf::new();
+        for d in 1..=7 {
+            let set = format!("{bk}/{}", at(d, 10).format("%Y-%m-%d_%H-%M-%SZ"));
+            fs.put(&format!("{set}/Highlights/groups_hl.json"), format!("{{\"{d}\":[]}}").as_bytes());
+            fs.put(&format!("{set}/{}", crate::fs::SET_COMPLETE), b"");
+            made = PathBuf::from(format!("{set}/Highlights/groups_hl.json"));
+        }
+        assert_eq!(list(&fs, &l, &[a()]).len(), 7);
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(made)) });
+        after(&fs, &l, &mut rep);
+        assert_eq!(list(&fs, &l, &[a()]).len(), 5, "{:#?}", rep.lines);
+        assert_eq!(rep.prune_failures, 0, "{:#?}", rep.lines);
     }
 
     /// A prune deletes a set's files and then its folder; the old flat files, a temporary
