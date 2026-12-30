@@ -190,6 +190,9 @@ pub struct Store {
     /// Tests: callers waiting for another's fetch.
     #[cfg(test)]
     waiting: std::sync::atomic::AtomicUsize,
+    /// Tests: called when a cached file read doesn't open, before anything is done about it.
+    #[cfg(test)]
+    bad_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Store {
@@ -204,6 +207,8 @@ impl Store {
             fetched: Condvar::new(),
             #[cfg(test)]
             waiting: Default::default(),
+            #[cfg(test)]
+            bad_read: Mutex::default(),
         }
     }
 
@@ -613,20 +618,29 @@ impl Store {
             }
             decode(&decode_container(raw)?)
         };
-        loop {
-            if let Ok(raw) = std::fs::read(path) {
-                match open(&raw) {
-                    Ok(t) => {
-                        touch(path, SystemTime::now());
-                        return Ok(t);
-                    }
-                    Err(e) => {
-                        log::warn!("map: {}: {e}; fetching it again", path.display());
-                        if let Err(e) = std::fs::remove_file(path) {
-                            log::warn!("map: deleting {}: {e}", path.display());
+        // The file read and opened; `Err` with why it doesn't open (or `None`: not there).
+        let read = || -> Result<T, Option<MapError>> {
+            let raw = std::fs::read(path).map_err(|_| None)?;
+            match open(&raw) {
+                Ok(t) => {
+                    touch(path, SystemTime::now());
+                    Ok(t)
+                }
+                Err(e) => {
+                    #[cfg(test)]
+                    {
+                        let hook = lock(&self.bad_read).clone();
+                        if let Some(hook) = hook {
+                            hook();
                         }
                     }
+                    Err(Some(e))
                 }
+            }
+        };
+        loop {
+            if let Ok(t) = read() {
+                return Ok(t);
             }
             let mut fetching = lock(&self.fetching);
             if !fetching.contains(path) {
@@ -649,6 +663,19 @@ impl Store {
             }
         }
         let _fetching = Fetching(self, path);
+        // Read again with the slot held: another caller may have written it since. A file
+        // that doesn't open is deleted only now, by its fetcher, so a good file written
+        // since the first read is never deleted.
+        match read() {
+            Ok(t) => return Ok(t),
+            Err(None) => {}
+            Err(Some(e)) => {
+                log::warn!("map: {}: {e}; fetching it again", path.display());
+                if let Err(e) = std::fs::remove_file(path) {
+                    log::warn!("map: deleting {}: {e}", path.display());
+                }
+            }
+        }
         let raw = fetch()?;
         let t = open(&raw)?;
         if let Err(e) = osrs_sync::write_atomic(path, &raw) {
@@ -1103,6 +1130,59 @@ mod tests {
         assert!(matches!(s.find_region(&vs, 50, 50).unwrap(), Found::Here { older: false, .. }));
         assert_eq!((fetch.requests_to(5) - before.0, fetch.requests_to(255) - before.1), (1, 1));
         assert_eq!(std::fs::read(&region).unwrap(), good, "written again whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two callers find one cached file corrupt: the second, having read the corrupt
+    /// bytes before the first fetched and wrote a good file, must not delete that good file
+    /// (and fetch it again): a file is deleted only by the caller about to fetch it, once it
+    /// is sure no one has written it meanwhile.
+    #[test]
+    fn a_corrupt_file_is_deleted_only_by_its_fetcher() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let dir = tmp_dir("corrupt-twice");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0), plain(51, 50, 0)]);
+        let s = Arc::new(store(&dir, &fetch));
+        let vs = s.versions(Some(7)).unwrap();
+        s.find_region(&vs, 51, 50).unwrap();
+        let region = dir.join("map").join(region_file(vs.good.as_ref().unwrap(), 51, 50));
+        let good = std::fs::read(&region).unwrap();
+        let mut bad = good.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        std::fs::write(&region, &bad).unwrap();
+        // The first caller to read the corrupt file (B) parks right after, until let go.
+        let (parked, go) = (Arc::new(AtomicUsize::new(0)), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (parked, go, calls) = (parked.clone(), go.clone(), calls.clone());
+            *lock(&s.bad_read) = Some(Arc::new(move || {
+                if calls.fetch_add(1, SeqCst) == 0 {
+                    parked.store(1, SeqCst);
+                    let (m, c) = &*go;
+                    let open = c.wait_timeout_while(m.lock().unwrap(), Duration::from_secs(10), |o| !*o).unwrap().0;
+                    assert!(*open, "never let go");
+                }
+            }));
+        }
+        let base = fetch.requests_to(5);
+        let b = {
+            let (s, vs) = (s.clone(), vs.clone());
+            std::thread::spawn(move || s.find_region(&vs, 51, 50))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while parked.load(SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "B never read the corrupt file");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A: fetches and writes the good file while B is parked.
+        assert!(matches!(s.find_region(&vs, 51, 50).unwrap(), Found::Here { older: false, .. }));
+        assert_eq!(std::fs::read(&region).unwrap(), good);
+        *go.0.lock().unwrap() = true;
+        go.1.notify_all();
+        assert!(matches!(b.join().unwrap(), Ok(Found::Here { older: false, .. })));
+        assert_eq!(fetch.requests_to(5) - base, 1, "fetched once: B read A's good file, never deleted it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
