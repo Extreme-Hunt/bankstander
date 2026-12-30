@@ -330,6 +330,16 @@ impl Default for BankView {
     }
 }
 
+/// Whether `a` and `b` are one tag at two moments: by its storage slot, which an undo
+/// never changes for a tag in the file (two tags may share a name); a tag not written yet
+/// (no slot) by its name.
+fn same_tag(a: &BankTag, b: &BankTag) -> bool {
+    match a.slot {
+        Some(slot) => b.slot == Some(slot),
+        None => b.slot.is_none() && a.name == b.name,
+    }
+}
+
 impl BankView {
     /// Re-derives the tags after a session was opened, saved or reloaded. The open tag
     /// (by position) and the picker stay where they were; the selection and the bank
@@ -360,9 +370,9 @@ impl BankView {
     }
 
     /// Re-derives the tags after an undo or redo changed the file. What is kept by tag
-    /// position (the open tag, the rename row, the icon picker) follows its tag by name if
-    /// it moved, or closes; the selection and the bank swaps panel stay while their item is
-    /// still there. Nothing ends up on another tag or item than before.
+    /// position (the open tag, the rename row, the icon picker) follows its tag (see
+    /// [`same_tag`]) if it moved, or closes; the selection and the bank swaps panel stay
+    /// while their item is still there. Nothing ends up on another tag or item than before.
     pub(crate) fn refresh(&mut self, session: &Session) {
         let Ok(old) = std::mem::replace(&mut self.state, state_of(session)) else { return self.reload(Some(session)) };
         self.drag = None;
@@ -370,20 +380,20 @@ impl BankView {
         let Ok(st) = &mut self.state else { return };
         // Where the tag that was at `i` is now.
         let follow = |st: &BankState, i: usize| {
-            let name = &old.tags.get(i)?.name;
+            let was = old.tags.get(i)?;
             match st.tags.get(i) {
-                Some(t) if t.name == *name => Some(i),
-                _ => st.tags.iter().position(|t| t.name == *name),
+                Some(t) if same_tag(t, was) => Some(i),
+                _ => st.tags.iter().position(|t| same_tag(t, was)),
             }
         };
         st.open = follow(st, old.open).unwrap_or(old.open).min(st.tags.len().saturating_sub(1));
-        let same_tag = old.open_tag().map(|t| &t.name) == st.open_tag().map(|t| &t.name);
+        let still_open = old.open_tag().zip(st.open_tag()).is_some_and(|(a, b)| same_tag(a, b) && a.name == b.name);
         let item = |s: &BankState, i: usize| s.open_tag().and_then(|t| t.items.get(i)).map(|it| it.id);
-        if self.selected.is_some_and(|i| !same_tag || item(st, i).is_none() || item(st, i) != item(&old, i)) {
+        if self.selected.is_some_and(|i| !still_open || item(st, i).is_none() || item(st, i) != item(&old, i)) {
             self.selected = None;
         }
         // A cell aimed at stays on its tag (taken by now, the pick goes on to a free one).
-        if !same_tag {
+        if !still_open {
             self.add_at = None;
         }
         self.reveal = None;
@@ -1116,6 +1126,29 @@ mod tests {
         s.undo();
         v.refresh(&s);
         assert_eq!(v.selected, None, "item 0 is another item again");
+    }
+
+    /// Two tags may share a name: an undo follows the open tag and its rename row by the
+    /// tag's place in the file (its slot), never to the other tag of that name.
+    #[test]
+    fn undo_refresh_follows_a_tag_not_its_name() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        let name = v.state().unwrap().tags[0].name.clone();
+        let last = v.state().unwrap().tags.len() - 1;
+        v.commit(&mut s, Op::Rename(1, name.clone()), &label);
+        let b = v.state().unwrap().tags[1].slot;
+        assert!(b.is_some() && b != v.state().unwrap().tags[0].slot, "two tags named {name}, each its own slot");
+        v.state.as_mut().unwrap().open = 1;
+        v.commit(&mut s, Op::MoveTag(1, last), &label);
+        assert_eq!(v.state().unwrap().open, last);
+        v.renaming = Some((last, "renamed".into()));
+        s.undo();
+        v.refresh(&s);
+        let st = v.state().unwrap();
+        assert_eq!((st.open, st.tags[st.open].slot), (1, b), "the same tag open, not the first of its name");
+        assert_eq!(v.renaming.as_ref().map(|(i, _)| *i), Some(1), "its rename row too");
     }
 
     #[test]
