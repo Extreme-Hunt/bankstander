@@ -407,8 +407,10 @@ impl Store {
     }
 
     /// Deletes the map's files no version in use needs, then the oldest of the rest past
-    /// `cap` bytes, never one the good or the previous version of `vs` needs (logged when
-    /// those alone pass it), and half-written files older than a day (see [`prune_files`]).
+    /// `cap` bytes, never one the good or the previous version of `vs` needs (the previous
+    /// one's as its tables on disk list them when it couldn't be built), nor one of a newer
+    /// version refused this run (logged when those alone pass it), and half-written files
+    /// older than a day (see [`prune_files`]).
     ///
     /// What is needed: with the good version's whole map recorded (`whole.txt`), what
     /// [`Store::drop_old`] keeps, so a clean-up cut short is finished; else all the good
@@ -456,12 +458,35 @@ impl Store {
                 }
             }
         }
-        // The cap never deletes what the versions drawn from need.
+        // The cap never deletes what the versions drawn from need, nor the files of the
+        // versions kept that weren't built: the previous one when it couldn't be (offline;
+        // tried again later), and a newer one refused (tried again next run).
         let mut needed = HashSet::new();
         for v in vs.good.iter().chain(&vs.previous) {
             v.files(|_, _| true, &mut needed);
         }
+        let refused = lock(&self.refused).clone();
+        let unbuilt_previous = vs.previous_id.filter(|id| vs.previous.is_none() && !refused.contains(id));
+        let newer_refused = refused.iter().copied().filter(|&id| vs.good.as_ref().is_none_or(|g| id > g.cache_id));
+        for id in unbuilt_previous.into_iter().chain(newer_refused) {
+            self.files_on_disk(id, &mut needed);
+        }
         prune_files(&self.dir, &needed, cap)
+    }
+
+    /// Version `id`'s files, as its reference tables on disk list them (`ref/<name>`,
+    /// `groups/<name>`, as [`Version::files`]), with nothing fetched or built: its tables,
+    /// and the groups each lists (the map keeps a few of them only). A table missing or
+    /// unreadable lists nothing.
+    fn files_on_disk(&self, id: u32, into: &mut HashSet<String>) {
+        for index in [CONFIG, MAPS, SPRITES, TEXTURES] {
+            let name = ref_name(id, index);
+            let table = std::fs::read(self.dir.join("ref").join(&name)).ok().and_then(|raw| RefTable::parse(&decode_container(&raw).ok()?).ok());
+            into.insert(format!("ref/{name}"));
+            for g in table.iter().flat_map(|t| &t.groups) {
+                into.insert(format!("groups/{}", group_name(index, g.id, g.crc)));
+            }
+        }
     }
 
     /// Whether a version newer than `good` was refused this run (its files wait for the
@@ -1542,6 +1567,45 @@ mod tests {
         let refused = Versions { newest_refused: true, ..vs.clone() };
         s.prune(&refused, 1).unwrap();
         assert_eq!(map_files(&dir), needed, "only the stray file goes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cap keeps the files of versions it has no `Version` of: the previous one, when it
+    /// couldn't be built (offline, a table of its own gone), and a refused newest one, kept
+    /// for the next try. Only the stray file goes, however small the cap.
+    #[test]
+    fn the_cap_keeps_the_files_of_versions_not_built() {
+        let dir = tmp_dir("cap-unbuilt-previous");
+        let (_, fetch, _, v7) = seven_then_eight_all_read(&dir);
+        std::fs::remove_file(dir.join("map/ref").join(ref_name(7, SPRITES))).unwrap();
+        fetch.set_offline(true);
+        let s = store(&dir, &fetch);
+        let vs = s.versions(None).unwrap();
+        assert_eq!((good_id(&vs), vs.previous.is_none(), vs.previous_id), (Some(8), true, Some(7)));
+        osrs_sync::write_atomic(&dir.join("map/groups/5-99-00000001.dat"), b"stray").unwrap();
+        let mut files = map_files(&dir);
+        assert!(files.contains(&region_file(&v7, 51, 50)) && files.contains("ref/7-5.dat"));
+        s.prune(&vs, 1).unwrap();
+        files.remove("groups/5-99-00000001.dat");
+        assert_eq!(map_files(&dir), files, "7's own tables and region kept");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = tmp_dir("cap-refused-newest");
+        let fetch = Arc::new(FakeFetch::new());
+        fetch.add_cache(7, &def_groups(), &[plain(50, 50, 0)]);
+        let mut odd = def_groups();
+        odd.overlays = osrs_js5::testutil::group(&[&overlay_file(0x2050C0, None, None), &[9, 0]], 1);
+        fetch.add_cache(8, &odd, &[plain(50, 50, 0)]);
+        let s = store(&dir, &fetch);
+        s.versions(Some(7)).unwrap();
+        let vs = s.versions(Some(8)).unwrap();
+        assert!(vs.newest_refused);
+        osrs_sync::write_atomic(&dir.join("map/groups/5-99-00000001.dat"), b"stray").unwrap();
+        let mut files = map_files(&dir);
+        assert!(files.contains("ref/8-2.dat"));
+        s.prune(&vs, 1).unwrap();
+        files.remove("groups/5-99-00000001.dat");
+        assert_eq!(map_files(&dir), files, "8's tables and its own definitions kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

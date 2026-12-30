@@ -746,8 +746,9 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
   `version.txt`, the last game version drawn and the one before, and `whole.txt`, the game
   version of the last whole-map download and the regions it couldn't read; once a run the
   files neither of those two versions needs are deleted, then the least recently used
-  past 40 MB, but never a file those two versions need, so a downloaded map stays whole
-  (a whole map is about 12 MB, and a game update adds at most about as much again), the
+  past 40 MB, but never a file those two versions need (even when the one before can't be
+  opened offline), nor those of a newer version refused this run (tried again next run),
+  so a downloaded map stays whole (a whole map is about 12 MB, and a game update adds at most about as much again), the
   built RuneScape fonts (`fonts/`) and the game menus (`menus/`: the index and when it
   was last checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).
