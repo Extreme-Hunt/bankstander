@@ -45,6 +45,10 @@ fn agent() -> &'static ureq::Agent {
 fn build_agent(https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(https_only)
+        // The name lookup has a bound of its own: the connect timeout starts after it,
+        // and a lookup on a network that went away would otherwise wait for the
+        // request's whole deadline.
+        .timeout_resolve(Some(Duration::from_secs(15)))
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(USER_AGENT)
@@ -604,6 +608,20 @@ mod tests {
         let r = fetch_icon_at(&build_agent(false), &format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(10));
         assert_eq!(r, Err(IconError::NotFound));
         assert_eq!(server.join().unwrap().as_deref(), Some(USER_AGENT));
+    }
+
+    /// Every step of a request has a short bound of its own, the name lookup too (the
+    /// connect timeout starts after it), so a lookup on a network that went away gives
+    /// up rather than waiting for the request's whole deadline.
+    #[test]
+    fn every_step_of_a_request_has_its_own_short_bound() {
+        let agent = build_agent(true);
+        let config = agent.config();
+        let t = config.timeouts();
+        let short = Duration::from_secs(15);
+        assert!(t.resolve.is_some_and(|d| d <= short), "lookup: {:?}", t.resolve);
+        assert!(t.connect.is_some_and(|d| d <= short), "connect: {:?}", t.connect);
+        assert!(config.timeout_per_read().is_some_and(|d| d <= Duration::from_secs(30)), "each read: {:?}", config.timeout_per_read());
     }
 
     /// A server that sends the body a byte at a time, each well within the read
