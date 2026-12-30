@@ -195,3 +195,13 @@ Patterns learned on this project, to avoid repeating its mistakes.
   U+0085 failed `glyph_coverage` ("no bundled glyph") although nothing draws it: the
   per-crate test runs before a commit don't include `tests/`. Use ASCII control characters
   in test text, and run the whole `cargo test -p bankstander` before committing.
+- **A press aims at the last frame's layout.** `press_label` clicks where the widget was
+  drawn; a line that lands from a worker in between (a count shown above the button) moves
+  it, the click misses, and the test waits on something never started. Wait for the
+  worker's result to be shown before pressing below it.
+- **Whoever deletes a shared cache file must hold the slot that writes it.** Deleting a
+  corrupt file on first sight let a second reader delete the good file another had just
+  written. Read again with the slot held, and delete only then.
+- **A recount and a run must count the same way.** The run counted refusals it read; the
+  recount after it counted only those saved in `whole.txt`, so the number dropped a frame
+  later. When two paths compute one number, test the number after both have run.
