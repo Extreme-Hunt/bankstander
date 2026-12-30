@@ -150,7 +150,8 @@ struct Download {
     todo: VecDeque<(Rx, bool)>,
     /// Jobs of the download running (of this run or an earlier one).
     in_flight: usize,
-    /// Of those, the ones reading a region that was on disk when planned.
+    /// Of those, this run's reading a region that was on disk when planned (an earlier
+    /// run's count nothing more).
     reading_on_disk: usize,
     /// The regions the good version refuses, as found.
     refused: BTreeSet<Rx>,
@@ -217,6 +218,7 @@ impl Download {
 
     fn restart(&mut self, state: DownloadState) {
         self.run = self.run.wrapping_add(1);
+        self.reading_on_disk = 0;
         self.state = state;
         self.versions = None;
         self.planning = false;
@@ -937,6 +939,8 @@ impl DrawnMap {
             if dl.state != DownloadState::Running {
                 dl.count_due = true;
             } else if !planned_with_these {
+                // What is on disk counted in first, as at a stop: the new plan counts again.
+                dl.stop(DownloadState::Running);
                 dl.restart(DownloadState::Running);
                 drop(dl);
                 if let Some(running) = &self.running {
@@ -1257,7 +1261,9 @@ struct Got {
 fn downloaded(shared: &Shared, store: &Store, run: u32, r: Rx, on_disk: bool, got: Option<Got>) {
     let mut dl = lock(&shared.download);
     dl.in_flight -= 1;
-    dl.reading_on_disk -= usize::from(on_disk);
+    if dl.run == run {
+        dl.reading_on_disk -= usize::from(on_disk);
+    }
     let Some(Got { found, saved, spell }) = got.filter(|_| dl.run == run && dl.state == DownloadState::Running) else { return };
     if !saved {
         log::warn!("map: the whole-map download stopped: region {}_{} couldn't be saved", r.0, r.1);
@@ -2780,6 +2786,67 @@ mod tests {
         // No frame meanwhile: a repaint asked would still be pending.
         wait_until("the download done", || matches!(lock(&m.shared.download).state, DownloadState::Done(_)));
         assert!(!ctx.has_requested_repaint(), "52_50 to 56_50 and 50_50 asked for none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stopped count takes in a region being read only by this run's job: an earlier
+    /// run's job still reading counts nothing more after its run, so Stop, Download, Stop
+    /// within one read counts it once (round-5 review, Minor 1).
+    #[test]
+    fn a_stopped_count_takes_in_only_this_runs_reads() {
+        let dir = tmp_dir("download-stop-count");
+        let store = Store::new(&dir, no_network());
+        let shared = Shared::default();
+        let old_run = {
+            let mut dl = lock(&shared.download);
+            (dl.state, dl.total) = (DownloadState::Running, 3);
+            dl.todo = VecDeque::from([((50, 50), true), ((51, 50), true)]);
+            // A job of this run takes 50_50, on disk, as the pool's `idle` hands it out.
+            dl.todo.pop_front();
+            dl.in_flight += 1;
+            dl.reading_on_disk += 1;
+            let run = dl.run;
+            dl.stop(DownloadState::Idle);
+            dl.restart(DownloadState::Idle);
+            assert_eq!(dl.done, 2, "51_50 and the one being read");
+            // Tapped again and stopped before its plan (the old job holds the slot).
+            dl.restart(DownloadState::Running);
+            dl.stop(DownloadState::Idle);
+            dl.restart(DownloadState::Idle);
+            assert_eq!(dl.done, 2, "the old run's read counted once");
+            run
+        };
+        downloaded(&shared, &store, old_run, (50, 50), true, None);
+        assert_eq!(lock(&shared.download).done, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Other versions adopted while the download runs: the regions on disk it hadn't read
+    /// are counted in again before it plans anew, so a stop (or an offline plan) before the
+    /// new plan shows what is on disk (round-5 review, Minor 1).
+    #[test]
+    fn a_replan_counts_in_what_is_on_disk_first() {
+        let dir = tmp_dir("download-replan-count");
+        let inner = seven_regions();
+        let vs7 = Store::new(&dir, inner.clone()).versions(Some(7)).unwrap();
+        let mut regions: Vec<FakeRegion> = (50..56).map(|rx| plain(rx, 50)).collect();
+        regions.push(plain(57, 50));
+        inner.add_cache(8, &def_groups(), &regions);
+        let vs8 = Store::new(&dir, inner.clone()).versions(Some(8)).unwrap();
+        let mut m = DrawnMap::new(&dir, inner, newest(Some(8)));
+        m.versions = Some(vs7.clone());
+        {
+            let mut dl = lock(&m.shared.download);
+            (dl.state, dl.total, dl.done, dl.versions) = (DownloadState::Running, 7, 1, Some(vs7));
+            dl.todo = VecDeque::from([((52, 50), false), ((50, 50), true), ((51, 50), true)]);
+        }
+        m.adopt(vs8);
+        let mut dl = lock(&m.shared.download);
+        assert_eq!((dl.state, dl.versions.is_none()), (DownloadState::Running, true), "planned anew");
+        assert_eq!(dl.done, 3, "the one in, and 50_50 and 51_50 on disk");
+        dl.stop(DownloadState::Idle);
+        assert_eq!(dl.done, 3, "stopped before the new plan: what is on disk");
+        drop(dl);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
