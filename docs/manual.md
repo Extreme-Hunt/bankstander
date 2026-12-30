@@ -584,13 +584,15 @@ way the other way round: a PC account's copy goes to the phone's accounts.
 Only HTTPS GETs of public files, without cookies, an account or anything about you, your
 accounts or your settings; never a plain-http URL. Each request carries ureq's own headers
 (`Host`, `Accept: */*`, `Accept-Encoding: gzip`) and a `User-Agent` naming the app's
-version, and nothing else unless said below:
+version and the project's public repository (no one's name), and nothing else unless said
+below:
 
 - **OSRS Wiki** (`oldschool.runescape.wiki`), when the item list isn't cached yet (or its
   file can't be read) and on Settings › Refresh item list: `GET
   /api.php?action=bucket&format=json&query=…`, a page of items at a time, the query naming
   the item infobox's fields (page name, item id, item name), the page size and the
-  page's offset. `User-Agent: bankstander/<version> (OSRS settings editor)`.
+  page's offset. `User-Agent: bankstander/<version> (OSRS settings editor;
+  +https://github.com/Extreme-Hunt/bankstander)`.
 - **RuneLite** (`static.runelite.net`), for an item shown whose icon isn't cached: `GET
   /cache/item/icon/<item id>.png`, the same User-Agent. An item RuneLite has no icon for
   is asked about again after a week.
@@ -605,8 +607,8 @@ version, and nothing else unless said below:
   map's area group. If the place names can't be read the menus are built without them.
 - **GitHub** (`api.github.com`), once a day while Settings › Updates › "Tell me when there
   is a new version" is on, and on Check for updates: `GET
-  /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>`.
-  Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
+  /repos/Extreme-Hunt/bankstander/releases/latest`, `User-Agent: Bankstander/<version>
+  (+https://github.com/Extreme-Hunt/bankstander)`. Only the answer's `tag_name` is read (at most 1 MiB of it); a redirect is not followed.
 - **OpenRS2** (`archive.openrs2.org`) again, only while a Highlights map is shown (leaving
   it drops the requests not yet made) or Settings › Map › Download the whole map runs, for
   the game's map data not cached yet,

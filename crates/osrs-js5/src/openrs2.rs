@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use crate::{decode_container, format_err, GroupInfo, Js5Error, MAX_GROUP};
 
-/// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
-/// (it has no public URL), and no personal data.
-pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
+/// `bankstander/<version> (OSRS settings editor; +<repo URL>)`: the app, its version, what
+/// it is and where to reach the project (the public repository, as the wiki's API
+/// guidance asks), and no personal data.
+pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor; +https://github.com/Extreme-Hunt/bankstander)");
 const ARCHIVE: &str = "https://archive.openrs2.org";
 /// The whole of one request, from connecting to the last byte: generous for a few MB
 /// on a slow line, but a server that trickles bytes can't hold it open for ever.
@@ -573,7 +574,7 @@ mod tests {
 
     #[test]
     fn user_agent_names_the_app_version_and_project() {
-        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor; +https://github.com/Extreme-Hunt/bankstander)", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

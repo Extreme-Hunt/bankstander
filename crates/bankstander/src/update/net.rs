@@ -7,9 +7,9 @@ use std::time::Duration;
 use super::check::{self, CheckError};
 use super::version::Version;
 
-/// Names the app and its version, and nothing else; with ureq's own headers (host, accept,
-/// accept-encoding) it is all a request says.
-pub(crate) const USER_AGENT: &str = concat!("Bankstander/", env!("CARGO_PKG_VERSION"));
+/// Names the app, its version and the project's public repository, and nothing else; with
+/// ureq's own headers (host, accept, accept-encoding) it is all a request says.
+pub(crate) const USER_AGENT: &str = concat!("Bankstander/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Extreme-Hunt/bankstander)");
 
 /// Why a request got no body.
 #[derive(Debug)]
@@ -243,7 +243,7 @@ mod tests {
     /// The check asks GitHub's API for the newest release, saying only who it is.
     #[test]
     fn the_check_sends_only_the_user_agent_and_ureq_defaults() {
-        assert_eq!(USER_AGENT, format!("Bankstander/{}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(USER_AGENT, format!("Bankstander/{} (+https://github.com/Extreme-Hunt/bankstander)", env!("CARGO_PKG_VERSION")));
         let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"tag_name\":\"v9.9.9\"}");
         let got = fetch_latest_from(&HttpWeb::for_local_tests(), &local_latest(port));
         assert_eq!(got, Ok(Version::parse("9.9.9").unwrap()));

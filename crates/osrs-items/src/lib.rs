@@ -7,9 +7,10 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
-/// (it has no public URL), and no personal data.
-pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
+/// `bankstander/<version> (OSRS settings editor; +<repo URL>)`: the app, its version, what
+/// it is and where to reach the project (the public repository, as the wiki's API
+/// guidance asks), and no personal data.
+pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor; +https://github.com/Extreme-Hunt/bankstander)");
 const API_URL: &str = "https://oldschool.runescape.wiki/api.php";
 const ICON_BASE: &str = "https://static.runelite.net/cache/item/icon/";
 /// Rows requested per page; also the Bucket API's maximum `limit`.
@@ -588,7 +589,7 @@ mod tests {
     #[test]
     fn requests_send_a_versioned_user_agent() {
         use std::io::{BufRead, Write};
-        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor; +https://github.com/Extreme-Hunt/bankstander)", env!("CARGO_PKG_VERSION")));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
