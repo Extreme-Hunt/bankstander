@@ -19,7 +19,9 @@ for t in dirname grep sed; do
     printf '#!/bin/bash\nexec %q "$@"\n' "$(command -v "$t")" > "$stubs/bin/$t"
 done
 printf '#!/bin/bash\nexec %q "$@"\n' "$(command -v sh)" > "$stubs/sh/sh"
-printf '#!/bin/bash\necho "$*" >> %q\n' "$log" > "$stubs/bin/cargo"
+# Each command is noted with a mark when the release key's variables reach it.
+printf '#!/bin/bash\necho "$*${CARGO_APK_RELEASE_KEYSTORE:+ [keystore in env]}${CARGO_APK_RELEASE_KEYSTORE_PASSWORD:+ [password in env]}" >> %q\n' \
+    "$log" > "$stubs/bin/cargo"
 # A script check.sh runs with `bash` is only noted.
 printf '#!/bin/bash\necho "bash $*" >> %q\n' "$log" > "$stubs/bin/bash"
 # openssl version: what STUB_OPENSSL names, else a 3.
@@ -33,13 +35,13 @@ chmod +x "$stubs"/bin/* "$stubs"/sh/* "$stubs"/ssl/* "$stubs"/about/*
 failed=0
 # check <name> <expected exit> <PATH> <STAGED> <check.sh args...>: runs check.sh, keeps
 # its output in $out and the cargo commands it ran in $ran. STUB_NDK= stands for a machine
-# without the NDK (android-env.sh then finds none either).
+# without the NDK (android-env.sh then finds none either, unless STUB_NDK_HOME names one).
 check() {
     local name=$1 want=$2 path=$3 staged=$4 got=0
     shift 4
     : > "$log"
     out=$(PATH="$path" STAGED="$staged" ANDROID_NDK_ROOT="${STUB_NDK-/ndk}" \
-        ANDROID_NDK_HOME="$stubs/no-ndk" CARGO_DENY= OSRS_CHECK_SELFTEST=1 \
+        ANDROID_NDK_HOME="${STUB_NDK_HOME:-$stubs/no-ndk}" CARGO_DENY= OSRS_CHECK_SELFTEST=1 \
         "$BASH" scripts/check.sh "$@" 2>&1) || got=$?
     ran=$(cat "$log")
     if [ "$got" != "$want" ]; then
@@ -77,6 +79,24 @@ expect "strict, no cargo-about: named" yes "FAILED (--strict): skipped notices c
 
 check "default, no cargo-about" 0 "$no_about" ""
 expect "default, no cargo-about: named" yes "Checks passed (skipped: root-script tests, notices check)" "$out"
+
+# android-env.sh exports the local release key's path and password: no build check.sh runs
+# needs them, so none gets them.
+CARGO_APK_RELEASE_KEYSTORE=/signing/release.keystore CARGO_APK_RELEASE_KEYSTORE_PASSWORD=secret \
+    check "strict, release key in env" 0 "$with_sh" "" --strict
+expect "strict, release key in env: still lints Android" yes "$android_clippy" "$ran"
+expect "strict, release key in env: no keystore reaches cargo" no "[keystore in env]" "$ran"
+expect "strict, release key in env: no password reaches cargo" no "[password in env]" "$ran"
+
+# The same when check.sh sources android-env.sh itself, which finds a signing folder.
+mkdir -p "$stubs/ndk" "$stubs/data/bankstander/signing"
+: > "$stubs/data/bankstander/signing/release.keystore"
+printf 'secret' > "$stubs/data/bankstander/signing/release.password"
+STUB_NDK= STUB_NDK_HOME="$stubs/ndk" OSRS_HOST_OS=Linux XDG_DATA_HOME="$stubs/data" \
+    check "strict, android-env.sh finds the release key" 0 "$with_sh" "" --strict
+expect "strict, android-env.sh finds the key: still lints Android" yes "$android_clippy" "$ran"
+expect "strict, android-env.sh finds the key: no keystore reaches cargo" no "[keystore in env]" "$ran"
+expect "strict, android-env.sh finds the key: no password reaches cargo" no "[password in env]" "$ran"
 
 STUB_NDK= check "strict, no NDK" 1 "$with_sh" "" --strict
 expect "strict, no NDK: not run" no "$android_clippy" "$ran"

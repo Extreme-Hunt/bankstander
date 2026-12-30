@@ -106,7 +106,13 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
       on GitHub): `gh workflow run release.yml --ref <branch>`; android-sign must report one
       signer, its own throwaway key's, and the draft job must sign the update list.
     - [ ] Protect `release` on GitHub (a setting, by hand): a ruleset like main's (no
-      deletion or force push; the commit must have passed CI's two required checks).
+      deletion or force push; the commit must have passed CI's two required checks). Both
+      `android-sign` and `release` use the environment `release`, so a required reviewer on
+      it would mean two approvals per release.
+    - [ ] build-apk.sh: build with a throwaway key and sign after with apksigner (password
+      by `env:`), as release.yml does, so no local build script sees the release key's
+      password (check.sh already unsets it; a same-user build script could still read the
+      signing folder).
   - [x] B. Sync, root and network clients (I2, SC-2..5, AS-2, AS-3, FD-2..4) and D. Editor (EL-1..3) (branch review-4, 2026-12-30)
     - Known (ruling): a set holding only an empty `Highlights/` (a folder save that took a
       kind from some files to none) is never counted or pruned by Keep backups, though the

@@ -287,6 +287,9 @@ desktop clippy never sees is linted too (the Android env comes from
 check it can't run (no OpenSSL 3, no POSIX sh, cargo-deny or cargo-about not installed, no NDK) or doesn't run (the
 root-script tests with nothing of theirs staged) is skipped and named in the summary at
 the end ("Checks passed (skipped: …)"); only "All checks passed." means every check ran.
+No check signs anything, so the gate unsets the release key's path and password
+(`CARGO_APK_RELEASE_KEYSTORE`, `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`, which android-env.sh
+exports): the build scripts and proc macros it runs don't get them.
 
 - `--quick`: clippy and the tests, plus the root-script tests when the staged change
   touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny, notices
@@ -396,7 +399,9 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 so the binary runs on any distro with glibc 2.35 or newer), and builds the APK with
 `scripts/build-apk.sh`, signed with the release key from the repository's secrets
 ([Release signing](#release-signing)). Each package job runs the tests first (`--locked`;
-macOS clippy too), and the APK is signed only once the Linux job's tests passed. To release: bump `version` in `Cargo.toml`, then push that commit to the
+macOS clippy too), and the APK is signed only once the Linux job's tests passed. So a flaky
+test can now fail a package job (the Windows UI tests' scratch folder has once been refused
+with "Access is denied"): rerun the failed job (`gh run rerun <id> --failed`). To release: bump `version` in `Cargo.toml`, then push that commit to the
 `release` branch (`git push origin main:release`); the workflow makes a draft release
 `v<version>` with the packages, `bankstander-<version>-android-arm64.apk`,
 `bankstander-<version>-update.txt` (the signed list of those files with their sizes and
@@ -427,7 +432,10 @@ downloads the built APK and runs only `apksigner` (which replaces the throwaway 
 and `zipalign -c` from build-tools 34.0.0. It refuses an APK whose certificate is not the
 pinned one alone (`ANDROID_CERT_SHA256` in the workflow), as no phone would take it as an
 update. The update key, below, is likewise only in the job `release`, which compiles
-nothing either. Set them once (the second asks for the password; paste it from the password
+nothing either. The split protects the key, not what is signed: a compromised crate in
+the build could still change the APK, which then gets the real signature. Against that
+there is only the review of what goes into `main` (Actions updates by hand, crates after
+a 7-day cooldown). Set them once (the second asks for the password; paste it from the password
 manager):
 
 ```powershell
@@ -485,7 +493,9 @@ Dependabot (`.github/dependabot.yml`) opens update pull requests every Monday: t
 each version only once it is 7 days old (`cooldown`: a hijacked release is usually yanked
 by then; security updates don't wait). `cargo deny check advisories` also runs every Monday on its own
 (`.github/workflows/advisories.yml`, or by hand: `gh workflow run advisories.yml`), so a new
-RustSec advisory against the unchanged `Cargo.lock` shows up the same week.
+RustSec advisory against the unchanged `Cargo.lock` shows up the same week. GitHub turns
+off a public repository's scheduled workflows (this one and `live.yml`) after 60 days
+without activity in it; turn them on again under Actions.
 Crate patch updates, and minor ones at 1.0 or later, merge themselves once CI's required checks
 pass (Linux's strict gate, which also checks that the notices are current, and Windows'
 tests; `dependabot-automerge.yml`). The notices list crates by name, so an update leaves them as

@@ -22,6 +22,9 @@
 # ANDROID_NDK_ROOT isn't set. rustfmt is not a gate: the tree is not rustfmt-formatted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# No check signs anything: the release key's path and password (android-env.sh exports
+# them) are kept from every build script and proc macro the checks run.
+unset CARGO_APK_RELEASE_KEYSTORE CARGO_APK_RELEASE_KEYSTORE_PASSWORD
 
 usage() {
     echo "usage: scripts/check.sh [--strict | --quick] [--full]"
@@ -113,6 +116,7 @@ fi
 if [ -z "${ANDROID_NDK_ROOT:-}" ]; then
     # shellcheck source=android-env.sh
     source scripts/android-env.sh 2>/dev/null || true
+    unset CARGO_APK_RELEASE_KEYSTORE CARGO_APK_RELEASE_KEYSTORE_PASSWORD
 fi
 # cargo apk -- runs cargo under the NDK's environment, for the APK's target: a cargo check
 # of the Android build (what cargo apk check was), with clippy's lints.
