@@ -85,9 +85,8 @@ impl LabelIndex {
         if q.is_empty() {
             return Vec::new();
         }
-        let mut found: Vec<(bool, &str, &MapLabel)> = self.labels.iter().zip(&self.lower).filter_map(|(l, lower)| {
-            lower.contains(&q).then(|| (!lower.starts_with(&q), lower.as_str(), l))
-        }).collect();
+        let mut found: Vec<(bool, &str, &MapLabel)> =
+            self.labels.iter().zip(&self.lower).filter(|(_, lower)| lower.contains(&q)).map(|(l, lower)| (!lower.starts_with(&q), lower.as_str(), l)).collect();
         found.sort_by(|a, b| (a.0, &a.1, &a.2.name, a.2.x, a.2.y, a.2.plane).cmp(&(b.0, &b.1, &b.2.name, b.2.x, b.2.y, b.2.plane)));
         found.dedup_by(|a, b| a.2.name == b.2.name && a.2.x == b.2.x && a.2.y == b.2.y);
         found.into_iter().take(limit).map(|(_, _, l)| l).collect()
