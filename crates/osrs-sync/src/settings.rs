@@ -142,7 +142,7 @@ pub fn update_in(fs: &dyn Fs, dir: &Path, f: impl FnOnce(&mut Doc)) -> io::Resul
     // Its lines are kept as they are only if they are text: a file that isn't UTF-8 (an
     // ANSI editor's) would lose its other bytes, so it is not written over.
     let mut doc = match fs.read(&path) {
-        Ok(bytes) => Doc::parse(std::str::from_utf8(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "it isn't UTF-8 text"))?),
+        Ok(bytes) => Doc::parse(std::str::from_utf8(&bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "it isn't UTF-8 text; save it as UTF-8"))?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Doc::default(),
         Err(e) => return Err(e),
     };
@@ -225,7 +225,7 @@ mod tests {
         let ansi = b"# caf\xe9\npc.font=noto_sans\n";
         fs.put(&at(&l, FILE), ansi);
         let e = update(&fs, &l, |d| d.set("pc.font", &["runescape"])).unwrap_err();
-        assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, "it isn't UTF-8 text".to_string()));
+        assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, "it isn't UTF-8 text; save it as UTF-8".to_string()));
         assert_eq!(fs.get(&at(&l, FILE)).unwrap(), ansi);
         assert_eq!(read(&fs, &l).unwrap().get("pc.font"), Some("noto_sans"));
     }
