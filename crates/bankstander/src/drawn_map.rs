@@ -332,6 +332,8 @@ pub struct DrawnMap {
     recoveries: u64,
     /// The frame regions were last asked in.
     frame: u64,
+    /// The frame the housekeeping last ran in (once a frame, however many regions shown).
+    collected: Option<u64>,
     /// The versions drawn from, once opened.
     versions: Option<Versions>,
     /// The versions are to be opened (again): at first, after a failure or when a newer
@@ -365,6 +367,9 @@ pub struct DrawnMap {
     /// Tests: how many times each region was decoded.
     #[cfg(test)]
     decoded: HashMap<Rx, usize>,
+    /// Tests: how many times the housekeeping ran.
+    #[cfg(test)]
+    collects: u64,
 }
 
 impl DrawnMap {
@@ -388,6 +393,7 @@ impl DrawnMap {
             backoff: Arc::default(),
             recoveries: 0,
             frame: 0,
+            collected: None,
             versions: None,
             versions_due: true,
             versions_asked: false,
@@ -405,6 +411,8 @@ impl DrawnMap {
             older_in: None,
             #[cfg(test)]
             decoded: HashMap::new(),
+            #[cfg(test)]
+            collects: 0,
         }
     }
 
@@ -641,14 +649,22 @@ impl DrawnMap {
         self.running = Some(Running { store, fetches, fetched, draws, drawn });
     }
 
+    /// The housekeeping, once a frame: what the workers sent taken in, drawn chunks
+    /// uploaded, what is over the budgets let go.
     fn collect(&mut self, ctx: &egui::Context) {
         let Some(running) = &self.running else { return };
         let frame = ctx.cumulative_frame_nr();
-        if frame != self.frame {
-            self.frame = frame;
-            running.fetches.now(frame);
-            running.draws.now(frame);
+        if self.collected == Some(frame) {
+            return;
         }
+        self.collected = Some(frame);
+        #[cfg(test)]
+        {
+            self.collects += 1;
+        }
+        self.frame = frame;
+        running.fetches.now(frame);
+        running.draws.now(frame);
         let recoveries = self.backoff.recoveries();
         if recoveries != self.recoveries {
             // Back online: what failed is asked for again at once.
@@ -1557,6 +1573,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The housekeeping (taking in what the workers sent, uploading, letting go) runs once
+    /// a frame, not once for each region shown (up to 98 a frame zoomed out on a phone).
+    #[test]
+    fn housekeeping_runs_once_a_frame() {
+        let dir = tmp_dir("once-a-frame");
+        let mut m = DrawnMap::new(&dir, cache_7(&[plain(50, 50), plain(51, 50), plain(52, 50)]), newest(Some(7)));
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            next_frame(&ctx);
+            let before = m.collects;
+            for rx in 50..53 {
+                m.get(&ctx, key(rx, 50), 4.0, whole(rx, 50));
+            }
+            assert_eq!(m.collects - before, 1, "three regions shown, one housekeeping");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn uploads_at_most_four_per_frame() {
         let dir = tmp_dir("uploads");
@@ -1565,14 +1599,17 @@ mod tests {
         // Bucket 128: 5 × 2 chunks.
         let shown = tiles(50, 50, 0.0, 0.0, 20.0, 8.0);
         wait_until("the region read", || {
+            next_frame(&ctx);
             m.get(&ctx, key(50, 50), 128.0, shown);
             m.region_loaded((50, 50))
         });
+        next_frame(&ctx);
         m.get(&ctx, key(50, 50), 128.0, shown);
         wait_until("all ten drawn", || {
             m.receive();
             m.waiting_uploads() == 10
         });
+        next_frame(&ctx);
         let count = |m: &mut DrawnMap| pieces(&m.get(&ctx, key(50, 50), 128.0, shown)).map_or(0, <[Piece]>::len);
         assert_eq!(count(&mut m), 4, "one frame: four uploaded");
         assert_eq!(count(&mut m), 4, "the same frame: no more");
