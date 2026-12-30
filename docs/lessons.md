@@ -172,3 +172,14 @@ Patterns learned on this project, to avoid repeating its mistakes.
   after the name lookup, so a lookup on a dead network waited up to the whole 300 s
   deadline and held the map offline after a manual mobile-data toggle. Set a resolve
   timeout too, and test a request that hangs, not only one that fails at once.
+
+## Whole-map download (2026-12-30)
+
+- **The push to main must depend on CI's result, in the same chain.** A command printed CI's
+  outcome, then fast-forwarded main whatever it was; main went to a commit whose Linux job
+  had failed. Gate the push on `gh run watch --exit-status` (or the conclusion being
+  `success`) with `&&`, never on a separate line or after `;`.
+- **A test that waits for a held request must first see it held.** A test pressed Stop once
+  the progress count moved, but the next request might not have been asked yet; Stop then
+  rightly kept it from ever being asked, and the test waited for it in vain. Wait for the
+  gate to be reached (`Gate::reached`) before acting on what is behind it.

@@ -2010,10 +2010,11 @@ mod tests {
         let ctx = egui::Context::default();
         let base = inner.requests_to(5);
         m.download_all(&ctx);
-        // 51_50 in, 52_50 held at the gate.
-        wait_until("51_50 downloaded", || {
+        // 51_50 in, 52_50 held at the gate (asked for: Stop before that would leave it
+        // never asked, rightly, and the count below would wait for it in vain).
+        wait_until("51_50 downloaded and 52_50 at the gate", || {
             next_frame(&ctx);
-            m.download_progress(&ctx).0 == 2
+            m.download_progress(&ctx).0 == 2 && GATE.reached()
         });
         m.stop_download();
         assert_eq!(m.download_progress(&ctx), (2, 7, DownloadState::Idle));

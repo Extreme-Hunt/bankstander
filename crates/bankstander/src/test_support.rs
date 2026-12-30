@@ -52,19 +52,28 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 pub struct Gate {
     open: std::sync::Mutex<bool>,
     changed: std::sync::Condvar,
+    /// Someone has come to the gate (whether or not it was open).
+    reached: std::sync::atomic::AtomicBool,
 }
 
 impl Gate {
     pub const fn new() -> Gate {
-        Gate { open: std::sync::Mutex::new(false), changed: std::sync::Condvar::new() }
+        Gate { open: std::sync::Mutex::new(false), changed: std::sync::Condvar::new(), reached: std::sync::atomic::AtomicBool::new(false) }
     }
 
     /// Waits until the gate is open (at most 10 s, so a test that never opens it fails
     /// rather than hangs).
     pub fn pass(&self) {
+        self.reached.store(true, std::sync::atomic::Ordering::SeqCst);
         let open = self.open.lock().unwrap();
         let (open, _) = self.changed.wait_timeout_while(open, std::time::Duration::from_secs(10), |o| !*o).unwrap();
         assert!(*open, "the gate was never opened");
+    }
+
+    /// Someone has come to the gate: a test that must act while a request is held there
+    /// waits for this first.
+    pub fn reached(&self) -> bool {
+        self.reached.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn open(&self) {
