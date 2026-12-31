@@ -102,11 +102,12 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
     - Known: after a whole download, adopting a game update fetches every changed region inside one versions job (holding the map files' lock), with no Stop or progress, on mobile data too.
 - [x] Whole-codebase review, round 4 ([report](reviews/2026-12-30-full-review-4.md)): 0 Critical, 4 Important, 33 Minor; rounds repeat until one finds no Critical or Important and every Minor is fixed or ruled on
   - [x] A. Release, CI and supply chain (I1, FD-5, ST-4, ST-5, ST-6) (branch review-4, 2026-12-30)
-    - [ ] Run the new release flow once as a dry run before the next release (it runs only
-      on GitHub): `gh workflow run release.yml --ref <branch>`; android-sign must report one
-      signer, its own throwaway key's, and the draft job must sign the update list.
-    - [ ] Protect `release` on GitHub (a setting, by hand): a ruleset like main's (no
-      deletion or force push; the commit must have passed CI's two required checks). Both
+    - [x] The new release flow ran for real: v0.1.13 (run 52869488102, 2026-12-31), every
+      job green at the first try; the APK has one signer, the release key, and its
+      attestation verifies.
+    - [x] Protect `release` on GitHub: ruleset `release` (no deletion or force push, no
+      bypass; the commit must have passed CI's two required checks), and main's ruleset
+      requires branches to be up to date (2026-12-31). Both
       `android-sign` and `release` use the environment `release`, so a required reviewer on
       it would mean two approvals per release.
     - [ ] build-apk.sh: build with a throwaway key and sign after with apksigner (password
@@ -147,6 +148,13 @@ per-task ledgers (briefs, reports, reviews) are in `.superpowers/sdd/`, which gi
   dialog's speed, and the Game folder setting on Windows.
 - [ ] Linux and macOS desktops: built and checked on Windows only (cross `cargo check`
   and clippy); run the checklist's "Desktop (Linux, macOS)" part on a real machine.
+- [ ] Parked (2026-12-31): Flatpak through [FlatPark](https://flatpark.org/docs/), a
+  community remote that wraps our own Linux release (`extra-data`, no build of ours):
+  a package PR to github.com/flatpark/flatpark (id `io.github.extreme_hunt.Bankstander`,
+  metainfo, icon), then their `flatpark/publish-action` in release.yml. Needs first: in a
+  Flatpak, the game check asks the host (`flatpak-spawn --host`, a red permission they
+  review; home is amber), as the sandbox's `/proc` can't see the game and every save is
+  refused today; and a run on a real Linux desktop, which their submission requires.
 
 ## Done
 

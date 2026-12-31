@@ -409,7 +409,8 @@ so the binary runs on any distro with glibc 2.35 or newer), and builds the APK w
 macOS clippy too), and the APK is signed only once the Linux job's tests passed. So a flaky
 test can now fail a package job (the Windows UI tests' scratch folder has once been refused
 with "Access is denied"): rerun the failed job (`gh run rerun <id> --failed`). To release: bump `version` in `Cargo.toml`, then push that commit to the
-`release` branch (`git push origin main:release`); the workflow makes a draft release
+`release` branch (`git push origin main:release`) once main's own CI run on it has
+finished: the `release` ruleset refuses a commit whose required checks are still running; the workflow makes a draft release
 `v<version>` with the packages, `bankstander-<version>-android-arm64.apk`,
 `bankstander-<version>-update.txt` (the signed list of those files with their sizes and
 SHA-256, for the app to check an update against before installing it) and
