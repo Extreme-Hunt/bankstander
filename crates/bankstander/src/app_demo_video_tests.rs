@@ -206,7 +206,7 @@ impl Film {
             fs.put(&game_file(&l, a, FileKind::EntrySwaps), swaps.as_bytes());
             fs.put(&game_file(&l, a, FileKind::EntrySwapsAlt), &fixture("entryswapsalt.dat"));
         }
-        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/demo/cache");
+        let demo = game_cache();
         let menus = game_menus(&demo);
         let main = &four()[1].0;
         let prefs = game_file(&l, main, FileKind::Preferences2);
@@ -217,9 +217,7 @@ impl Film {
         self.menus = Some(menus);
         let cache = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("bankstander/cache");
         let a = self.h.state_mut().as_mut().unwrap();
-        // The map as the app has it: fetched from OpenRS2, the newest cache the menus'.
-        let source = crate::menus::Source::OPENRS2;
-        a.drawn_map = DrawnMap::new(&demo, Arc::new(osrs_map::OpenRs2Fetch::new()), crate::app::map_newest(&demo, source.caches_json));
+        a.drawn_map = game_map(&demo);
         a.ws = None;
         a.safe_area = [0.0, STATUS, 0.0, NAV];
         a.items.db = osrs_items::load_cache(&cache.join("items.json")).expect("the item list: open the app once so it fetches it");
@@ -526,9 +524,19 @@ fn demo_video() {
     f.cut();
 }
 
+/// Where the game's menus and map are kept for the film and the README's pictures.
+pub(super) fn game_cache() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/demo/cache")
+}
+
+/// The map as the app has it: fetched from OpenRS2, the newest cache the menus'.
+pub(super) fn game_map(cache: &Path) -> DrawnMap {
+    DrawnMap::new(cache, Arc::new(osrs_map::OpenRs2Fetch::new()), crate::app::map_newest(cache, crate::menus::Source::OPENRS2.caches_json))
+}
+
 /// The game menus built from the newest game cache into `cache` (as "Build menus" does),
 /// or those built there already.
-fn game_menus(cache: &Path) -> Arc<MenuIndex> {
+pub(super) fn game_menus(cache: &Path) -> Arc<MenuIndex> {
     let dir = crate::menus::menus_dir(cache);
     let saved = std::fs::read(osrs_menus::index_path(&dir)).ok().and_then(|b| osrs_menus::parse_index(&b));
     if let Some(ix) = saved.filter(|ix| crate::menus::place_names(ix).is_some() && ix.npc_tags().is_some()) {

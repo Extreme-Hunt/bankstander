@@ -2,16 +2,13 @@
 //! rendered headless with wgpu on the test fixtures, with the item icons the app has
 //! cached (`%LOCALAPPDATA%\bankstander\cache\item-icons`: open the app once to fill it).
 //! Only the PNGs go in the repo, never the icons; the text is in Noto (never the
-//! RuneScape fonts). The Highlights map is drawn from a made-up landscape (synthetic
-//! regions in an in-memory OpenRS2), never the game's map.
+//! RuneScape fonts). The Highlights map and its place names are the game's, fetched from
+//! archive.openrs2.org as the app does and kept with the demo video's (`target/demo/cache`).
 
 use super::bank_tests::{self, tap};
 use super::layout_tests::{screen_tab, shot_at};
 use super::swaps_tests::is_line;
 use super::*;
-use osrs_map::testutil::{def_groups, fake_region_files, locs, FakeFetch};
-use osrs_map::Loc;
-use std::sync::Arc;
 
 /// Writes `h`'s frame as `docs/screenshots/<name>.png`.
 fn readme_png(h: &mut AppHarness, name: &str) {
@@ -68,115 +65,19 @@ fn readme_shots() {
     highlights_shot(&mut h);
 }
 
-/// The made-up cache the Highlights map is drawn from.
-const LANDSCAPE: u32 = 7;
-
-/// The overlay of a made-up village's ground at world tile (`x`, `y`): none on the grass
-/// (underlay 0 everywhere), 0 (water) on the river and the pond, 1 (brown) on the roads
-/// and the house floors.
-fn ground_at(x: i32, y: i32) -> Option<u16> {
-    let (fx, fy) = (x as f32, y as f32);
-    let road = (fx - (3226.0 + 3.0 * (fy / 11.0).sin())).abs() <= 1.0 || ((y - 3215).abs() <= 1 && (3190..=3262).contains(&x));
-    let river = (fy - (3238.0 + 4.0 * (fx / 9.0).sin())).abs() <= 2.5;
-    let pond = (x - 3249).pow(2) + (y - 3203).pow(2) <= 30;
-    let floor = HOUSES.iter().any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y));
-    if road || floor {
-        Some(1)
-    } else if river || pond {
-        Some(0)
-    } else {
-        None
-    }
-}
-
-/// The village's houses: their west and south edges, then east and north (inclusive).
-const HOUSES: [(i32, i32, i32, i32); 5] = [(3209, 3218, 3216, 3224), (3231, 3218, 3239, 3225), (3213, 3203, 3220, 3209), (3232, 3203, 3238, 3208), (3206, 3245, 3214, 3251)];
-
-/// Region (`rx`, `ry`)'s terrain file: the ground floor from [`ground_at`], the floors
-/// above empty (as `osrs_map::testutil::terrain` writes it).
-fn landscape_terrain(rx: u8, ry: u8) -> Vec<u8> {
-    let mut out = Vec::new();
-    for plane in 0..4 {
-        for lx in 0..64 {
-            for ly in 0..64 {
-                if plane > 0 {
-                    out.extend(0u16.to_be_bytes());
-                    continue;
-                }
-                if let Some(overlay) = ground_at(i32::from(rx) * 64 + lx, i32::from(ry) * 64 + ly) {
-                    out.extend(2u16.to_be_bytes());
-                    out.extend((overlay + 1).to_be_bytes());
-                }
-                out.extend(82u16.to_be_bytes());
-                out.extend(1u16.to_be_bytes());
-                out.push(7);
-            }
-        }
-    }
-    out
-}
-
-/// Region (`rx`, `ry`)'s locs: the houses' walls (loc 1) with a door (loc 2) on the side
-/// facing the road, and trees (loc 3, a map symbol) scattered on the grass.
-fn landscape_locs(rx: u8, ry: u8) -> Vec<Loc> {
-    let (ox, oy) = (i32::from(rx) * 64, i32::from(ry) * 64);
-    let mut out = Vec::new();
-    let mut put = |id: u32, kind: u8, rotation: u8, x: i32, y: i32| {
-        if (ox..ox + 64).contains(&x) && (oy..oy + 64).contains(&y) {
-            out.push(Loc { id, kind, rotation, plane: 0, x: (x - ox) as u8, y: (y - oy) as u8 });
-        }
-    };
-    for &(x0, y0, x1, y1) in &HOUSES {
-        let door_x = if x1 < 3226 { x1 } else { x0 };
-        let door_y = (y0 + y1) / 2;
-        for y in y0..=y1 {
-            put(if x0 == door_x && y == door_y { 2 } else { 1 }, 0, 0, x0, y);
-            put(if x1 == door_x && y == door_y { 2 } else { 1 }, 0, 2, x1, y);
-        }
-        for x in x0..=x1 {
-            put(1, 0, 1, x, y1);
-            put(1, 0, 3, x, y0);
-        }
-    }
-    for x in ox..ox + 64 {
-        for y in oy..oy + 64 {
-            // A tree on about one grass tile in 25, never beside a road, house or water.
-            let hash = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).rem_euclid(25);
-            let clear = (-2..=2).all(|dx| (-2..=2).all(|dy| ground_at(x + dx, y + dy).is_none()));
-            if hash == 0 && clear {
-                put(3, 10, 0, x, y);
-            }
-        }
-    }
-    out
-}
-
-/// An in-memory OpenRS2 (synthetic data only) with cache [`LANDSCAPE`]: the made-up
-/// definitions and the village's regions.
-fn landscape() -> Arc<FakeFetch> {
-    let regions: Vec<_> = (48..=52u8).flat_map(|rx| (47..=52u8).map(move |ry| fake_region_files(rx, ry, &landscape_terrain(rx, ry), &locs(&landscape_locs(rx, ry))))).collect();
-    let fetch = Arc::new(FakeFetch::new());
-    fetch.add_cache(LANDSCAPE, &def_groups(), &regions);
-    fetch
-}
-
-/// Highlights: made-up NPC highlights and tile markers around the made-up village, one
-/// marker open on the map (zoomed out a little to show the village).
+/// Highlights: made-up tile markers around Lumbridge Castle on the game's map, one of them
+/// open (zoomed out a little to show the castle).
 fn highlights_shot(h: &mut AppHarness) {
     use super::highlights_tests::{files, read_of, set_read, settle_map, to_markers};
-    let dir = std::env::temp_dir().join(format!("bankstander-readme-map-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let cache = super::demo_video_tests::game_cache();
     let a = h.state_mut().as_mut().unwrap();
-    a.drawn_map = crate::drawn_map::DrawnMap::new(&dir, landscape(), Arc::new(|| Some(LANDSCAPE)));
-    let label = |name: &str, x: u32, y: u32, size: u8| osrs_menus::MapLabel { name: name.into(), x, y, plane: 0, size };
-    let menus = a.menus.index.as_deref().cloned().unwrap_or_else(|| super::sample_menus(2778));
-    a.menus.index = Some(Arc::new(menus.with_labels(Some(vec![label("Testville", 3225, 3220, 1), label("Testmill", 3210, 3248, 0)]))));
-    let tags = ["2|Banker|Talk-to||Bank|Collect||||||", "2|Testwick Elf|Talk-to|||||||||", "2|Goblin (level-2)||Attack||||||||", "2|Testpond spot|Lure|Bait||||||||"];
-    let tiles: [(&str, &[&str]); 1] = [("50_50_thl.json", &["0,26,15", "0,17,21", "0,30,21", "0,26,38", "0,44,5", "0,45,5", "1,12,21"])];
-    set_read(h, read_of(&files(&tags, &tiles)));
+    a.menus.index = Some(super::demo_video_tests::game_menus(&cache));
+    a.drawn_map = super::demo_video_tests::game_map(&cache);
+    let tiles: [(&str, &[&str]); 1] = [("50_50_thl.json", &["0,22,18", "0,16,19", "0,8,20", "0,29,23", "0,35,18", "0,36,18", "1,9,22"])];
+    set_read(h, read_of(&files(&[], &tiles)));
     screen_tab(h, "Highlights", Screen::Highlights);
     to_markers(h);
-    press_label(h, "3226, 3215");
+    press_label(h, "3222, 3218");
     h.run_steps(2);
     for _ in 0..2 {
         press_button(h, "Zoom out");
@@ -184,5 +85,4 @@ fn highlights_shot(h: &mut AppHarness) {
     }
     settle_map(h);
     readme_png(h, "highlights");
-    let _ = std::fs::remove_dir_all(&dir);
 }
