@@ -352,8 +352,9 @@ BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --i
 
 The README's pictures (`docs/screenshots/`) come from their own ignored test, drawn as on
 the phone with the item icons the app has cached (open it once first) and in Noto, the
-Highlights map drawn from a made-up landscape (never the game's): only the PNGs are
-committed, never the icons or the RuneScape fonts:
+Highlights map the game's own, fetched from archive.openrs2.org into `target/demo/cache`
+(as for the video below): only the PNGs are committed, never the icons, the map data or the
+RuneScape fonts:
 `cargo test -p bankstander readme_shots -- --ignored`, with `BANKSTANDER_FONTS` unset.
 
 The README's video comes from another ignored test, which needs `ffmpeg` on PATH and
